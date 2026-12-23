@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AI Team Orchestrator",
+    "description": "Upgrade multi-agent coding with isolated Git worktrees, hidden full-tree verification, and serialized merge gating."
+  }
+}

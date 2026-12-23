@@ -1,0 +1,15 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vitest_tmp/
+
+# Local runtime state & secrets
+.ai_team/
+.agent_tmp/
+.env
+.env.*
+!.env.example
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

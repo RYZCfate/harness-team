@@ -1,0 +1,246 @@
+/** Cross-platform ModelCatalog discovery (configured slots, DSH, Claude, Codex, OpenAI /v1/models). */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import type { ExecutorSlot } from "../domain/index.js";
+
+export interface ModelCatalogEntry {
+  readonly platform: string;
+  readonly provider_id: string;
+  readonly provider_name: string;
+  readonly model_id: string;
+  readonly model_name: string;
+  readonly slot_id: string;
+  readonly source: "builtin" | "configured_slot" | "cli_config" | "http_models_api";
+  readonly runnable: boolean;
+}
+
+export interface ModelCatalogSnapshot {
+  readonly entries: readonly ModelCatalogEntry[];
+  readonly warnings: readonly string[];
+}
+
+export function formatDynamicSlotId(platform: string, providerId: string, modelId: string): string {
+  const prefixMap: Record<string, string> = {
+    deepseek_harness: "dsh",
+    claude_code: "claude",
+    codex_cli: "codex",
+    openai_compatible: "openai",
+    mock: "mock",
+  };
+  return `${prefixMap[platform] ?? platform}:${providerId}/${modelId}`;
+}
+
+function scanDshDefaultModel(homeDir: string): ModelCatalogEntry[] {
+  const patch = path.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+  if (!fs.existsSync(patch)) return [];
+  try {
+    const text = fs.readFileSync(patch, "utf8");
+    const blockMatch = /id:\s*agent-default-model\b[\s\S]*?(?=\r?\n-\s+id:|$)/.exec(text);
+    const segment = blockMatch ? blockMatch[0] : text;
+    const provMatch = /provider:\s*([^\s#]+)/.exec(segment);
+    const modelMatch = /model:\s*([^\s#]+)/.exec(segment);
+    if (!modelMatch?.[1]) return [];
+    const prov = (provMatch?.[1] ?? "deepseek-account").replace(/^['"]|['"]$/g, "");
+    const model = modelMatch[1].replace(/^['"]|['"]$/g, "");
+    return [
+      {
+        platform: "deepseek_harness",
+        provider_id: prov,
+        provider_name: `DeepSeek Harness (${prov})`,
+        model_id: model,
+        model_name: `${model} (宿主当前默认)`,
+        slot_id: formatDynamicSlotId("deepseek_harness", prov, model),
+        source: "cli_config",
+        runnable: true,
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+function scanClaudeSettings(homeDir: string): ModelCatalogEntry[] {
+  const settingsPath = path.join(homeDir, ".claude", "settings.json");
+  if (!fs.existsSync(settingsPath)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    const envMap =
+      typeof raw.env === "object" && raw.env !== null ? (raw.env as Record<string, unknown>) : {};
+    let providerId = "anthropic";
+    if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
+      try {
+        providerId = new URL(envMap.ANTHROPIC_BASE_URL).hostname || "anthropic";
+      } catch {
+        // Keep default providerId.
+      }
+    }
+    const candidates: [string, string][] = [];
+    if (typeof raw.model === "string" && raw.model.trim()) {
+      candidates.push([raw.model.trim(), "Claude Code 当前默认"]);
+    }
+    for (const [k, label] of [
+      ["ANTHROPIC_MODEL", "Claude Code env 默认"],
+      ["ANTHROPIC_DEFAULT_OPUS_MODEL", "Claude Code Opus"],
+      ["ANTHROPIC_DEFAULT_SONNET_MODEL", "Claude Code Sonnet"],
+      ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "Claude Code Haiku"],
+    ] as const) {
+      const v = envMap[k];
+      if (typeof v === "string" && v.trim()) candidates.push([v.trim(), label]);
+    }
+    return candidates.map(([mid, label]) => ({
+      platform: "claude_code",
+      provider_id: providerId,
+      provider_name: `Claude Code (${providerId})`,
+      model_id: mid,
+      model_name: `${mid} (${label})`,
+      slot_id: formatDynamicSlotId("claude_code", providerId, mid),
+      source: "cli_config" as const,
+      runnable: false,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function scanCodexConfig(homeDir: string): ModelCatalogEntry[] {
+  const cfgPath = path.join(homeDir, ".codex", "config.toml");
+  if (!fs.existsSync(cfgPath)) return [];
+  try {
+    const text = fs.readFileSync(cfgPath, "utf8");
+    const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
+    const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
+    if (!modelMatch?.[1]) return [];
+    const prov = provMatch?.[1] ?? "openai";
+    const mid = modelMatch[1];
+    return [
+      {
+        platform: "codex_cli",
+        provider_id: prov,
+        provider_name: `Codex CLI (${prov})`,
+        model_id: mid,
+        model_name: `${mid} (Codex 当前默认)`,
+        slot_id: formatDynamicSlotId("codex_cli", prov, mid),
+        source: "cli_config",
+        runnable: false,
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+export async function collectModelCatalog(options: {
+  slots: readonly ExecutorSlot[];
+  probeHttp?: boolean;
+  homeDir?: string;
+  fetchImpl?: typeof fetch;
+  sourceEnv?: NodeJS.ProcessEnv;
+}): Promise<ModelCatalogSnapshot> {
+  const entries: ModelCatalogEntry[] = [];
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  const add = (e: ModelCatalogEntry): void => {
+    if (!seen.has(e.slot_id)) {
+      seen.add(e.slot_id);
+      entries.push(e);
+    }
+  };
+
+  for (const slot of options.slots) {
+    if (slot.kind === "mock") {
+      add({
+        platform: "mock",
+        provider_id: "builtin",
+        provider_name: "离线演示模式",
+        model_id: slot.scenario,
+        model_name: "离线演示模式 (零成本)",
+        slot_id: slot.slot_id,
+        source: "builtin",
+        runnable: true,
+      });
+    } else if (slot.kind === "harness_cli") {
+      const prov = slot.provider ?? slot.harness_type;
+      add({
+        platform: slot.harness_type,
+        provider_id: prov,
+        provider_name: `已配置槽位 (${slot.harness_type})`,
+        model_id: slot.model,
+        model_name: `${slot.model} [${slot.slot_id}]`,
+        slot_id: slot.slot_id,
+        source: "configured_slot",
+        runnable: slot.harness_type === "deepseek_harness",
+      });
+    } else if (slot.kind === "openai_compatible") {
+      add({
+        platform: "openai_compatible",
+        provider_id: slot.slot_id,
+        provider_name: `OpenAI 兼容 (${slot.slot_id})`,
+        model_id: slot.model,
+        model_name: `${slot.model} [${slot.slot_id}]`,
+        slot_id: slot.slot_id,
+        source: "configured_slot",
+        runnable: true,
+      });
+    }
+  }
+
+  const homeDir = options.homeDir ?? os.homedir();
+  for (const e of [
+    ...scanDshDefaultModel(homeDir),
+    ...scanClaudeSettings(homeDir),
+    ...scanCodexConfig(homeDir),
+  ]) {
+    add(e);
+  }
+
+  if (options.probeHttp) {
+    const fetchFn = options.fetchImpl ?? fetch;
+    const env = options.sourceEnv ?? process.env;
+    for (const slot of options.slots) {
+      if (slot.kind !== "openai_compatible") continue;
+      const base = slot.base_url.replace(/\/+$/, "");
+      const headers: Record<string, string> = {};
+      const host = new URL(base).hostname.toLowerCase();
+      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+      if (slot.api_key_ref.startsWith("env:")) {
+        const envVar = slot.api_key_ref.slice("env:".length);
+        const secret = env[envVar];
+        if (secret) {
+          headers.Authorization = `Bearer ${secret}`;
+        } else if (!isLoopback) {
+          warnings.push(`Skipped /models probe for ${slot.slot_id}: env ${envVar} unset`);
+          continue;
+        }
+      }
+      try {
+        const resp = await fetchFn(`${base}/models`, { headers });
+        if (!resp.ok) {
+          warnings.push(`HTTP ${resp.status} probing ${slot.slot_id}/models`);
+          continue;
+        }
+        const data = (await resp.json()) as { data?: { id?: string }[] };
+        for (const item of (data.data ?? []).slice(0, 50)) {
+          const mid = String(item.id ?? "").trim();
+          if (!mid) continue;
+          add({
+            platform: "openai_compatible",
+            provider_id: slot.slot_id,
+            provider_name: `OpenAI 兼容 (${slot.slot_id})`,
+            model_id: mid,
+            model_name: mid,
+            slot_id: formatDynamicSlotId("openai_compatible", slot.slot_id, mid),
+            source: "http_models_api",
+            runnable: true,
+          });
+        }
+      } catch (err) {
+        warnings.push(`Failed /models probe for ${slot.slot_id}: ${String(err)}`);
+      }
+    }
+  }
+
+  return { entries, warnings };
+}
