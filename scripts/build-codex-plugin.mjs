@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const TS_ROOT = path.resolve(__dirname, "..");
-const REPO_ROOT = path.resolve(TS_ROOT, "..");
-const MARKET_ROOT = path.join(TS_ROOT, "dist", "codex-marketplace");
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const MARKET_ROOT = path.join(PROJECT_ROOT, "dist", "codex-marketplace");
 const PLUGIN_ROOT = path.join(MARKET_ROOT, "plugins", "harness-team");
 
 fs.rmSync(MARKET_ROOT, { recursive: true, force: true });
@@ -21,7 +20,7 @@ fs.mkdirSync(path.join(PLUGIN_ROOT, "assets"), { recursive: true });
 
 // 1. Single-file Node 24 esbuild bundle for the Codex App Plugin MCP + MCP Apps server
 await esbuild.build({
-  entryPoints: [path.join(TS_ROOT, "src", "codex-plugin", "server.ts")],
+  entryPoints: [path.join(PROJECT_ROOT, "src", "codex-plugin", "server.ts")],
   outfile: path.join(PLUGIN_ROOT, "server", "codex-mcp.mjs"),
   bundle: true,
   platform: "node",
@@ -57,10 +56,8 @@ fs.writeFileSync(
   "utf8",
 );
 
-// 3. Copy brand icon
-const iconSrc = fs.existsSync(path.join(TS_ROOT, "assets", "dsh-plugin", "icon.svg"))
-  ? path.join(TS_ROOT, "assets", "dsh-plugin", "icon.svg")
-  : path.join(REPO_ROOT, "integrations", "dsh-plugin-ai-team", "icon.svg");
+// 3. Copy brand icon (falls back to built-in SVG if assets/ absent)
+const iconSrc = path.join(PROJECT_ROOT, "assets", "dsh-plugin", "icon.svg");
 if (fs.existsSync(iconSrc)) {
   fs.copyFileSync(iconSrc, path.join(PLUGIN_ROOT, "assets", "icon.svg"));
 } else {

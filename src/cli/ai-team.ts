@@ -170,6 +170,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       console.error("Codex CLI (`codex.exe` / `codex`) not found. Pass `--codex <path-to-codex>`.");
       return 1;
     }
+    // Pin `.mcp.json` command to the verified local Node 24 executable so macOS/Linux GUI apps
+    // (which often lack Homebrew/nvm in PATH) and Windows custom Node installs never hit ENOENT.
+    const mcpJsonPath = path.join(bundleDir, "plugins", "harness-team", ".mcp.json");
+    if (fs.existsSync(mcpJsonPath)) {
+      try {
+        const mcpDoc = JSON.parse(fs.readFileSync(mcpJsonPath, "utf8")) as {
+          mcpServers?: Record<string, { command?: string }>;
+        };
+        if (mcpDoc.mcpServers?.["harness-team"]) {
+          mcpDoc.mcpServers["harness-team"].command = process.execPath;
+          fs.writeFileSync(mcpJsonPath, `${JSON.stringify(mcpDoc, null, 2)}\n`, "utf8");
+        }
+      } catch {
+        // Keep existing `.mcp.json` if unreadable.
+      }
+    }
     // Idempotent reinstall: remove old plugin & marketplace if already registered
     await spawnPassthrough(codexBin, ["plugin", "remove", "harness-team@harness-team-local"]);
     await spawnPassthrough(codexBin, ["plugin", "marketplace", "remove", "harness-team-local"]);
@@ -191,9 +207,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   if (cmd === "console") {
     const portArg = readFlag(allArgs, "--port");
-    const port = portArg ? Number(portArg) : undefined;
+    const port = portArg && Number.isFinite(Number(portArg)) ? Number(portArg) : 47892;
+    try {
+      const health = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (health.ok) {
+        console.log(`AI Team visual console already running at http://127.0.0.1:${port}/?tab=settings`);
+        return 0;
+      }
+    } catch {
+      // Not yet listening; start a fresh local console below.
+    }
     const srv = new CodexPluginMcpServer({ configStore });
-    const url = await srv.startLocalConsole(Number.isFinite(port) ? port : undefined);
+    const url = await srv.startLocalConsole(port);
     console.log(`AI Team visual console running at ${url}/?tab=settings`);
     console.log(`Live Collaboration Room: ${url}/?tab=room`);
     await new Promise<void>((resolve) => {

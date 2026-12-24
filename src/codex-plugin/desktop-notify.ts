@@ -22,6 +22,7 @@ export function sendDesktopNotification(
   const safeBody = sanitizeForShell(body) || "等待你的确认";
 
   try {
+    let child: ReturnType<typeof spawn>;
     if (process.platform === "win32") {
       const psScript = [
         "Add-Type -AssemblyName System.Windows.Forms | Out-Null;",
@@ -33,23 +34,24 @@ export function sendDesktopNotification(
         "Start-Sleep -Milliseconds 1200;",
         "$n.Dispose();",
       ].join(" ");
-      const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
+      child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
         shell: false,
         windowsHide: true,
         stdio: "ignore",
       });
-      child.unref();
       setTimeout(() => {
         if (!child.killed) child.kill();
       }, 4500).unref();
     } else if (process.platform === "darwin") {
       const script = `display notification "${safeBody}" with title "${safeTitle}"`;
-      const child = spawn("osascript", ["-e", script], { shell: false, stdio: "ignore" });
-      child.unref();
+      child = spawn("osascript", ["-e", script], { shell: false, stdio: "ignore" });
     } else {
-      const child = spawn("notify-send", [safeTitle, safeBody], { shell: false, stdio: "ignore" });
-      child.unref();
+      child = spawn("notify-send", [safeTitle, safeBody], { shell: false, stdio: "ignore" });
     }
+    child.on("error", () => {
+      // Prevent unhandled ENOENT error events on headless Linux/containers lacking notify-send.
+    });
+    child.unref();
   } catch {
     // Desktop notifications are strictly best-effort.
   }

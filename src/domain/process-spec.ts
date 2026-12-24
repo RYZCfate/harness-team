@@ -135,9 +135,10 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
   if (exists(configToml)) {
     try {
       const raw = readFile(configToml, "utf8");
-      const m = /^\s*CODEX_CLI_PATH\s*=\s*['"]([^'"]+)['"]/m.exec(raw);
-      if (m?.[1]?.trim()) {
-        candidates.push(m[1].trim());
+      const m = /^\s*CODEX_CLI_PATH\s*=\s*(['"])([^'"]+)\1/m.exec(raw);
+      if (m?.[2]?.trim()) {
+        const val = m[1] === '"' ? m[2].replace(/\\\\/g, "\\") : m[2];
+        candidates.push(val.trim());
       }
     } catch {
       // Ignore unreadable config.toml.
@@ -175,17 +176,32 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
     }
     const localAppData = env.LOCALAPPDATA?.trim() ?? "";
     if (localAppData) {
-      candidates.push(path.join(localAppData, "Programs", "Codex", "resources", "codex.exe"));
+      candidates.push(
+        path.join(localAppData, "Programs", "Codex", "resources", "codex.exe"),
+        path.join(localAppData, "Microsoft", "WindowsApps", "codex.exe"),
+      );
+    }
+    const appData = env.APPDATA?.trim() ?? "";
+    if (appData) {
+      candidates.push(path.join(appData, "npm", "codex.cmd"));
     }
   } else if (platform === "darwin") {
     candidates.push(
       "/Applications/Codex.app/Contents/Resources/codex",
+      "/Applications/ChatGPT.app/Contents/Resources/codex",
       path.join(homeDir, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+      path.join(homeDir, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
       "/opt/homebrew/bin/codex",
       "/usr/local/bin/codex",
+      path.join(homeDir, ".local", "bin", "codex"),
+      path.join(homeDir, ".npm-global", "bin", "codex"),
     );
   } else {
-    candidates.push("/usr/local/bin/codex", path.join(homeDir, ".local", "bin", "codex"));
+    candidates.push(
+      "/usr/local/bin/codex",
+      path.join(homeDir, ".local", "bin", "codex"),
+      path.join(homeDir, ".npm-global", "bin", "codex"),
+    );
   }
 
   const seen = new Set<string>();

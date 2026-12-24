@@ -63,6 +63,31 @@ describe("discoverCodexExecutable & Codex models_cache catalog", () => {
     });
     expect(found).toBe(fakeBin);
 
+    // Double-quoted TOML escaped path + macOS ChatGPT.app + Linux ~/.local/bin portability
+    const dqEscaped = fakeBin.replace(/\\/g, "\\\\");
+    fs.writeFileSync(
+      path.join(codexDir, "config.toml"),
+      `model = "gpt-5.4"\nCODEX_CLI_PATH = "${dqEscaped}"\n`,
+      "utf8",
+    );
+    expect(discoverCodexExecutable({ platform: "win32", homeDir: home, env: {} })).toBe(fakeBin);
+    expect(
+      discoverCodexExecutable({
+        platform: "darwin",
+        homeDir: "/Users/dev",
+        env: {},
+        existsSync: (p) => p === "/Applications/ChatGPT.app/Contents/Resources/codex",
+      }),
+    ).toBe("/Applications/ChatGPT.app/Contents/Resources/codex");
+    expect(
+      discoverCodexExecutable({
+        platform: "linux",
+        homeDir: "/home/dev",
+        env: {},
+        existsSync: (p) => p.replace(/\\/g, "/") === "/home/dev/.local/bin/codex",
+      })?.replace(/\\/g, "/"),
+    ).toBe("/home/dev/.local/bin/codex");
+
     const snap = await collectModelCatalog({ slots: [], homeDir: home });
     const slugs = snap.entries.map((e) => e.model_id);
     expect(slugs).toContain("gpt-5.4");
