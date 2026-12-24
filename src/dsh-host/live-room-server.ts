@@ -15,7 +15,8 @@ function isAllowedOrigin(origin: string | undefined): boolean {
     origin.startsWith("http://[::1]") ||
     origin.startsWith("file://") ||
     origin.startsWith("app://") ||
-    origin.startsWith("dsh://")
+    origin.startsWith("dsh://") ||
+    origin.startsWith("dsh-app://")
   );
 }
 
@@ -225,9 +226,11 @@ export class LiveRoomServer {
 
       const decisionMatch = /^\/api\/runs\/([^/]+)\/decisions\/([^/]+)$/.exec(pathname);
       if (req.method === "POST" && decisionMatch) {
+        const runId = decodeURIComponent(decisionMatch[1]!);
         const body = await readJsonBody(req);
+        const runInBackground = body.background === true;
         const snap = await this.orchestrator.resolveDecision({
-          runId: decodeURIComponent(decisionMatch[1]!),
+          runId,
           decisionId: decodeURIComponent(decisionMatch[2]!),
           chosenOption: String(body.option ?? body.chosenOption ?? ""),
           humanGuidance:
@@ -236,8 +239,12 @@ export class LiveRoomServer {
               : typeof body.humanGuidance === "string"
                 ? body.humanGuidance
                 : null,
-          autoDrain: body.autoDrain !== false,
+          autoDrain: runInBackground ? false : body.autoDrain !== false,
         });
+        if (runInBackground) {
+          const sess = this.orchestrator.getSession(runId);
+          void this.orchestrator.drainWithQaGate(sess).catch(() => {});
+        }
         sendJson(req, res, 200, { ok: true, snapshot: snap });
         return;
       }
@@ -258,7 +265,10 @@ export class LiveRoomServer {
 
       const resumeMatch = /^\/api\/runs\/([^/]+)\/resume$/.exec(pathname);
       if (req.method === "POST" && resumeMatch) {
-        const snap = await this.orchestrator.resumeRun(decodeURIComponent(resumeMatch[1]!), false);
+        const runId = decodeURIComponent(resumeMatch[1]!);
+        const snap = await this.orchestrator.resumeRun(runId, false);
+        const sess = this.orchestrator.getSession(runId);
+        void this.orchestrator.drainWithQaGate(sess).catch(() => {});
         sendJson(req, res, 200, { ok: true, snapshot: snap });
         return;
       }
@@ -277,6 +287,25 @@ export class LiveRoomServer {
           Number(diffMatch[2]!),
         );
         sendJson(req, res, 200, { ok: true, revId: Number(diffMatch[2]!), diff });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/runs/start") {
+        const body = await readJsonBody(req);
+        const goal = String(body.goal ?? "").trim();
+        const repoRoot = String(body.repoRoot ?? body.repo_root ?? "").trim();
+        if (!goal || !repoRoot) {
+          sendJson(req, res, 400, { ok: false, error: "需要提供项目目录与任务目标" });
+          return;
+        }
+        const snap = await this.orchestrator.startRun({
+          goal,
+          repoRoot,
+          autoDrain: false,
+          runInBackground: true,
+          startHttpMcp: true,
+        });
+        sendJson(req, res, 200, { ok: true, snapshot: snap });
         return;
       }
 

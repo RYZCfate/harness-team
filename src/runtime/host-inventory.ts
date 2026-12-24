@@ -209,7 +209,7 @@ function scanCodexTomlMcps(tomlPath: string, out: Map<string, DiscoveredMcpServe
   if (!fs.existsSync(tomlPath)) return;
   try {
     const text = fs.readFileSync(tomlPath, "utf8");
-    const sectionRe = /^\[mcp_servers\.([a-zA-Z0-9_.-]+)\]/gm;
+    const sectionRe = /^\[mcp_servers\.([a-zA-Z0-9_-]+)\]\s*$/gm;
     for (const m of text.matchAll(sectionRe)) {
       const sid = m[1];
       if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;

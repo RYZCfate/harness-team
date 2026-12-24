@@ -20,6 +20,27 @@ interface DshClientContext {
   };
 }
 
+function SidebarTeamIcon() {
+  return React.createElement(
+    "svg",
+    {
+      width: 16,
+      height: 16,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.8,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+    },
+    React.createElement("circle", { cx: 12, cy: 6, r: 2.5 }),
+    React.createElement("circle", { cx: 6, cy: 17, r: 2.5 }),
+    React.createElement("circle", { cx: 18, cy: 17, r: 2.5 }),
+    React.createElement("path", { d: "M10.8 8.2L7.2 14.8M13.2 8.2L16.8 14.8M8.5 17h7" }),
+  );
+}
+
 export const name = "dsh-plugin-ai-team:client";
 export const inject = ["slots", "configForms", "remote", "remote.models"];
 
@@ -45,7 +66,7 @@ export function apply(ctx: DshClientContext): void {
           label: "AI 团队协作室",
           order: 45,
         },
-        () => React.createElement("span", null, "AI 团队协作室"),
+        () => React.createElement(SidebarTeamIcon, null),
       ),
     );
     ctx.slots.inject("main", () =>

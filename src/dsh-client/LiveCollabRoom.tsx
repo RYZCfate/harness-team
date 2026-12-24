@@ -114,6 +114,71 @@ const STANCE_LABEL: Record<string, string> = {
   neutral: "说明",
 };
 
+const TOOL_ACTION_LABEL: Record<string, string> = {
+  read: "读取代码",
+  write: "编写文件",
+  edit: "修改代码",
+  patch: "更新代码",
+  pwsh: "运行命令",
+  bash: "运行命令",
+  glob: "检索文件",
+  grep: "搜索代码",
+  mcp__ai_team__propose_plan: "提交模块拆分方案",
+  mcp__ai_team__run_verification: "执行隐藏验证测试",
+  mcp__ai_team__submit_work: "提交代码进入审查",
+  mcp__ai_team__submit_review: "提交代码审查结论",
+  mcp__ai_team__signoff_qa: "签署 QA 验收结论",
+  mcp__ai_team__report_bug: "提报缺陷并派发修复",
+  mcp__ai_team__reply: "回复协作讨论",
+  mcp__ai_team__ask: "发起协作问询",
+  mcp__ai_team__write_handoff: "保存交接记录",
+};
+
+function formatAgentDisplay(agentId: string): string {
+  if (agentId === "human") return "我";
+  if (agentId === "system") return "系统";
+  if (agentId.startsWith("architect")) return "架构师";
+  if (agentId.startsWith("qa")) return "测试";
+  if (agentId.startsWith("reviewer")) return "审查";
+  const devMatch = /^dev-(.+)-\d+$/.exec(agentId);
+  if (devMatch?.[1]) return `开发 · ${devMatch[1]}`;
+  return agentId;
+}
+
+function formatLiveActivity(agentId: string, kind: string, summary: string): string | null {
+  if (!summary) return null;
+  if (kind === "usage") return null;
+  if (summary.startsWith("tool_result:") || summary.startsWith("dsh session started:")) return null;
+  const actor = formatAgentDisplay(agentId);
+  if (summary.startsWith("tool_call:")) {
+    const toolName = summary.slice("tool_call:".length).trim();
+    const mapped = TOOL_ACTION_LABEL[toolName];
+    if (!mapped) return null;
+    return `${actor}：${mapped}`;
+  }
+  if (kind === "done") return `${actor}：完成本轮工作`;
+  if (kind === "error") return `${actor}：遇到异常，正在处理`;
+  return null;
+}
+
+function cleanUserMessage(raw: string): string {
+  return raw
+    .replace(/\n?When done, call submit_review\([^)]*\)\.?/g, "")
+    .replace(/^Review request for review_id=[^\s]+ \((commit [a-f0-9]+)\):\s*/i, "提交审核（$1）：")
+    .replace(/^\[QA-[a-f0-9]+\]\s*/i, "")
+    .trim();
+}
+
+function cleanDecisionTitle(title: string): string {
+  if (title === "Approve Architecture & Dynamic Module Plan") return "请确认模块拆分方案";
+  return title;
+}
+
+function cleanRevisionSummary(summary: string): string {
+  if (summary === "Initial integration baseline") return "初始基线版本";
+  return summary;
+}
+
 export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoomProps) {
   const [snapshot, setSnapshot] = useState<SnapshotView | null>(null);
   const [liveFeed, setLiveFeed] = useState<string[]>([]);
@@ -122,6 +187,9 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
   const [expandedDiffRev, setExpandedDiffRev] = useState<number | null>(null);
   const [diffByRev, setDiffByRev] = useState<Record<number, string>>({});
   const [statusMsg, setStatusMsg] = useState<string>("");
+  const [quickRepo, setQuickRepo] = useState<string>("");
+  const [quickGoal, setQuickGoal] = useState<string>("");
+  const [starting, setStarting] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -144,7 +212,10 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
           const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
             snapshot?: SnapshotView;
           };
-          if (active && parsed.snapshot) setSnapshot(parsed.snapshot);
+          if (active && parsed.snapshot) {
+            setSnapshot(parsed.snapshot);
+            setStatusMsg("");
+          }
         } catch {
           // Ignore malformed SSE frame.
         }
@@ -153,18 +224,29 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
         try {
           const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
             agentId?: string;
-            event?: { summary?: string };
+            event?: { kind?: string; summary?: string };
           };
-          const line = `${parsed.agentId ?? "成员"}：${parsed.event?.summary ?? ""}`;
-          if (active) setLiveFeed((prev) => [...prev.slice(-29), line]);
+          const line = formatLiveActivity(
+            parsed.agentId ?? "成员",
+            parsed.event?.kind ?? "",
+            parsed.event?.summary ?? "",
+          );
+          if (active && line) {
+            setLiveFeed((prev) => [line, ...prev.slice(0, 24)]);
+          }
         } catch {
           // Ignore malformed SSE frame.
         }
       });
     }
 
+    const pollTimer = setInterval(() => {
+      void loadLatest();
+    }, 4000);
+
     return () => {
       active = false;
+      clearInterval(pollTimer);
       es?.close();
     };
   }, [apiBaseUrl]);
@@ -220,7 +302,11 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ option, guidance: guidanceByDecision[decisionId] ?? "" }),
+          body: JSON.stringify({
+            option,
+            guidance: guidanceByDecision[decisionId] ?? "",
+            background: true,
+          }),
         },
       );
       const body = (await res.json()) as { ok?: boolean; snapshot?: SnapshotView; error?: string };
@@ -283,11 +369,135 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
     }
   };
 
+  const handleQuickStart = async () => {
+    const repoRoot = quickRepo.trim();
+    const goal = quickGoal.trim();
+    if (!repoRoot || !goal) {
+      setStatusMsg("请填写项目 Git 目录和要完成的任务描述。");
+      return;
+    }
+    setStarting(true);
+    setStatusMsg("正在启动团队，架构师即将开始分析项目...");
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/runs/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoRoot, goal }),
+      });
+      const body = (await res.json()) as { ok?: boolean; snapshot?: SnapshotView; error?: string };
+      if (body.ok && body.snapshot) {
+        setSnapshot(body.snapshot);
+        setStatusMsg("已启动，正在实时同步成员进展。");
+      } else {
+        setStatusMsg(`启动失败：${body.error ?? "请确认目录是有效的 Git 仓库"}`);
+      }
+    } catch (err) {
+      setStatusMsg(`启动失败：${String(err)}`);
+    } finally {
+      setStarting(false);
+    }
+  };
+
   if (!snapshot) {
     return (
-      <div style={{ padding: "24px", fontSize: "14px", opacity: 0.78 }}>
-        <h2 style={{ marginTop: 0 }}>AI 团队协作室</h2>
-        <p>当前暂无进行中的团队任务。在对话中直接描述你想做的项目，启动后这里将实时展示成员进展、讨论记录与验收结果。</p>
+      <div style={{ maxWidth: "760px", margin: "0 auto", padding: "32px 24px", display: "flex", flexDirection: "column", gap: "20px" }}>
+        <div>
+          <h2 style={{ margin: "0 0 6px 0", fontSize: "20px" }}>AI 团队协作室</h2>
+          <p style={{ margin: 0, fontSize: "13px", opacity: 0.72, lineHeight: 1.6 }}>
+            你可以在任意会话中直接用自然语言让 AI 团队接管开发，也可以在这里发起或恢复协作任务；启动后将实时展示分工进度、讨论记录、代码变动与验收结果。
+          </p>
+        </div>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+            gap: "10px",
+          }}
+        >
+          {[
+            ["1. 架构拆分", "划清模块边界与接口，确认后开工"],
+            ["2. 隔离开发", "各模块独立工作区并行修改，防互踩"],
+            ["3. 独立验收", "自动运行测试并由独立 QA 复核"],
+            ["4. 确认交付", "查看代码差异，由你点头合入主分支"],
+          ].map(([title, desc]) => (
+            <div
+              key={title}
+              style={{
+                padding: "12px",
+                borderRadius: "10px",
+                border: "1px solid rgba(128,128,128,0.18)",
+                background: "rgba(128,128,128,0.03)",
+              }}
+            >
+              <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "4px" }}>{title}</div>
+              <div style={{ fontSize: "12px", opacity: 0.72, lineHeight: 1.45 }}>{desc}</div>
+            </div>
+          ))}
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+            padding: "16px 18px",
+            borderRadius: "12px",
+            border: "1px solid rgba(128,128,128,0.22)",
+          }}
+        >
+          <div style={{ fontSize: "14px", fontWeight: 600 }}>快速发起团队协作</div>
+          <input
+            type="text"
+            placeholder="项目目录（本地 Git 仓库路径）"
+            value={quickRepo}
+            onChange={(e: { target: { value: string } }) => setQuickRepo(e.target.value)}
+            style={{
+              height: "34px",
+              padding: "0 10px",
+              borderRadius: "8px",
+              border: "1px solid rgba(128,128,128,0.28)",
+              background: "transparent",
+              color: "inherit",
+              fontSize: "13px",
+            }}
+          />
+          <textarea
+            rows={3}
+            placeholder="描述你想让团队完成的功能或改造目标..."
+            value={quickGoal}
+            onChange={(e: { target: { value: string } }) => setQuickGoal(e.target.value)}
+            style={{
+              padding: "8px 10px",
+              borderRadius: "8px",
+              border: "1px solid rgba(128,128,128,0.28)",
+              background: "transparent",
+              color: "inherit",
+              fontSize: "13px",
+              resize: "vertical",
+            }}
+          />
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <button
+              type="button"
+              disabled={starting}
+              onClick={() => void handleQuickStart()}
+              style={{
+                padding: "7px 16px",
+                borderRadius: "8px",
+                border: "none",
+                background: "#2563eb",
+                color: "#fff",
+                fontWeight: 600,
+                fontSize: "13px",
+                cursor: starting ? "wait" : "pointer",
+              }}
+            >
+              {starting ? "正在启动..." : "启动 AI 团队"}
+            </button>
+            {statusMsg ? <span style={{ fontSize: "12px", opacity: 0.78 }}>{statusMsg}</span> : null}
+          </div>
+        </div>
       </div>
     );
   }
@@ -300,7 +510,17 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
     snapshot.run.status === "failed";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px", padding: "18px 22px" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "16px",
+        padding: "18px 22px",
+        height: "100%",
+        overflowY: "auto",
+        boxSizing: "border-box",
+      }}
+    >
       <div
         style={{
           display: "flex",
@@ -313,11 +533,23 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
           border: "1px solid rgba(128,128,128,0.22)",
         }}
       >
-        <div>
-          <strong style={{ fontSize: "16px" }}>{snapshot.run.goal}</strong>
+        <div style={{ flex: "1 1 360px", minWidth: 0 }}>
+          <strong
+            style={{
+              fontSize: "15px",
+              display: "-webkit-box",
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: "vertical",
+              overflow: "hidden",
+            }}
+            title={snapshot.run.goal}
+          >
+            {snapshot.run.goal}
+          </strong>
           <div style={{ fontSize: "12px", opacity: 0.72, marginTop: "4px" }}>
             {RUN_STATUS_LABEL[snapshot.run.status] ?? snapshot.run.status} · 已消耗{" "}
-            {snapshot.run.totalTokens} tokens (${snapshot.run.totalCostUsd.toFixed(3)})
+            {snapshot.run.totalTokens.toLocaleString()} tokens
+            {snapshot.run.totalCostUsd > 0 ? ` ($${snapshot.run.totalCostUsd.toFixed(3)})` : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -393,6 +625,28 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
               确认交付至主分支
             </button>
           ) : null}
+          {isTerminal ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSnapshot(null);
+                setLiveFeed([]);
+                setStatusMsg("");
+              }}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "8px",
+                border: "1px solid rgba(128,128,128,0.35)",
+                background: "transparent",
+                color: "inherit",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              新建任务
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -416,7 +670,7 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
                 gap: "8px",
               }}
             >
-              <strong>{d.title}</strong>
+              <strong>{cleanDecisionTitle(d.title)}</strong>
               <div style={{ fontSize: "13px", opacity: 0.85 }}>{d.summary}</div>
               <input
                 type="text"
@@ -506,7 +760,72 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
           ) : null}
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "14px", minWidth: 0 }}>
+          {snapshot.revisions.length > 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              <strong style={{ fontSize: "14px" }}>已完成变更 ({snapshot.revisions.length})</strong>
+              {snapshot.revisions.map((rev) => (
+                <div
+                  key={rev.revId}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "10px",
+                    border: "1px solid rgba(128,128,128,0.22)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "10px",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <span>
+                      <strong>版本 {rev.revId}</strong> · {cleanRevisionSummary(rev.summary)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleDiff(rev.revId)}
+                      style={{
+                        padding: "3px 9px",
+                        borderRadius: "6px",
+                        border: "1px solid rgba(128,128,128,0.3)",
+                        background: "transparent",
+                        color: "inherit",
+                        fontSize: "11px",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {expandedDiffRev === rev.revId ? "收起改动" : "查看改动"}
+                    </button>
+                  </div>
+                  {expandedDiffRev === rev.revId ? (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        background: "rgba(0,0,0,0.06)",
+                        fontSize: "11px",
+                        overflowX: "auto",
+                        maxHeight: "260px",
+                        whiteSpace: "pre-wrap",
+                      }}
+                    >
+                      {diffByRev[rev.revId] ?? "正在加载..."}
+                    </pre>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <strong style={{ fontSize: "14px" }}>团队讨论记录 ({snapshot.threads.length})</strong>
           {snapshot.threads.length === 0 ? (
             <div style={{ fontSize: "13px", opacity: 0.7 }}>成员尚未发起讨论…</div>
@@ -546,10 +865,10 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
                     }}
                   >
                     <div style={{ fontSize: "11px", opacity: 0.7, marginBottom: "2px" }}>
-                      <strong>{m.senderId === "human" ? "我" : m.senderId}</strong>
+                      <strong>{formatAgentDisplay(m.senderId)}</strong>
                       {m.stance && STANCE_LABEL[m.stance] ? ` · ${STANCE_LABEL[m.stance]}` : ""}
                     </div>
-                    <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
+                    <div style={{ whiteSpace: "pre-wrap" }}>{cleanUserMessage(m.content)}</div>
                   </div>
                 ))}
               </div>
@@ -589,69 +908,6 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
               </div>
             </div>
           ))}
-
-          {snapshot.revisions.length > 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              <strong style={{ fontSize: "14px" }}>已完成变更 ({snapshot.revisions.length})</strong>
-              {snapshot.revisions.map((rev) => (
-                <div
-                  key={rev.revId}
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: "10px",
-                    border: "1px solid rgba(128,128,128,0.22)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "6px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      fontSize: "12px",
-                    }}
-                  >
-                    <span>
-                      <strong>版本 {rev.revId}</strong> · {rev.summary}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleDiff(rev.revId)}
-                      style={{
-                        padding: "3px 9px",
-                        borderRadius: "6px",
-                        border: "1px solid rgba(128,128,128,0.3)",
-                        background: "transparent",
-                        color: "inherit",
-                        fontSize: "11px",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {expandedDiffRev === rev.revId ? "收起改动" : "查看改动"}
-                    </button>
-                  </div>
-                  {expandedDiffRev === rev.revId ? (
-                    <pre
-                      style={{
-                        margin: 0,
-                        padding: "8px 10px",
-                        borderRadius: "8px",
-                        background: "rgba(0,0,0,0.06)",
-                        fontSize: "11px",
-                        overflowX: "auto",
-                        maxHeight: "260px",
-                        whiteSpace: "pre-wrap",
-                      }}
-                    >
-                      {diffByRev[rev.revId] ?? "正在加载..."}
-                    </pre>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
         </div>
       </div>
     </div>

@@ -580,6 +580,11 @@ export class TeamOrchestrator {
       const qaAgents = session.store.listAgents(session.runId).filter((a) => a.role === "qa");
       if (qaAgents.length === 0) {
         session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
+        this.emitUpdate({
+          type: "snapshot",
+          runId: session.runId,
+          snapshot: this.getSnapshot(session.runId),
+        });
         return;
       }
 
@@ -602,6 +607,11 @@ export class TeamOrchestrator {
       const pendingQa = qaAgents.filter((a) => !signedOffOnLatest.has(a.agentId));
       if (pendingQa.length === 0) {
         session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
+        this.emitUpdate({
+          type: "snapshot",
+          runId: session.runId,
+          snapshot: this.getSnapshot(session.runId),
+        });
         return;
       }
 
