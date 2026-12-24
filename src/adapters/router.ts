@@ -8,6 +8,8 @@ import type {
   WakeupContextPack,
 } from "../domain/index.js";
 import type { HarnessAdapter, McpToolCaller } from "./base.js";
+import { CodexAppServerAdapter } from "./codex-app-server.js";
+import { CodexCliAdapter } from "./codex-cli.js";
 import { DeepSeekHarnessAdapter } from "./deepseek-harness.js";
 import { MockAdapter } from "./mock-adapter.js";
 import { OpenAICompatibleAdapter } from "./openai-compatible.js";
@@ -52,6 +54,12 @@ export function buildAdapterForSlot(slot: ExecutorSlot, mcpCaller: McpToolCaller
   if (slot.kind === "harness_cli") {
     if (slot.harness_type === "deepseek_harness") {
       return new DeepSeekHarnessAdapter(slot);
+    }
+    if (slot.harness_type === "codex_cli") {
+      if (slot.extra_args.includes("--use-exec")) {
+        return new CodexCliAdapter(slot);
+      }
+      return new CodexAppServerAdapter(slot);
     }
     throw new Error(`Unsupported harness_type: ${slot.harness_type}`);
   }
@@ -131,6 +139,23 @@ export class AdapterRouter implements HarnessAdapter {
     const adapter = this.tokenToAdapter.get(runToken);
     if (adapter) {
       await adapter.cancel(runToken);
+    }
+  }
+
+  async steerTurn(runId: string, agentId: string, guidance: string): Promise<boolean> {
+    const adapter = this.resolveAdapter(agentId);
+    if (typeof adapter.steerTurn === "function") {
+      return adapter.steerTurn(runId, agentId, guidance);
+    }
+    return false;
+  }
+
+  async dispose(): Promise<void> {
+    const unique = new Set(this.adapters.values());
+    for (const adapter of unique) {
+      if (typeof adapter.dispose === "function") {
+        await adapter.dispose();
+      }
     }
   }
 

@@ -1,6 +1,22 @@
 /** Public Adapters barrel export (imports ONLY domain/). */
 
 export type { HarnessAdapter, McpToolCaller } from "./base.js";
+export { CodexAppServerAdapter } from "./codex-app-server.js";
+export {
+  buildCodexAppServerConfigOverlay,
+  evaluateCommandApproval,
+  evaluateFileChangeApproval,
+} from "./codex-approval-guard.js";
+export type {
+  CommandApprovalVerdict,
+  FileApprovalVerdict,
+} from "./codex-approval-guard.js";
+export {
+  CodexCliAdapter,
+  buildCodexExecArgs,
+  normalizeCodexJsonEvent,
+} from "./codex-cli.js";
+export type { CodexExecArgsOptions } from "./codex-cli.js";
 export {
   DeepSeekHarnessAdapter,
   buildDshPatchYaml,

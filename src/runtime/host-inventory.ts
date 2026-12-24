@@ -24,9 +24,19 @@ export interface DiscoveredMcpServer {
   readonly source: "dsh" | "claude" | "codex" | "ai_team_registry";
 }
 
+export interface DiscoveredPlugin {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly displayName: string;
+  readonly description: string;
+  readonly enabled: boolean;
+  readonly source: "codex" | "dsh";
+}
+
 export interface HostInventory {
   readonly skills: readonly DiscoveredSkill[];
   readonly mcpServers: readonly DiscoveredMcpServer[];
+  readonly plugins: readonly DiscoveredPlugin[];
 }
 
 function parseSkillFrontmatter(raw: string): { name?: string; description?: string } {
@@ -210,12 +220,29 @@ function scanCodexTomlMcps(tomlPath: string, out: Map<string, DiscoveredMcpServe
   try {
     const text = fs.readFileSync(tomlPath, "utf8");
     const sectionRe = /^\[mcp_servers\.([a-zA-Z0-9_-]+)\]\s*$/gm;
-    for (const m of text.matchAll(sectionRe)) {
+    const matches = [...text.matchAll(sectionRe)];
+    const skipIds = new Set(["ai_team", "ai-team", "harness-team", "node_repl", "cua_repl"]);
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i]!;
       const sid = m[1];
-      if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;
+      if (!sid || skipIds.has(sid) || out.has(sid)) continue;
+      const start = (m.index ?? 0) + m[0].length;
+      const nextHeader = text.slice(start).search(/^\[/m);
+      const body = nextHeader >= 0 ? text.slice(start, start + nextHeader) : text.slice(start);
+      if (/^\s*enabled\s*=\s*false\b/m.test(body)) continue;
+      const urlMatch = /^\s*url\s*=\s*['"]([^'"]+)['"]/m.exec(body);
+      const cmdMatch = /^\s*command\s*=\s*['"]([^'"]+)['"]/m.exec(body);
+      const argsMatch = /^\s*args\s*=\s*\[([^\]]*)\]/m.exec(body);
+      const args = argsMatch?.[1]
+        ? [...argsMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]!).filter(Boolean)
+        : [];
+      const isHttp = Boolean(urlMatch?.[1]);
       out.set(sid, {
         serverId: sid,
-        transport: "stdio",
+        transport: isHttp ? "streamable_http" : "stdio",
+        command: cmdMatch?.[1]?.trim(),
+        args,
+        url: urlMatch?.[1]?.trim(),
         description: "Codex 配置中的 MCP",
         source: "codex",
       });
@@ -225,7 +252,86 @@ function scanCodexTomlMcps(tomlPath: string, out: Map<string, DiscoveredMcpServe
   }
 }
 
-/** Discover all installed Skills and MCP servers across DSH, local host, and AI Team registry. */
+function scanCodexPlugins(homeDir: string, out: Map<string, DiscoveredPlugin>): void {
+  const codexDir = path.join(homeDir, ".codex");
+  const cfgPath = path.join(codexDir, "config.toml");
+  const enabledMap = new Map<string, boolean>();
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const text = fs.readFileSync(cfgPath, "utf8");
+      const re = /^\[plugins\."([^"]+)"\]\s*\r?\n(?:[^[]*?)enabled\s*=\s*(true|false)/gm;
+      for (const m of text.matchAll(re)) {
+        if (m[1]) enabledMap.set(m[1], m[2] === "true");
+      }
+    } catch {
+      // Ignore unreadable config.toml.
+    }
+  }
+
+  const cacheRoot = path.join(codexDir, "plugins", "cache");
+  if (fs.existsSync(cacheRoot)) {
+    try {
+      for (const mkt of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+        if (!mkt.isDirectory()) continue;
+        const mktDir = path.join(cacheRoot, mkt.name);
+        for (const plug of fs.readdirSync(mktDir, { withFileTypes: true })) {
+          if (!plug.isDirectory() || plug.name === "harness-team") continue;
+          const plugDir = path.join(mktDir, plug.name);
+          const pluginId = `${plug.name}@${mkt.name}`;
+          let displayName = plug.name;
+          let description = "";
+          try {
+            const versions = fs
+              .readdirSync(plugDir, { withFileTypes: true })
+              .filter((d) => d.isDirectory())
+              .map((d) => d.name)
+              .sort()
+              .reverse();
+            for (const ver of versions) {
+              const manifestPath = path.join(plugDir, ver, ".codex-plugin", "plugin.json");
+              if (fs.existsSync(manifestPath)) {
+                const mf = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+                  description?: string;
+                  interface?: { displayName?: string; shortDescription?: string };
+                };
+                displayName = mf.interface?.displayName?.trim() || plug.name;
+                description = (mf.interface?.shortDescription || mf.description || "").slice(0, 140);
+                break;
+              }
+            }
+          } catch {
+            // Best effort metadata read.
+          }
+          out.set(pluginId, {
+            pluginId,
+            name: plug.name,
+            displayName,
+            description,
+            enabled: enabledMap.get(pluginId) ?? true,
+            source: "codex",
+          });
+        }
+      }
+    } catch {
+      // Ignore restricted cache directory.
+    }
+  }
+
+  for (const [pid, en] of enabledMap.entries()) {
+    if (pid.startsWith("harness-team@") || out.has(pid)) continue;
+    const name = pid.split("@")[0] || pid;
+    out.set(pid, {
+      pluginId: pid,
+      name,
+      displayName: name,
+      description: "Codex 已安装插件",
+      enabled: en,
+      source: "codex",
+    });
+  }
+}
+
+/** Discover all installed Skills, MCP servers, and Plugins across DSH, Codex, and local host. */
 export function discoverHostInventory(options?: {
   homeDir?: string;
   repoRoot?: string;
@@ -234,6 +340,7 @@ export function discoverHostInventory(options?: {
   const homeDir = options?.homeDir ?? os.homedir();
   const skills = new Map<string, DiscoveredSkill>();
   const mcpServers = new Map<string, DiscoveredMcpServer>();
+  const plugins = new Map<string, DiscoveredPlugin>();
 
   // Priority order: DSH -> project -> ~/.agents/skills -> ~/.claude/skills -> ~/.codex/skills
   scanSkillsDir(path.join(homeDir, ".dsh", "skills"), "dsh", skills);
@@ -268,10 +375,12 @@ export function discoverHostInventory(options?: {
   scanClaudeJsonMcps(path.join(homeDir, ".claude.json"), mcpServers);
   scanClaudeJsonMcps(path.join(homeDir, ".claude", "settings.json"), mcpServers);
   scanCodexTomlMcps(path.join(homeDir, ".codex", "config.toml"), mcpServers);
+  scanCodexPlugins(homeDir, plugins);
 
   return {
     skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)),
     mcpServers: [...mcpServers.values()].sort((a, b) => a.serverId.localeCompare(b.serverId)),
+    plugins: [...plugins.values()].sort((a, b) => a.displayName.localeCompare(b.displayName)),
   };
 }
 

@@ -28,5 +28,9 @@ export interface HarnessAdapter {
 
   cancel(runToken: string): Promise<void>;
 
+  steerTurn?(runId: string, agentId: string, guidance: string): Promise<boolean>;
+
+  dispose?(): Promise<void>;
+
   healthcheck(): Promise<boolean>;
 }

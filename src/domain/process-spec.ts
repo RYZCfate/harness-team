@@ -100,6 +100,103 @@ export function discoverDshExecutable(options?: DiscoverDshOptions): string | nu
   return null;
 }
 
+export interface DiscoverCodexOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+  readonly existsSync?: (target: string) => boolean;
+  readonly readFileSync?: (target: string, enc: BufferEncoding) => string;
+  readonly readdirSync?: (target: string) => string[];
+}
+
+/**
+ * Discover the OpenAI Codex CLI (`codex` / `codex.exe`) across Windows (including Codex Desktop App
+ * WindowsApps package & `~/.codex/config.toml` `CODEX_CLI_PATH`), macOS, and Linux.
+ */
+export function discoverCodexExecutable(options?: DiscoverCodexOptions): string | null {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const homeDir = options?.homeDir ?? os.homedir();
+  const exists = options?.existsSync ?? fs.existsSync;
+  const readFile = options?.readFileSync ?? fs.readFileSync;
+  const readDir = options?.readdirSync ?? ((dir: string) => fs.readdirSync(dir));
+
+  const candidates: string[] = [];
+
+  // 1. Explicit user override environment variables
+  for (const key of ["CODEX_BIN", "CODEX_CLI_PATH"]) {
+    const val = env[key]?.trim();
+    if (val) candidates.push(val);
+  }
+
+  // 2. Codex Desktop App recorded `CODEX_CLI_PATH` in `~/.codex/config.toml`
+  const codexHome = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
+  const configToml = path.join(codexHome, "config.toml");
+  if (exists(configToml)) {
+    try {
+      const raw = readFile(configToml, "utf8");
+      const m = /^\s*CODEX_CLI_PATH\s*=\s*['"]([^'"]+)['"]/m.exec(raw);
+      if (m?.[1]?.trim()) {
+        candidates.push(m[1].trim());
+      }
+    } catch {
+      // Ignore unreadable config.toml.
+    }
+  }
+
+  // 3. System PATH lookup
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const pathSep = platform === "win32" ? ";" : ":";
+  const binNames = platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"];
+  for (const dir of rawPath.split(pathSep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const bin of binNames) {
+      candidates.push(path.join(trimmed, bin));
+    }
+  }
+
+  // 4. Standard OS install locations (including Codex Desktop App WindowsApps bundle)
+  if (platform === "win32") {
+    const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
+    const winApps = path.join(programFiles, "WindowsApps");
+    if (exists(winApps)) {
+      try {
+        const dirs = readDir(winApps)
+          .filter((name) => /^OpenAI\.Codex_\d/i.test(name))
+          .sort()
+          .reverse();
+        for (const dir of dirs) {
+          candidates.push(path.join(winApps, dir, "app", "resources", "codex.exe"));
+        }
+      } catch {
+        // WindowsApps directory listing may be restricted on some machines.
+      }
+    }
+    const localAppData = env.LOCALAPPDATA?.trim() ?? "";
+    if (localAppData) {
+      candidates.push(path.join(localAppData, "Programs", "Codex", "resources", "codex.exe"));
+    }
+  } else if (platform === "darwin") {
+    candidates.push(
+      "/Applications/Codex.app/Contents/Resources/codex",
+      path.join(homeDir, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+      "/opt/homebrew/bin/codex",
+      "/usr/local/bin/codex",
+    );
+  } else {
+    candidates.push("/usr/local/bin/codex", path.join(homeDir, ".local", "bin", "codex"));
+  }
+
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    if (exists(cand)) return cand;
+  }
+  return null;
+}
+
 /**
  * Unwrap a Windows `dsh.cmd` Electron shim directly into its native `.exe` + JS entrypoint
  * so Node 24 can spawn it with `shell: false` (no `EINVAL`, full multi-line prompt fidelity).
@@ -206,6 +303,11 @@ export function resolvePortableSpawn(
   let resolvedCommand = command;
   if (command === "dsh" || command === "dsh.cmd") {
     const discovered = discoverDshExecutable(options);
+    if (discovered) {
+      resolvedCommand = discovered;
+    }
+  } else if (command === "codex" || command === "codex.exe" || command === "codex.cmd") {
+    const discovered = discoverCodexExecutable(options);
     if (discovered) {
       resolvedCommand = discovered;
     }

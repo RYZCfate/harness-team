@@ -1,6 +1,6 @@
 /** Domain contracts for HarnessAdapter, WakeupContextPack, and MCP tool responses. */
 
-import type { ExternalMcpServerConfig } from "./config.js";
+import type { ExternalMcpServerConfig, ReasoningEffort } from "./config.js";
 import type { AgentRole } from "./enums.js";
 import type { MessageRecord, TicketRecord } from "./models.js";
 
@@ -34,6 +34,7 @@ export interface SecurityPolicy {
   readonly enabledHostPlugins: readonly string[];
   readonly disabledHostPlugins: readonly string[];
   readonly requiredToolPrefixes: readonly string[];
+  readonly reasoningEffort?: ReasoningEffort | null;
 }
 
 export interface NormalizedEvent {

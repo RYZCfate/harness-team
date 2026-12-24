@@ -10,13 +10,29 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CodexPluginMcpServer } from "../codex-plugin/index.js";
 import { resolvePortableSpawn } from "../domain/index.js";
 import { LayeredConfigStore } from "../runtime/index.js";
-import { discoverDshExecutable, runDoctor } from "./doctor.js";
+import { discoverCodexExecutable, discoverDshExecutable, runDoctor } from "./doctor.js";
 import { runStdioMcpServer } from "./stdio-mcp.js";
+
+function spawnPassthrough(bin: string, args: readonly string[]): Promise<number> {
+  const spec = resolvePortableSpawn(bin, args);
+  return new Promise<number>((resolve) => {
+    const child = spawn(spec.command, [...spec.args], {
+      env: { ...process.env, ...spec.envOverlay },
+      shell: false,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      stdio: "inherit",
+    });
+    child.once("error", () => resolve(1));
+    child.once("close", (c) => resolve(c ?? 1));
+  });
+}
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -24,6 +40,28 @@ function readFlag(args: readonly string[], flag: string): string | undefined {
     return args[idx + 1];
   }
   return undefined;
+}
+
+/** Safely ensure `[features] enable_mcp_apps = true` in `~/.codex/config.toml` without duplicate sections. */
+export function ensureCodexMcpAppsEnabled(codexHome?: string): string {
+  const homeDir = codexHome?.trim() || process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+  fs.mkdirSync(homeDir, { recursive: true });
+  const cfgPath = path.join(homeDir, "config.toml");
+  const raw = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+  if (/^\s*enable_mcp_apps\s*=\s*true\b/m.test(raw)) {
+    return cfgPath;
+  }
+  let next: string;
+  if (/^\s*enable_mcp_apps\s*=\s*false\b/m.test(raw)) {
+    next = raw.replace(/^\s*enable_mcp_apps\s*=\s*false\b/m, "enable_mcp_apps = true");
+  } else if (/^\[features\]\s*$/m.test(raw)) {
+    next = raw.replace(/^\[features\]\s*$/m, "[features]\nenable_mcp_apps = true");
+  } else {
+    const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n\n" : raw.length > 0 ? "\n" : "";
+    next = `${raw}${sep}[features]\nenable_mcp_apps = true\n`;
+  }
+  fs.writeFileSync(cfgPath, next, "utf8");
+  return cfgPath;
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
@@ -42,6 +80,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  ai-team config show [--repo <path>]            Print effective layered JSON configuration",
         "  ai-team config apply --json '<json>'           Validate & apply partial config patch",
         "  ai-team install-dsh [--dsh <path>]             Register built TS v2 plugin into DeepSeek Harness",
+        "  ai-team install-codex [--codex <path>]         Register built Codex App plugin marketplace & install",
+        "  ai-team console [--port <port>]                Launch standalone 127.0.0.1 visual Config & Live Room UI",
         "  ai-team mcp                                    Start universal stdio MCP server (Claude/Codex/Linux)",
       ].join("\n"),
     );
@@ -93,7 +133,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const bundleDir = path.resolve(here, "..", "dsh-plugin");
     if (!fs.existsSync(path.join(bundleDir, "index.js"))) {
-      console.error(`DSH plugin bundle not found at ${bundleDir}. Run \`pnpm run build:dsh-plugin\` first.`);
+      console.error(`DSH plugin bundle not found at ${bundleDir}. Run \`pnpm --dir ts run build:dsh-plugin\` first.`);
       return 1;
     }
     const dshBin = readFlag(allArgs, "--dsh") ?? discoverDshExecutable();
@@ -113,6 +153,57 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       child.once("close", (c) => resolve(c ?? 1));
     });
     return code;
+  }
+
+  if (cmd === "install-codex") {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const bundleDir = path.resolve(here, "..", "codex-marketplace");
+    const serverPath = path.join(bundleDir, "plugins", "harness-team", "server", "codex-mcp.mjs");
+    if (!fs.existsSync(serverPath)) {
+      console.error(
+        `Codex plugin bundle not found at ${bundleDir}. Run \`pnpm --dir ts run build:codex-plugin\` first.`,
+      );
+      return 1;
+    }
+    const codexBin = readFlag(allArgs, "--codex") ?? discoverCodexExecutable();
+    if (!codexBin) {
+      console.error("Codex CLI (`codex.exe` / `codex`) not found. Pass `--codex <path-to-codex>`.");
+      return 1;
+    }
+    // Idempotent reinstall: remove old plugin & marketplace if already registered
+    await spawnPassthrough(codexBin, ["plugin", "remove", "harness-team@harness-team-local"]);
+    await spawnPassthrough(codexBin, ["plugin", "marketplace", "remove", "harness-team-local"]);
+    const mktCode = await spawnPassthrough(codexBin, ["plugin", "marketplace", "add", bundleDir]);
+    if (mktCode !== 0) return mktCode;
+    const addCode = await spawnPassthrough(codexBin, [
+      "plugin",
+      "add",
+      "harness-team@harness-team-local",
+      "--json",
+    ]);
+    if (addCode !== 0) return addCode;
+    if (allArgs.includes("--enable-mcp-apps")) {
+      const cfgPath = ensureCodexMcpAppsEnabled();
+      console.log(`Enabled [features] enable_mcp_apps = true in ${cfgPath}`);
+    }
+    return 0;
+  }
+
+  if (cmd === "console") {
+    const portArg = readFlag(allArgs, "--port");
+    const port = portArg ? Number(portArg) : undefined;
+    const srv = new CodexPluginMcpServer({ configStore });
+    const url = await srv.startLocalConsole(Number.isFinite(port) ? port : undefined);
+    console.log(`AI Team visual console running at ${url}/?tab=settings`);
+    console.log(`Live Collaboration Room: ${url}/?tab=room`);
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        void srv.close().finally(() => resolve());
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    return 0;
   }
 
   if (cmd === "mcp") {

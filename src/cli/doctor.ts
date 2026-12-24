@@ -5,11 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { discoverDshExecutable, resolvePortableSpawn } from "../domain/index.js";
+import {
+  discoverCodexExecutable,
+  discoverDshExecutable,
+  resolvePortableSpawn,
+} from "../domain/index.js";
 import { GitRunner } from "../git-plane/index.js";
 import { LayeredConfigStore } from "../runtime/index.js";
 
-export { discoverDshExecutable };
+export { discoverCodexExecutable, discoverDshExecutable };
 
 export interface DoctorCheck {
   readonly name: string;
@@ -137,7 +141,29 @@ export async function runDoctor(options?: {
     ok: true,
     detail: hasBundle
       ? `DSH single-process bundle ready at ${bundleDir}`
-      : "DSH bundle not built yet (run `pnpm run build:dsh-plugin`)",
+      : "DSH bundle not built yet (run `pnpm --dir ts run build:dsh-plugin`)",
+  });
+
+  const codexPath = discoverCodexExecutable();
+  const codexVer = codexPath ? await probeCommand(codexPath, ["--version"]) : null;
+  checks.push({
+    name: "codex_cli_optional",
+    ok: true,
+    detail: codexPath
+      ? `Found Codex CLI at ${codexPath}${codexVer ? ` (${codexVer})` : ""}`
+      : "Codex CLI / Desktop App not detected",
+  });
+
+  const codexBundleDir = path.resolve(here, "..", "codex-marketplace");
+  const hasCodexBundle = fs.existsSync(
+    path.join(codexBundleDir, "plugins", "harness-team", "server", "codex-mcp.mjs"),
+  );
+  checks.push({
+    name: "codex_plugin_bundle",
+    ok: true,
+    detail: hasCodexBundle
+      ? `Codex App plugin bundle ready at ${codexBundleDir}`
+      : "Codex bundle not built yet (run `pnpm --dir ts run build:codex-plugin`)",
   });
 
   const ok = checks.every((c) => c.ok);

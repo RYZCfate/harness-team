@@ -268,6 +268,7 @@ export class WakeupScheduler {
           this.profile,
           agentId,
           agent.role,
+          agent.moduleId,
         );
         const resolvedMcps = this.extraMcpResolver
           ? this.extraMcpResolver(loadout.mcp_servers, this.profile.mcp_registry)
@@ -283,6 +284,7 @@ export class WakeupScheduler {
           enabledHostPlugins: loadout.enabled_plugins,
           disabledHostPlugins: loadout.disabled_plugins,
           requiredToolPrefixes: loadout.required_tool_prefixes,
+          reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? null,
         };
 
         let turnTokens = 0;

@@ -182,6 +182,10 @@ export class TeamOrchestrator {
       (s): s is Extract<ExecutorSlot, { kind: "harness_cli" }> =>
         s.kind === "harness_cli" && s.harness_type === "deepseek_harness",
     );
+    const codexBase = existingSlots.find(
+      (s): s is Extract<ExecutorSlot, { kind: "harness_cli" }> =>
+        s.kind === "harness_cli" && s.harness_type === "codex_cli",
+    );
 
     for (const sid of referencedSlotIds) {
       if (byId.has(sid)) continue;
@@ -199,6 +203,20 @@ export class TeamOrchestrator {
         );
         continue;
       }
+      if (sid === "codex-cli-local") {
+        byId.set(
+          sid,
+          HarnessCliSlotSchema.parse({
+            kind: "harness_cli",
+            slot_id: sid,
+            harness_type: "codex_cli",
+            command: codexBase?.command ?? "codex",
+            model: codexBase?.model ?? "gpt-5.4",
+            env_refs: codexBase?.env_refs ?? {},
+          }),
+        );
+        continue;
+      }
       const parsed = parseDynamicSlotId(sid);
       if (!parsed) continue;
       if (parsed.platform === "deepseek_harness") {
@@ -212,6 +230,19 @@ export class TeamOrchestrator {
             provider: parsed.providerId,
             model: parsed.modelId,
             env_refs: dshBase?.env_refs ?? {},
+          }),
+        );
+      } else if (parsed.platform === "codex_cli") {
+        byId.set(
+          sid,
+          HarnessCliSlotSchema.parse({
+            kind: "harness_cli",
+            slot_id: sid,
+            harness_type: "codex_cli",
+            command: codexBase?.command ?? "codex",
+            provider: parsed.providerId,
+            model: parsed.modelId,
+            env_refs: codexBase?.env_refs ?? {},
           }),
         );
       } else if (parsed.platform === "openai_compatible") {
@@ -741,6 +772,12 @@ export class TeamOrchestrator {
   }): Promise<RunSnapshot> {
     const session = this.getSession(input.runId);
     await session.bus.interjectHuman(input.threadId, input.content);
+    // Live-steer any currently Working Codex app-server agents immediately mid-turn
+    for (const ag of session.store.listAgents(session.runId)) {
+      if (ag.state === "Working") {
+        await session.router.steerTurn(session.runId, ag.agentId, input.content).catch(() => false);
+      }
+    }
     if (input.autoDrain) {
       await this.drainWithQaGate(session);
     }
@@ -968,6 +1005,7 @@ export class TeamOrchestrator {
     const session = this.getSession(runId);
     if (session.closed) return;
     session.closed = true;
+    await session.router.dispose();
     if (session.mcpBridge) {
       await session.mcpBridge.stop();
     }

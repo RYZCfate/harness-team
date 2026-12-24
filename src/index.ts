@@ -9,4 +9,5 @@ export * from "./adapters/index.js";
 export * from "./mcp/index.js";
 export * from "./scheduler/index.js";
 export * from "./runtime/index.js";
+export * from "./codex-plugin/index.js";
 export * from "./cli/index.js";

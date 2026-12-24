@@ -106,30 +106,69 @@ function scanClaudeSettings(homeDir: string): ModelCatalogEntry[] {
 }
 
 function scanCodexConfig(homeDir: string): ModelCatalogEntry[] {
-  const cfgPath = path.join(homeDir, ".codex", "config.toml");
-  if (!fs.existsSync(cfgPath)) return [];
-  try {
-    const text = fs.readFileSync(cfgPath, "utf8");
-    const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
-    const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
-    if (!modelMatch?.[1]) return [];
-    const prov = provMatch?.[1] ?? "openai";
-    const mid = modelMatch[1];
-    return [
-      {
-        platform: "codex_cli",
-        provider_id: prov,
-        provider_name: `Codex CLI (${prov})`,
-        model_id: mid,
-        model_name: `${mid} (Codex 当前默认)`,
-        slot_id: formatDynamicSlotId("codex_cli", prov, mid),
-        source: "cli_config",
-        runnable: false,
-      },
-    ];
-  } catch {
-    return [];
+  const out: ModelCatalogEntry[] = [];
+  const seen = new Set<string>();
+  const codexDir = path.join(homeDir, ".codex");
+  const cfgPath = path.join(codexDir, "config.toml");
+  let prov = "openai";
+
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const text = fs.readFileSync(cfgPath, "utf8");
+      const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
+      const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
+      if (provMatch?.[1]) prov = provMatch[1];
+      if (modelMatch?.[1]) {
+        const mid = modelMatch[1];
+        const slotId = formatDynamicSlotId("codex_cli", prov, mid);
+        seen.add(slotId);
+        out.push({
+          platform: "codex_cli",
+          provider_id: prov,
+          provider_name: `Codex (${prov})`,
+          model_id: mid,
+          model_name: `${mid} (Codex 当前默认)`,
+          slot_id: slotId,
+          source: "cli_config",
+          runnable: true,
+        });
+      }
+    } catch {
+      // Ignore unreadable config.toml.
+    }
   }
+
+  const cachePath = path.join(codexDir, "models_cache.json");
+  if (fs.existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8")) as {
+        models?: { slug?: string; display_name?: string; visibility?: string }[];
+      };
+      for (const item of parsed.models ?? []) {
+        if (item.visibility === "hide") continue;
+        const slug = String(item.slug ?? "").trim();
+        if (!slug) continue;
+        const slotId = formatDynamicSlotId("codex_cli", prov, slug);
+        if (seen.has(slotId)) continue;
+        seen.add(slotId);
+        const display = String(item.display_name ?? slug).trim() || slug;
+        out.push({
+          platform: "codex_cli",
+          provider_id: prov,
+          provider_name: `Codex (${prov})`,
+          model_id: slug,
+          model_name: display === slug ? slug : `${display} (${slug})`,
+          slot_id: slotId,
+          source: "cli_config",
+          runnable: true,
+        });
+      }
+    } catch {
+      // Ignore unreadable models_cache.json.
+    }
+  }
+
+  return out;
 }
 
 export async function collectModelCatalog(options: {
@@ -171,7 +210,7 @@ export async function collectModelCatalog(options: {
         model_name: `${slot.model} [${slot.slot_id}]`,
         slot_id: slot.slot_id,
         source: "configured_slot",
-        runnable: slot.harness_type === "deepseek_harness",
+        runnable: slot.harness_type === "deepseek_harness" || slot.harness_type === "codex_cli",
       });
     } else if (slot.kind === "openai_compatible") {
       add({

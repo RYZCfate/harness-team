@@ -123,11 +123,15 @@ export const RoleAllocationSchema = z
   })
   .strict();
 
+export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
 export const ModelBindingSchema = z
   .object({
     default_slot_id: z.string().min(1).default("default-mock"),
     role_overrides: z.record(z.string(), z.string()).default({}),
     agent_overrides: z.record(z.string(), z.string()).default({}),
+    role_reasoning_effort: z.record(z.string(), ReasoningEffortSchema).default({}),
   })
   .strict();
 
@@ -202,10 +206,27 @@ export function defaultTeamProfile(): TeamProfile {
   return TeamProfileSchema.parse({});
 }
 
+function mergeLoadouts(base: RoleLoadoutConfig, extra: RoleLoadoutConfig): RoleLoadoutConfig {
+  const uniq = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
+  const instructions = [base.custom_instructions.trim(), extra.custom_instructions.trim()]
+    .filter(Boolean)
+    .join("\n");
+  return {
+    mcp_servers: uniq(base.mcp_servers, extra.mcp_servers).slice(0, 12),
+    skills: uniq(base.skills, extra.skills).slice(0, 12),
+    enabled_plugins: uniq(base.enabled_plugins, extra.enabled_plugins).slice(0, 16),
+    disabled_plugins: uniq(base.disabled_plugins, extra.disabled_plugins).slice(0, 16),
+    required_tool_prefixes: uniq(base.required_tool_prefixes, extra.required_tool_prefixes).slice(0, 8),
+    custom_instructions: instructions.slice(0, 2000),
+  };
+}
+
+/** Resolve effective RoleLoadout (custom role -> agentId -> base role + module:<id> overlay). */
 export function resolveLoadoutForAgent(
   profile: TeamProfile,
   agentId: string,
   role: string,
+  moduleId?: string | null,
 ): { loadout: RoleLoadoutConfig; equippedMcps: ExternalMcpServerConfig[] } {
   let loadout: RoleLoadoutConfig | undefined;
   for (const cr of profile.custom_roles) {
@@ -215,10 +236,18 @@ export function resolveLoadoutForAgent(
     }
   }
   if (!loadout) {
-    loadout = profile.role_loadouts[role];
+    loadout = profile.role_loadouts[agentId];
   }
-  if (!loadout && role === "developer") {
-    loadout = profile.role_loadouts["dev"];
+  if (!loadout) {
+    const baseRole =
+      profile.role_loadouts[role] ??
+      (role === "developer" ? profile.role_loadouts["dev"] : undefined);
+    const modOverlay = moduleId ? profile.role_loadouts[`module:${moduleId}`] : undefined;
+    if (baseRole && modOverlay) {
+      loadout = mergeLoadouts(baseRole, modOverlay);
+    } else {
+      loadout = modOverlay ?? baseRole;
+    }
   }
   const effective = loadout ?? RoleLoadoutSchema.parse({});
   const byId = new Map(profile.mcp_registry.map((m) => [m.server_id, m]));
