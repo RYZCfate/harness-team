@@ -1,22 +1,29 @@
 # harness-team
 
-**Single-Process Multi-Agent Engineering Control Plane Plugin for DeepSeek Harness**
+**有编程基础开发者的 AI Coding 得力助手 · DeepSeek Harness 多智能体工程编排插件**
 
-专为 **DeepSeek Harness** 打造的工程级多智能体编排与隔离插件（同时支持接入自定义 OpenAI 兼容 API 与标准 `stdio` MCP）。
+*An AI Coding Sidekick for Developers with Engineering Fundamentals — Built for DeepSeek Harness.*
 
-它不重复造 Agent 轮子，而是直接复用 DeepSeek Harness 本身的模型与单 Agent 能力，补齐多智能体协作开发时的关键工程纪律：**角色明确分工、专属 MCP / Skills 装备、Git 物理隔离与越界回滚、隐藏全量测试、独立 QA 验收、串行单版本合入，以及宿主内原生实时协作室**。
+如果你有一定编程与 Git 基础，日常已经习惯用 AI 辅助写代码，大概也遇到过这些让人头疼的时刻：
+- 项目稍微大一点，单个 AI 聊着聊着上下文就脏了，改东坏西；
+- 同时开几个子智能体并行开发，结果互相踩文件、把仓库改得一团糟；
+- AI 为了“让测试通过”，顺手把测试用例改了，或者干脆偷偷改乱了你的 `main` 分支；
+- 整个开发过程像黑盒，出了问题不知道是谁改的、为什么这么改。
+
+**`harness-team` 就是为有基础的 Coder 打造的 AI Coding 工程助手**：它不替你瞎做主，而是帮你把 DeepSeek Harness 里的 AI 组织成一支**有边界、守纪律、可随时介入的小型研发团队**——**把重复繁琐的模块实现交给 AI 并行推进，把架构拍板、Diff 审阅和主分支交付权牢牢留在你自己手里。**
 
 ---
 
-## 核心特性
+## 为什么适合有基础的开发者？
 
-- **三层 Git 物理隔离与零信任守卫**：每个子智能体运行在独立 `git worktree` 中；默认标准隔离（`write_guard`）允许跨模块只读参考，同时物理隐藏 `tests/` 目录防止开发针对测试硬编码（可选严格目录隔离 `strict_sparse`）；零信任 `ScopeGuard` 以真实 `git diff` 拦截并自动回滚越界修改。
-- **隐藏全量 Shadow 验证 + 自动 QA 闭环**：合入前在隐藏全量工作区自动探测并运行项目真实测试（Node/pnpm、Python/pytest、Go、Rust 等）；合入后自动唤醒独立 QA 验收与 Bug 新鲜度复现过滤（已在新版本修复的过期 Bug 自动关闭），QA 签字通过后才进入交付确认。
-- **全局单版本一致性**：所有变更串行合入唯一权威集成分支 `team/integration`（`--no-ff` + 乐观锁 CAS），**绝不私自改动 `main` 分支**，仅在你显式确认交付后合并。
-- **DeepSeek Harness 原生体验**：
-  - 原生插件设置页：自动读取 DeepSeek Harness 已登录账号下的可用模型，支持按角色（架构师 / 开发 / QA / 审查员 / 自定义角色）分配不同模型，并一键开关本机已安装的 MCP 与 Skills。
-  - 原生左侧边栏「AI 团队实时协作室」：实时观看多智能体讨论串、工单进度与代码 Diff，支持随时插话、暂停/恢复/停止、拍板和确认交付。
-- **轻量零负担**：基于 TypeScript + Node.js 24 内置 `node:sqlite`，单进程运行，零原生 C++ 编译依赖，零外部数据库或 Docker 依赖，支持 Windows / macOS / Linux。
+- **先看方案再开工，架构掌控权在你手里**：架构师先梳理模块边界和目录职责并提交方案，你可以直接**批准开工**，也可以写上几句修改意见**打回重画**。
+- **独立 Worktree 隔离 + 越界自动回滚**：每个模块开发者在独立的 `git worktree` 中并行干活，只允许改动自己负责的目录；一旦越界修改，底层零信任 `ScopeGuard` 会以真实 `git diff` 物理拦截并回滚，绝不互相踩代码。
+- **隐藏测试 + 独立 QA 替你把第一道关**：开发阶段物理隐藏 `tests/` 目录防止“面向测试作弊”；合入前自动在隐藏全量环境跑通项目测试（支持 Node/pnpm、Python/pytest、Go、Rust 等），合入后自动唤醒独立 QA 验收并过滤已修复的过期 Bug。
+- **只动 `team/integration`，绝不私自污染 `main`**：所有通过验证的改动按串行版本（`v1, v2...`）以 `--no-ff` 合入集成分支；你可以随时在界面里一键展开每个版本的完整 Git Diff，**只有你亲手点击「确认交付至主分支」才会合并到 `main`**。
+- **DeepSeek Harness 原生体验，零心智负担**：
+  - 原生设置页：直接读取宿主已登录的可用模型，按角色（架构师 / 开发 / 测试 / 审查 / 自定义角色）自由搭配模型，一键开关本机已安装的 MCP 工具与 Skills；
+  - 原生左侧边栏 **「AI 团队协作室」**：实时看成员动态、讨论记录与代码 Diff，随时插话、暂停、继续、停止或确认交付；
+  - 单进程零外部依赖：基于 TypeScript + Node.js 24 内置 `node:sqlite`，无需 Docker / Redis / 额外数据库，支持 Windows / macOS / Linux。
 
 ---
 
@@ -58,23 +65,23 @@ node dist/cli/ai-team.js doctor
   # 非默认安装路径可显式传入：
   # bash scripts/install-dsh.sh /path/to/dsh
   ```
-- **或直接使用 CLI**：
+- **或直接使用内置 CLI**：
   ```bash
   node dist/cli/ai-team.js install-dsh
   ```
 
 安装完成后，**完全退出并重新打开 DeepSeek Harness 桌面端**：
-1. 在「插件」页中配置各角色使用的模型、MCP 与 Skills；
-2. 在任意 Git 工作区对话中直接提需求（例如：“用 AI Team 帮我规划并实现登录与订单模块，先给我看方案再并行开发”）；
-3. 在左侧边栏打开「AI 团队实时协作室」实时观察成员讨论、查看 Diff、插话或确认交付。
+1. 在左侧 **「插件」→「AI Team 多智能体编排」** 中，按喜好给各角色分配模型并一键勾选已安装的 MCP / Skills；
+2. 既可以在任意 Git 工作区对话中用自然语言发起任务，也可以直接点左侧边栏 **「AI 团队协作室」** 填入项目目录和目标一键启动；
+3. 在协作室里审核方案、实时围观并行开发与 QA 验收、查看每个版本的 Git Diff，满意后一键交付到 `main`。
 
 ---
 
-## 标准 MCP 与无头命令行（可选）
+## 标准 MCP 与命令行配置（可选）
 
-除了 DeepSeek Harness 原生插件形态，本仓库也提供：
+除 DeepSeek Harness 原生插件外，也提供：
 
-- **标准 `stdio` MCP 服务端**（暴露 8 项编排工具，可挂载到任意 MCP 客户端，底层子智能体执行器支持 DeepSeek Harness CLI 或自定义 OpenAI 兼容 API）：
+- **标准 `stdio` MCP 服务端**（暴露 8 项编排工具，可挂载到任意支持 MCP 的客户端，底层执行器支持 DeepSeek Harness CLI 或自定义 OpenAI 兼容 API）：
   ```json
   {
     "mcpServers": {
@@ -120,7 +127,7 @@ src/
   scheduler/    # 零成本唤醒调度器、Skill 注入与强制工具调用审计
   runtime/      # 分层配置存储、宿主 MCP/Skills 发现、单进程编排器
   dsh-host/     # DeepSeek Harness 单进程 Cordis 宿主插件与本地 SSE 实时协作服务
-  dsh-client/   # 原生插件设置页与左侧边栏「AI 团队实时协作室」
+  dsh-client/   # 原生插件设置页与左侧边栏「AI 团队协作室」
   cli/          # 统一 CLI（doctor / config / install-dsh）与标准 stdio MCP 入口
 assets/         # 插件图标与中英文 locale 资源
 scripts/        # esbuild 插件打包脚本与 macOS/Linux 安装脚本

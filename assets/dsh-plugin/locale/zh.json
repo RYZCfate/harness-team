@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "AI Team 多智能体编排",
-    "description": "用 Git 物理隔离、隐藏全量验证与串行合入升级多智能体开发协作。"
+    "title": "AI Team 多智能体助手",
+    "description": "面向有编程基础开发者的 AI Coding 得力助手：模块隔离并行开发、自动测试与独立 QA 把关，让你把控方案与每一笔代码交付。"
   }
 }

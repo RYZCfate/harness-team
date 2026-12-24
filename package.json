@@ -1,46 +1,46 @@
 {
-  "name": "harness-team",
-  "version": "2.0.0-alpha.1",
-  "description": "Single-process multi-agent engineering control plane plugin for DeepSeek Harness with Git worktree isolation, hidden shadow verification, and serialized merge gating",
-  "license": "MIT",
-  "type": "module",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/RYZCfate/harness-team.git"
-  },
-  "homepage": "https://github.com/RYZCfate/harness-team#readme",
-  "bugs": {
-    "url": "https://github.com/RYZCfate/harness-team/issues"
-  },
-  "keywords": [
-    "deepseek-harness",
-    "ai-agents",
-    "multi-agent",
-    "git-worktree",
-    "mcp",
-    "typescript"
-  ],
-  "bin": {
-    "ai-team": "./dist/cli/ai-team.js",
-    "ai-team-mcp": "./dist/cli/stdio-mcp.js"
-  },
-  "engines": {
-    "node": ">=24.0.0"
-  },
-  "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc",
-    "build:dsh-plugin": "node scripts/build-dsh-plugin.mjs",
-    "test": "vitest run",
-    "test:watch": "vitest"
-  },
-  "dependencies": {
-    "zod": "^3.24.2"
-  },
-  "devDependencies": {
-    "@types/node": "^24.0.0",
-    "esbuild": "^0.28.2",
-    "typescript": "^5.8.3",
-    "vitest": "^3.1.3"
-  }
+    "name":  "harness-team",
+    "version":  "2.0.0-alpha.1",
+    "description":  "An AI coding sidekick for developers with engineering fundamentals — DeepSeek Harness plugin for isolated multi-agent development, hidden test verification, auto QA, and clean Git delivery",
+    "license":  "MIT",
+    "type":  "module",
+    "repository":  {
+                       "type":  "git",
+                       "url":  "https://github.com/RYZCfate/harness-team.git"
+                   },
+    "homepage":  "https://github.com/RYZCfate/harness-team#readme",
+    "bugs":  {
+                 "url":  "https://github.com/RYZCfate/harness-team/issues"
+             },
+    "keywords":  [
+                     "deepseek-harness",
+                     "ai-agents",
+                     "multi-agent",
+                     "git-worktree",
+                     "mcp",
+                     "typescript"
+                 ],
+    "bin":  {
+                "ai-team":  "./dist/cli/ai-team.js",
+                "ai-team-mcp":  "./dist/cli/stdio-mcp.js"
+            },
+    "engines":  {
+                    "node":  "\u003e=24.0.0"
+                },
+    "scripts":  {
+                    "typecheck":  "tsc --noEmit",
+                    "build":  "tsc",
+                    "build:dsh-plugin":  "node scripts/build-dsh-plugin.mjs",
+                    "test":  "vitest run",
+                    "test:watch":  "vitest"
+                },
+    "dependencies":  {
+                         "zod":  "^3.24.2"
+                     },
+    "devDependencies":  {
+                            "@types/node":  "^24.0.0",
+                            "esbuild":  "^0.28.2",
+                            "typescript":  "^5.8.3",
+                            "vitest":  "^3.1.3"
+                        }
 }

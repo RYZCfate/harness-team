@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "AI Team Orchestrator",
-    "description": "Upgrade multi-agent coding with isolated Git worktrees, hidden full-tree verification, and serialized merge gating."
+    "title": "AI Team Coding Sidekick",
+    "description": "An AI coding sidekick for developers with engineering fundamentals: isolated parallel dev, hidden verification, auto QA, and clean Git delivery."
   }
 }
