@@ -77,6 +77,26 @@ export class WorkOpsBus extends MessagingOpsBus {
       };
     }
 
+    if (this.profile.policy.hide_tests_from_devs) {
+      const forbiddenTestScopes = normalizedModules.flatMap((m) =>
+        m.writeScope
+          .filter((p) => p === "tests" || p.startsWith("tests/"))
+          .map((p) => `${m.moduleId}:${p}`),
+      );
+      if (forbiddenTestScopes.length > 0) {
+        return {
+          ok: false,
+          code: "FROZEN_TESTS_IN_DEV_SCOPE",
+          data: {
+            error:
+              "tests/** is hidden and frozen for developers (managed by hidden Shadow Verification & independent QA). Remove tests/** from developer write_scope and resubmit propose_plan.",
+            forbidden: forbiddenTestScopes,
+          },
+          directive: "CONTINUE",
+        };
+      }
+    }
+
     const serializedModules: Record<string, unknown>[] = [];
     for (const mod of normalizedModules) {
       this.store.upsertModule({
@@ -407,7 +427,7 @@ export class WorkOpsBus extends MessagingOpsBus {
         recipientId: reviewerId,
         kind: "review",
         stance: "proposal",
-        content: `Review ${input.ticketId} (${newSha.slice(0, 8)}): ${input.summary}\nRationale: ${input.rationale ?? ""}`,
+        content: `Review request for review_id=${input.ticketId} (commit ${newSha.slice(0, 8)}): ${input.summary}\nRationale: ${input.rationale ?? ""}\nWhen done, call submit_review(review_id="${input.ticketId}", verdict="approve"|"request_changes", comments="...").`,
         basedOnRevId: revId,
         commitSha: newSha,
       });

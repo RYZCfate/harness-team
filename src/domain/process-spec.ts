@@ -163,10 +163,34 @@ function quoteCmdToken(token: string, isBareCommand: boolean): string {
   return `"${escaped}"`;
 }
 
+function resolveBareWindowsCommand(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  exists: (target: string) => boolean,
+): string {
+  if (/[\\/]/.test(command) || /\.[a-z0-9]+$/i.test(command)) {
+    return command;
+  }
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const exts = [".exe", ".com", ".cmd", ".bat"];
+  for (const dir of rawPath.split(";")) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const ext of exts) {
+      const candidate = path.join(trimmed, `${command}${ext}`);
+      if (exists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return command;
+}
+
 /**
  * Resolve a command & argv for cross-platform `child_process.spawn(..., { shell: false })`.
  * - Resolves bare `"dsh"` via `discoverDshExecutable()`.
- * - On Windows, handles `.cmd`/`.bat` shims safely without triggering Node 24 `EINVAL`.
+ * - On Windows, resolves bare PATH commands (`npm`, `pnpm`, `npx`, etc.) and handles
+ *   `.cmd`/`.bat` shims safely without triggering Node 24 `EINVAL`.
  */
 export function resolvePortableSpawn(
   command: string,
@@ -177,6 +201,7 @@ export function resolvePortableSpawn(
 ): PortableSpawnSpec {
   const platform = options?.platform ?? process.platform;
   const env = options?.env ?? process.env;
+  const exists = options?.existsSync ?? fs.existsSync;
 
   let resolvedCommand = command;
   if (command === "dsh" || command === "dsh.cmd") {
@@ -184,6 +209,8 @@ export function resolvePortableSpawn(
     if (discovered) {
       resolvedCommand = discovered;
     }
+  } else if (platform === "win32") {
+    resolvedCommand = resolveBareWindowsCommand(command, env, exists);
   }
 
   if (platform === "win32" && /\.(cmd|bat)$/i.test(resolvedCommand)) {

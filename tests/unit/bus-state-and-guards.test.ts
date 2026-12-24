@@ -209,5 +209,21 @@ describe("DeepSeekHarnessAdapter patch generation, incremental --session-id & ND
     expect(errEv?.kind).toBe("error");
     expect(errEv?.summary).not.toContain("sk-1234567890");
     expect(errEv?.summary).toContain("[REDACTED_SECRET]");
+
+    const toolEv = normalizeDshJsonEvent({
+      type: "tool_call",
+      callId: "call_1",
+      tool: "mcp__playwright__navigate",
+      input: { url: "http://127.0.0.1:3000" },
+    });
+    expect(toolEv?.kind).toBe("tool_call");
+    expect(toolEv?.data.tool).toBe("mcp__playwright__navigate");
+
+    const resEv = normalizeDshJsonEvent({
+      type: "tool_result",
+      callId: "call_1",
+      status: "error",
+    });
+    expect(resEv?.data.is_error).toBe(true);
   });
 });

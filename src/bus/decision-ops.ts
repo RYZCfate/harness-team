@@ -129,8 +129,16 @@ export class CollaborationBus extends WorkOpsBus {
         if (this.onPlanApproved) {
           await this.onPlanApproved(initialTickets);
         }
-        for (const arch of architects) {
-          await this.unblockAndWakeAgent(arch.agentId, `plan_approved:${input.decisionId}`);
+        if (initialTickets.length === 0) {
+          for (const arch of architects) {
+            await this.unblockAndWakeAgent(arch.agentId, `plan_approved:${input.decisionId}`);
+          }
+        } else {
+          for (const arch of architects) {
+            if (arch.state === "Blocked_Human") {
+              this.transitionAgent(arch.agentId, "Idle", { actor: "human" });
+            }
+          }
         }
       }
     }

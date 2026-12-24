@@ -103,6 +103,19 @@ describe("Cross-platform process-spec portability", () => {
     expect(spec.args).toEqual(["/d", "/s", "/c", '"pnpm.cmd run test"']);
   });
 
+  it("resolves bare Windows commands like npm to PATH .cmd shims and wraps safely", () => {
+    const npmCmd = path.join("C:\\NodeJS", "npm.cmd");
+    const spec = resolvePortableSpawn("npm", ["test"], {
+      platform: "win32",
+      env: { PATH: "C:\\NodeJS", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      existsSync: (p) => p === npmCmd,
+    });
+    expect(spec.command).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(spec.windowsVerbatimArguments).toBe(true);
+    expect(spec.args[3]).toContain("npm.cmd");
+    expect(spec.args[3]).toContain("test");
+  });
+
   it("leaves POSIX executables untouched", () => {
     const spec = resolvePortableSpawn("pnpm", ["test"], {
       platform: "linux",

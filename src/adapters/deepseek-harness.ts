@@ -181,20 +181,27 @@ export function normalizeDshJsonEvent(raw: Readonly<Record<string, unknown>>): N
     return { kind: "thought", summary: txt.slice(0, 240), data: {}, tokens: 0, costUsd: 0 };
   }
   if (evType === "tool_call") {
-    const name = String(raw.name ?? raw.toolName ?? "tool");
+    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? "tool");
     const kind: NormalizedEventKind = ["write", "edit", "patch", "write_file"].includes(name)
       ? "file_edit"
       : ["bash", "pwsh", "shell"].includes(name)
         ? "command"
         : "tool_call";
-    return { kind, summary: `tool_call: ${name}`, data: { tool: name }, tokens: 0, costUsd: 0 };
+    return {
+      kind,
+      summary: `tool_call: ${name}`,
+      data: { tool: name, call_id: String(raw.callId ?? "") },
+      tokens: 0,
+      costUsd: 0,
+    };
   }
   if (evType === "tool_result") {
-    const name = String(raw.name ?? raw.toolName ?? "tool");
+    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? raw.callId ?? "tool");
+    const isErr = Boolean(raw.isError || raw.status === "error" || raw.status === "failed");
     return {
       kind: "tool_call",
-      summary: `tool_result: ${name}`,
-      data: { tool: name, is_error: Boolean(raw.isError) },
+      summary: `tool_result: ${name}${isErr ? " (error)" : ""}`,
+      data: { tool: name, call_id: String(raw.callId ?? ""), is_error: isErr },
       tokens: 0,
       costUsd: 0,
     };
