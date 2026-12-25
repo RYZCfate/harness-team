@@ -41,24 +41,29 @@
 
 ## 快速安装
 
+### 方式一：安装到 OpenAI Codex App（推荐）
+
+> 环境要求：本机需安装 **Node.js `>= 24.0.0`** 与 **Git `>= 2.38`**。安装或更新插件前，请先完全退出正在运行的 Codex / ChatGPT 桌面端，避免插件缓存目录被占用。
+
+#### 方法 A：从 GitHub 插件市场直接安装（最简单，无需克隆源码）
+
+```bash
+codex plugin marketplace add RYZCfate/harness-team
+codex plugin add harness-team@harness-team
+```
+
+- 也可直接在 Codex App 的 **「设置 → 插件 → 添加市场」** 中输入 `RYZCfate/harness-team`，找到 **AI Team 协作室** 点击安装；
+- 建议在 `~/.codex/config.toml` 中开启 `[features]` 下的 `enable_mcp_apps = true`，以启用原生内嵌配置与简报面板（未开启时也会自动提供本地控制台）。
+
+#### 方法 B：从源码本地安装
+
 ```bash
 git clone https://github.com/RYZCfate/harness-team.git
 cd harness-team
 pnpm install
 pnpm run build
-```
-
-运行环境自检：
-
-```bash
 node dist/cli/ai-team.js doctor
 ```
-
----
-
-### 方式一：安装到 OpenAI Codex App（推荐）
-
-> 安装或更新插件前，请先完全退出正在运行的 Codex / ChatGPT 桌面端，避免插件缓存目录被占用。
 
 - **Windows**：直接双击根目录的 [`安装到_Codex_App.bat`](./安装到_Codex_App.bat)
   - 如需指定自定义 `codex.exe` 路径，可作为参数传入：
@@ -79,7 +84,7 @@ node dist/cli/ai-team.js doctor
 
 安装完成后，**重新打开 Codex App**：
 1. 在 **「设置 → 插件」** 中可以看到已启用的 **「AI Team 协作室」**；
-2. 在对话里直接说 **“打开 AI Team 配置面板”**（或随时双击 [`打开_AI_Team_配置面板.bat`](./打开_AI_Team_配置面板.bat) / 运行 `node dist/cli/ai-team.js console`），即可在现代可视化面板中配置：
+2. 在对话里直接说 **“打开 AI Team 配置面板”**（本地源码安装也可随时双击 [`打开_AI_Team_配置面板.bat`](./打开_AI_Team_配置面板.bat) / 运行 `node dist/cli/ai-team.js console`），即可在现代可视化面板中配置：
    - 架构 / 开发 / QA / 审查人数、模型与 Codex 推理强度（`low` / `medium` / `high` / `xhigh` / `max`）；
    - **按模块精细覆盖**：指定某个模块的开发人数，并为其勾选专属 Codex 插件、MCP 工具与 Skills；
    - 自定义角色与外部 OpenAI 兼容 API 槽位（仅允许 `env:VAR_NAME`，严格拒收明文密钥）；
@@ -88,6 +93,23 @@ node dist/cli/ai-team.js doctor
 ---
 
 ### 方式二：安装到 DeepSeek Harness Desktop
+
+#### 方法 A：通过插件商店 / npm 安装（推荐）
+
+在 DeepSeek Harness 桌面端的 **「插件商店 / Discover」** 中搜索 `dsh-plugin-ai-team` 安装，或在命令行执行：
+
+```bash
+dsh plugin --profile desktop add dsh-plugin-ai-team
+```
+
+#### 方法 B：从源码本地安装
+
+```bash
+git clone https://github.com/RYZCfate/harness-team.git
+cd harness-team
+pnpm install
+pnpm run build
+```
 
 - **Windows**：直接双击根目录的 [`安装到_DeepSeek_Harness.bat`](./安装到_DeepSeek_Harness.bat)
   - 若安装在非默认目录，可设置 `DSH_BIN` 或直接传入 `dsh.cmd` 路径：
@@ -191,6 +213,7 @@ pnpm run typecheck
 pnpm run build
 pnpm run build:dsh-plugin
 pnpm run build:codex-plugin
+pnpm run pack:codex-zip
 pnpm test
 ```
 
@@ -198,6 +221,8 @@ pnpm test
 
 ---
 
-## License
+## 文档与协议
 
-[MIT](./LICENSE)
+- 开源协议：[MIT](./LICENSE)
+- 隐私政策：[PRIVACY.md](./PRIVACY.md)
+- 使用条款：[TERMS.md](./TERMS.md)

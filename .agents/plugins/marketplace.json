@@ -1,0 +1,23 @@
+{
+  "name": "harness-team",
+  "interface": {
+    "displayName": "Harness Team"
+  },
+  "plugins": [
+    {
+      "name": "harness-team",
+      "source": {
+        "source": "local",
+        "path": "./plugins/harness-team"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE",
+        "products": [
+          "CODEX"
+        ]
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -8,10 +8,19 @@ import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
-const MARKET_ROOT = path.join(PROJECT_ROOT, "dist", "codex-marketplace");
+const outIdx = process.argv.indexOf("--out");
+const MARKET_ROOT =
+  outIdx >= 0 && process.argv[outIdx + 1]
+    ? path.resolve(process.argv[outIdx + 1])
+    : path.join(PROJECT_ROOT, "dist", "codex-marketplace");
 const PLUGIN_ROOT = path.join(MARKET_ROOT, "plugins", "harness-team");
+const isCustomOut = outIdx >= 0;
 
-fs.rmSync(MARKET_ROOT, { recursive: true, force: true });
+if (!isCustomOut) {
+  fs.rmSync(MARKET_ROOT, { recursive: true, force: true });
+} else {
+  fs.rmSync(PLUGIN_ROOT, { recursive: true, force: true });
+}
 fs.mkdirSync(path.join(MARKET_ROOT, ".agents", "plugins"), { recursive: true });
 fs.mkdirSync(path.join(PLUGIN_ROOT, ".codex-plugin"), { recursive: true });
 fs.mkdirSync(path.join(PLUGIN_ROOT, "skills", "harness-team"), { recursive: true });
@@ -29,11 +38,11 @@ await esbuild.build({
   external: ["node:*"],
 });
 
-// 2. Local marketplace catalog (`.agents/plugins/marketplace.json`)
+// 2. Marketplace catalog (`.agents/plugins/marketplace.json`)
 const marketplace = {
-  name: "harness-team-local",
+  name: "harness-team",
   interface: {
-    displayName: "Harness Team Local",
+    displayName: "Harness Team",
   },
   plugins: [
     {
@@ -45,6 +54,7 @@ const marketplace = {
       policy: {
         installation: "AVAILABLE",
         authentication: "ON_USE",
+        products: ["CODEX"],
       },
       category: "Developer Tools",
     },
@@ -68,8 +78,33 @@ if (fs.existsSync(iconSrc)) {
   );
 }
 
-// 4. Codex Plugin manifest (`.codex-plugin/plugin.json`)
-const pluginManifest = {
+// 4. Dual Codex Plugin manifests: portable root `plugin.json` (OpenAI Directory) + `.codex-plugin/plugin.json`
+const interfaceBlock = {
+  displayName: "AI Team 协作室",
+  shortDescription: "隔离多智能体工程编排与验收",
+  longDescription:
+    "为有工程基础的开发者打造的 Codex 多智能体协作插件：架构师先出方案人类拍板、独立 Git Worktree 物理隔离与事前/事后双重防越界、隐藏全量测试防止作弊、独立 QA 闭环验收、串行合入 team/integration 并保护 main 分支。",
+  developerName: "RYZCfate",
+  category: "Developer Tools",
+  capabilities: ["Interactive", "Read", "Write"],
+  websiteURL: "https://github.com/RYZCfate/harness-team",
+  supportURL: "https://github.com/RYZCfate/harness-team/issues",
+  privacyPolicyURL: "https://github.com/RYZCfate/harness-team/blob/main/PRIVACY.md",
+  termsOfServiceURL: "https://github.com/RYZCfate/harness-team/blob/main/TERMS.md",
+  defaultPrompt: [
+    "打开 AI Team 协作室并查看当前团队配置与可用模型",
+    "用 AI 团队在当前 Git 仓库拆分模块并行开发一个新功能",
+    "查看当前 AI 团队进度、待拍板方案与最新集成 Diff",
+  ],
+  brandColor: "#0F766E",
+  composerIcon: "./assets/icon.svg",
+  composerIconDark: "./assets/icon.svg",
+  logo: "./assets/icon.svg",
+  logoDark: "./assets/icon.svg",
+  screenshots: [],
+};
+
+const sharedManifest = {
   name: "harness-team",
   version: "2.0.0",
   description:
@@ -84,6 +119,7 @@ const pluginManifest = {
   keywords: [
     "multi-agent",
     "ai-team",
+    "codex-plugin",
     "worktree",
     "git-isolation",
     "qa",
@@ -92,31 +128,31 @@ const pluginManifest = {
   ],
   skills: "./skills/",
   mcpServers: "./.mcp.json",
-  interface: {
-    displayName: "AI Team 协作室",
-    shortDescription: "隔离多智能体工程编排与验收",
-    longDescription:
-      "为有工程基础的开发者打造的 Codex 多智能体协作插件：架构师先出方案人类拍板、独立 Git Worktree 物理隔离与越界自动回滚、隐藏全量测试防止作弊、独立 QA 闭环验收、串行合入 team/integration 并保护 main 分支。",
-    developerName: "RYZCfate",
-    category: "Developer Tools",
-    capabilities: ["Interactive", "Read", "Write"],
-    websiteURL: "https://github.com/RYZCfate/harness-team",
-    defaultPrompt: [
-      "打开 AI Team 协作室并查看当前团队配置与可用模型",
-      "用 AI 团队在当前 Git 仓库拆分模块并行开发一个新功能",
-      "查看当前 AI 团队进度、待拍板方案与最新集成 Diff",
-    ],
-    brandColor: "#0F766E",
-    composerIcon: "./assets/icon.svg",
-    composerIconDark: "./assets/icon.svg",
-    logo: "./assets/icon.svg",
-    logoDark: "./assets/icon.svg",
-    screenshots: [],
+};
+
+const rootPluginManifest = {
+  $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  ...sharedManifest,
+  extensions: {
+    "com.openai": {
+      interface: interfaceBlock,
+    },
   },
 };
+
+const legacyCodexManifest = {
+  ...sharedManifest,
+  interface: interfaceBlock,
+};
+
+fs.writeFileSync(
+  path.join(PLUGIN_ROOT, "plugin.json"),
+  `${JSON.stringify(rootPluginManifest, null, 2)}\n`,
+  "utf8",
+);
 fs.writeFileSync(
   path.join(PLUGIN_ROOT, ".codex-plugin", "plugin.json"),
-  `${JSON.stringify(pluginManifest, null, 2)}\n`,
+  `${JSON.stringify(legacyCodexManifest, null, 2)}\n`,
   "utf8",
 );
 

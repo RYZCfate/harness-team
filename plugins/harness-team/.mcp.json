@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "harness-team": {
+      "command": "node",
+      "args": [
+        "./server/codex-mcp.mjs"
+      ],
+      "cwd": "."
+    }
+  }
+}

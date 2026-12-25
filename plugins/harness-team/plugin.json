@@ -1,0 +1,56 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "harness-team",
+  "version": "2.0.0",
+  "description": "Isolated multi-agent engineering orchestration for Codex: Git Worktree ScopeGuard rollback, hidden Shadow Verification, independent QA sign-off, serialized merge gating, and clean main delivery.",
+  "author": {
+    "name": "RYZCfate",
+    "url": "https://github.com/RYZCfate/harness-team"
+  },
+  "homepage": "https://github.com/RYZCfate/harness-team",
+  "repository": "https://github.com/RYZCfate/harness-team",
+  "license": "MIT",
+  "keywords": [
+    "multi-agent",
+    "ai-team",
+    "codex-plugin",
+    "worktree",
+    "git-isolation",
+    "qa",
+    "code-review",
+    "orchestrator"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "AI Team 协作室",
+        "shortDescription": "隔离多智能体工程编排与验收",
+        "longDescription": "为有工程基础的开发者打造的 Codex 多智能体协作插件：架构师先出方案人类拍板、独立 Git Worktree 物理隔离与事前/事后双重防越界、隐藏全量测试防止作弊、独立 QA 闭环验收、串行合入 team/integration 并保护 main 分支。",
+        "developerName": "RYZCfate",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Interactive",
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://github.com/RYZCfate/harness-team",
+        "supportURL": "https://github.com/RYZCfate/harness-team/issues",
+        "privacyPolicyURL": "https://github.com/RYZCfate/harness-team/blob/main/PRIVACY.md",
+        "termsOfServiceURL": "https://github.com/RYZCfate/harness-team/blob/main/TERMS.md",
+        "defaultPrompt": [
+          "打开 AI Team 协作室并查看当前团队配置与可用模型",
+          "用 AI 团队在当前 Git 仓库拆分模块并行开发一个新功能",
+          "查看当前 AI 团队进度、待拍板方案与最新集成 Diff"
+        ],
+        "brandColor": "#0F766E",
+        "composerIcon": "./assets/icon.svg",
+        "composerIconDark": "./assets/icon.svg",
+        "logo": "./assets/icon.svg",
+        "logoDark": "./assets/icon.svg",
+        "screenshots": []
+      }
+    }
+  }
+}

@@ -186,15 +186,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         // Keep existing `.mcp.json` if unreadable.
       }
     }
-    // Idempotent reinstall: remove old plugin & marketplace if already registered
+    // Idempotent reinstall: remove legacy `harness-team-local` or existing `harness-team`
     await spawnPassthrough(codexBin, ["plugin", "remove", "harness-team@harness-team-local"]);
     await spawnPassthrough(codexBin, ["plugin", "marketplace", "remove", "harness-team-local"]);
+    await spawnPassthrough(codexBin, ["plugin", "remove", "harness-team@harness-team"]);
+    await spawnPassthrough(codexBin, ["plugin", "marketplace", "remove", "harness-team"]);
     const mktCode = await spawnPassthrough(codexBin, ["plugin", "marketplace", "add", bundleDir]);
     if (mktCode !== 0) return mktCode;
     const addCode = await spawnPassthrough(codexBin, [
       "plugin",
       "add",
-      "harness-team@harness-team-local",
+      "harness-team@harness-team",
       "--json",
     ]);
     if (addCode !== 0) return addCode;

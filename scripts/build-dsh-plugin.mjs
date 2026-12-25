@@ -8,6 +8,7 @@ import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
+const PARENT_ROOT = path.resolve(PROJECT_ROOT, "..");
 const OUT_DIR = path.join(PROJECT_ROOT, "dist", "dsh-plugin");
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -57,8 +58,31 @@ fs.writeFileSync(path.join(OUT_DIR, "client.js"), wrappedClient, "utf8");
 // 3. Emit plugin manifest, Cordis patch, and icon
 const pluginPkg = {
   name: "dsh-plugin-ai-team",
-  version: "2.0.0-alpha.1",
-  description: "AI Team v2 单进程多智能体工程隔离与实时协作室插件 (TypeScript / Node 24)",
+  version: "2.0.0",
+  description:
+    "AI Team 多智能体工程编排与实时协作室插件 (DeepSeek Harness 单进程 TypeScript / Node 24)",
+  license: "MIT",
+  author: "RYZCfate",
+  homepage: "https://github.com/RYZCfate/harness-team",
+  repository: {
+    type: "git",
+    url: "https://github.com/RYZCfate/harness-team.git",
+  },
+  bugs: {
+    url: "https://github.com/RYZCfate/harness-team/issues",
+  },
+  keywords: [
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "ai-team",
+    "multi-agent",
+    "git-worktree",
+    "code-review",
+  ],
+  engines: {
+    node: ">=24.0.0",
+  },
   type: "module",
   icon: "./icon.svg",
   main: "./index.js",
@@ -138,6 +162,15 @@ if (fs.existsSync(existingLocaleDir)) {
     if (file.endsWith(".json")) {
       fs.copyFileSync(path.join(existingLocaleDir, file), path.join(outLocaleDir, file));
     }
+  }
+}
+
+for (const doc of ["README.md", "LICENSE"]) {
+  const srcDoc = fs.existsSync(path.join(PROJECT_ROOT, doc))
+    ? path.join(PROJECT_ROOT, doc)
+    : path.join(PARENT_ROOT, doc);
+  if (fs.existsSync(srcDoc)) {
+    fs.copyFileSync(srcDoc, path.join(OUT_DIR, doc));
   }
 }
 

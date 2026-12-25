@@ -1,8 +1,34 @@
 {
   "name": "harness-team",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0",
   "description": "An AI coding sidekick for developers with engineering fundamentals — Native Codex App & DeepSeek Harness plugin for isolated multi-agent development, hidden test verification, auto QA, and clean Git delivery",
+  "license": "MIT",
+  "author": "RYZCfate",
+  "homepage": "https://github.com/RYZCfate/harness-team",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RYZCfate/harness-team.git"
+  },
+  "keywords": [
+    "codex-plugin",
+    "openai-codex",
+    "dsh-plugin",
+    "deepseek-harness",
+    "mcp-server",
+    "multi-agent",
+    "git-worktree",
+    "ai-coding"
+  ],
   "type": "module",
+  "files": [
+    "dist",
+    "assets",
+    "scripts",
+    "README.md",
+    "LICENSE",
+    "PRIVACY.md",
+    "TERMS.md"
+  ],
   "bin": {
     "ai-team": "./dist/cli/ai-team.js",
     "ai-team-mcp": "./dist/cli/stdio-mcp.js"
@@ -15,6 +41,7 @@
     "build": "tsc",
     "build:dsh-plugin": "node scripts/build-dsh-plugin.mjs",
     "build:codex-plugin": "node scripts/build-codex-plugin.mjs",
+    "pack:codex-zip": "node scripts/pack-codex-zip.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
