@@ -1,7 +1,6 @@
 /** Repository operations for threads, messages, wait_edges, human_decisions, and usage. */
 
 import {
-  RecordNotFoundError,
   StorageError,
   redactText,
   type DecisionTargetType,
@@ -10,12 +9,9 @@ import {
   type MessageKind,
   type MessageRecord,
   type MessageStance,
-  type RunRecord,
   type ThreadKind,
   type ThreadRecord,
   type ThreadState,
-  type TicketRecord,
-  type TicketState,
   type WaitEdgeRecord,
   type WaitEdgeState,
 } from "../domain/index.js";
@@ -100,22 +96,20 @@ export class StateRepository extends MergeRecoveryRepository {
   }
 
   getThread(threadId: string): ThreadRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM threads WHERE thread_id = ?")
-      .get(threadId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Thread not found: ${threadId}`);
-    }
-    return rowToThread(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM threads WHERE thread_id = ?",
+      [threadId],
+      rowToThread,
+      `Thread not found: ${threadId}`,
+    );
   }
 
   listThreads(runId: string): ThreadRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM threads WHERE run_id = ? ORDER BY created_at ASC")
-      .all(runId) as SqlRow[];
-    return rows.map(rowToThread);
+    return this.queryAll(
+      "SELECT * FROM threads WHERE run_id = ? ORDER BY created_at ASC",
+      [runId],
+      rowToThread,
+    );
   }
 
   updateThread(
@@ -127,12 +121,18 @@ export class StateRepository extends MergeRecoveryRepository {
       actor?: string;
     },
   ): ThreadRecord {
-    const thread = this.getThread(threadId);
-    const newState = patch.state ?? thread.state;
-    const newRound = patch.debateRound ?? thread.debateRound;
-    const newVotes = patch.votes ?? thread.votes;
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const thread = this.queryOneOrThrow(
+        "SELECT * FROM threads WHERE thread_id = ?",
+        [threadId],
+        rowToThread,
+        `Thread not found: ${threadId}`,
+        conn,
+      );
+      const newState = patch.state ?? thread.state;
+      const newRound = patch.debateRound ?? thread.debateRound;
+      const newVotes = patch.votes ?? thread.votes;
       conn
         .prepare(
           `UPDATE threads
@@ -203,32 +203,28 @@ export class StateRepository extends MergeRecoveryRepository {
   }
 
   listThreadMessages(threadId: string): MessageRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM messages WHERE thread_id = ? ORDER BY msg_id ASC")
-      .all(threadId) as SqlRow[];
-    return rows.map(rowToMessage);
+    return this.queryAll(
+      "SELECT * FROM messages WHERE thread_id = ? ORDER BY msg_id ASC",
+      [threadId],
+      rowToMessage,
+    );
   }
 
   listUnreadMessages(runId: string, agentId: string): MessageRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM messages
-         WHERE run_id = ? AND is_read = 0
-           AND (recipient_id = ? OR (recipient_id IS NULL AND sender_id != ?))
-         ORDER BY msg_id ASC`,
-      )
-      .all(runId, agentId, agentId) as SqlRow[];
-    return rows.map(rowToMessage);
+    return this.queryAll(
+      `SELECT * FROM messages
+       WHERE run_id = ? AND is_read = 0
+         AND (recipient_id = ? OR (recipient_id IS NULL AND sender_id != ?))
+       ORDER BY msg_id ASC`,
+      [runId, agentId, agentId],
+      rowToMessage,
+    );
   }
 
   markMessagesRead(runId: string, msgIds: readonly number[], actor = "scheduler"): void {
-    if (msgIds.length === 0) {
-      return;
-    }
+    if (msgIds.length === 0) return;
     const now = utcNowIso();
-    const placeholders = msgIds.map(() => "?").join(",");
+    const placeholders = this.inPlaceholders(msgIds.length);
     this.db.immediateTransaction((conn) => {
       conn
         .prepare(`UPDATE messages SET is_read = 1 WHERE run_id = ? AND msg_id IN (${placeholders})`)
@@ -291,23 +287,21 @@ export class StateRepository extends MergeRecoveryRepository {
   }
 
   listActiveWaitEdges(runId: string): WaitEdgeRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM wait_edges WHERE run_id = ? AND state = 'active' ORDER BY edge_id ASC")
-      .all(runId) as SqlRow[];
-    return rows.map(rowToWaitEdge);
+    return this.queryAll(
+      "SELECT * FROM wait_edges WHERE run_id = ? AND state = 'active' ORDER BY edge_id ASC",
+      [runId],
+      rowToWaitEdge,
+    );
   }
 
   listAgentActiveWaits(runId: string, waiterAgentId: string): WaitEdgeRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM wait_edges
-         WHERE run_id = ? AND waiter_agent_id = ? AND state = 'active'
-         ORDER BY edge_id ASC`,
-      )
-      .all(runId, waiterAgentId) as SqlRow[];
-    return rows.map(rowToWaitEdge);
+    return this.queryAll(
+      `SELECT * FROM wait_edges
+       WHERE run_id = ? AND waiter_agent_id = ? AND state = 'active'
+       ORDER BY edge_id ASC`,
+      [runId, waiterAgentId],
+      rowToWaitEdge,
+    );
   }
 
   resolveWaitEdgesForThread(
@@ -324,15 +318,12 @@ export class StateRepository extends MergeRecoveryRepository {
            WHERE run_id = ? AND thread_id = ? AND target_agent_id = ? AND state = 'active'`,
         )
         .all(runId, threadId, responderAgentId) as SqlRow[];
-      if (rows.length === 0) {
-        return [] as number[];
-      }
+      if (rows.length === 0) return [] as number[];
       const ids = rows.map((r) => Number(r.edge_id));
-      const placeholders = ids.map(() => "?").join(",");
       conn
         .prepare(
           `UPDATE wait_edges SET state = 'resolved', resolved_at = ?
-           WHERE edge_id IN (${placeholders})`,
+           WHERE edge_id IN (${this.inPlaceholders(ids.length)})`,
         )
         .run(now, ...ids);
       this.appendEventInTx(conn, {
@@ -345,15 +336,12 @@ export class StateRepository extends MergeRecoveryRepository {
       });
       return ids;
     });
-    if (resolvedIds.length === 0) {
-      return [];
-    }
-    const placeholders = resolvedIds.map(() => "?").join(",");
-    const updated = this.db
-      .requireConn()
-      .prepare(`SELECT * FROM wait_edges WHERE edge_id IN (${placeholders}) ORDER BY edge_id ASC`)
-      .all(...resolvedIds) as SqlRow[];
-    return updated.map(rowToWaitEdge);
+    if (resolvedIds.length === 0) return [];
+    return this.queryAll(
+      `SELECT * FROM wait_edges WHERE edge_id IN (${this.inPlaceholders(resolvedIds.length)}) ORDER BY edge_id ASC`,
+      resolvedIds,
+      rowToWaitEdge,
+    );
   }
 
   markWaitEdgesState(
@@ -362,16 +350,13 @@ export class StateRepository extends MergeRecoveryRepository {
     state: WaitEdgeState,
     actor = "bus",
   ): void {
-    if (edgeIds.length === 0) {
-      return;
-    }
+    if (edgeIds.length === 0) return;
     const now = utcNowIso();
-    const placeholders = edgeIds.map(() => "?").join(",");
     this.db.immediateTransaction((conn) => {
       conn
         .prepare(
           `UPDATE wait_edges SET state = ?, resolved_at = ?
-           WHERE run_id = ? AND edge_id IN (${placeholders})`,
+           WHERE run_id = ? AND edge_id IN (${this.inPlaceholders(edgeIds.length)})`,
         )
         .run(state, now, runId, ...edgeIds);
       this.appendEventInTx(conn, {
@@ -424,26 +409,22 @@ export class StateRepository extends MergeRecoveryRepository {
   }
 
   getHumanDecision(decisionId: string): HumanDecisionRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM human_decisions WHERE decision_id = ?")
-      .get(decisionId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Human decision not found: ${decisionId}`);
-    }
-    return rowToDecision(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM human_decisions WHERE decision_id = ?",
+      [decisionId],
+      rowToDecision,
+      `Human decision not found: ${decisionId}`,
+    );
   }
 
   listOpenDecisions(runId: string): HumanDecisionRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM human_decisions
-         WHERE run_id = ? AND status = 'open'
-         ORDER BY created_at ASC`,
-      )
-      .all(runId) as SqlRow[];
-    return rows.map(rowToDecision);
+    return this.queryAll(
+      `SELECT * FROM human_decisions
+       WHERE run_id = ? AND status = 'open'
+       ORDER BY created_at ASC`,
+      [runId],
+      rowToDecision,
+    );
   }
 
   resolveHumanDecision(
@@ -452,10 +433,16 @@ export class StateRepository extends MergeRecoveryRepository {
     humanGuidance: string | null = null,
     actor = "human",
   ): HumanDecisionRecord {
-    const decision = this.getHumanDecision(decisionId);
     const now = utcNowIso();
     const safeGuidance = humanGuidance !== null ? redactText(humanGuidance) : null;
     this.db.immediateTransaction((conn) => {
+      const decision = this.queryOneOrThrow(
+        "SELECT * FROM human_decisions WHERE decision_id = ?",
+        [decisionId],
+        rowToDecision,
+        `Human decision not found: ${decisionId}`,
+        conn,
+      );
       conn
         .prepare(
           `UPDATE human_decisions
@@ -472,79 +459,5 @@ export class StateRepository extends MergeRecoveryRepository {
       });
     });
     return this.getHumanDecision(decisionId);
-  }
-
-  updateTicketHumanGuidance(
-    ticketId: string,
-    humanGuidance: string,
-    state: TicketState,
-    resetFails = false,
-    actor = "human",
-  ): TicketRecord {
-    const ticket = this.getTicket(ticketId);
-    const now = utcNowIso();
-    const newFails = resetFails ? 0 : ticket.consecutiveFails;
-    this.db.immediateTransaction((conn) => {
-      conn
-        .prepare(
-          `UPDATE tickets
-           SET state = ?, human_guidance = ?, consecutive_fails = ?,
-               version = version + 1, updated_at = ?
-           WHERE ticket_id = ?`,
-        )
-        .run(state, redactText(humanGuidance), newFails, now, ticketId);
-      this.appendEventInTx(conn, {
-        runId: ticket.runId,
-        eventType: "TicketHumanGuidanceInjected",
-        actor,
-        agentId: ticket.assigneeAgentId,
-        payload: { ticket_id: ticketId, state, reset_fails: resetFails },
-        createdAt: now,
-      });
-    });
-    return this.getTicket(ticketId);
-  }
-
-  addRunUsage(runId: string, tokens: number, costUsd: number, actor = "scheduler"): RunRecord {
-    const now = utcNowIso();
-    this.db.immediateTransaction((conn) => {
-      const res = conn
-        .prepare(
-          `UPDATE runs
-           SET total_tokens = total_tokens + ?, total_cost_usd = total_cost_usd + ?,
-               updated_at = ?
-           WHERE run_id = ?`,
-        )
-        .run(tokens, costUsd, now, runId);
-      if (res.changes === 0) {
-        throw new RecordNotFoundError(`Run not found: ${runId}`);
-      }
-      this.appendEventInTx(conn, {
-        runId,
-        eventType: "RunUsageRecorded",
-        actor,
-        payload: { tokens, cost_usd: costUsd },
-        createdAt: now,
-      });
-    });
-    return this.getRun(runId);
-  }
-
-  recordEvent(
-    runId: string,
-    eventType: string,
-    actor: string,
-    options?: { agentId?: string | null; revId?: number | null; payload?: Record<string, unknown> },
-  ): number {
-    return this.db.immediateTransaction((conn) =>
-      this.appendEventInTx(conn, {
-        runId,
-        eventType,
-        actor,
-        agentId: options?.agentId ?? null,
-        revId: options?.revId ?? null,
-        payload: options?.payload,
-      }),
-    );
   }
 }

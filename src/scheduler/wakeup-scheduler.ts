@@ -1,17 +1,18 @@
 /** Event-driven WakeupScheduler with Sync-Before-Wake, concurrency, timeout, tool & budget guards. */
 
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import type { HarnessAdapter } from "../adapters/index.js";
 import {
   CollaborationBus,
-  defaultFrozenPathsForRole,
   isBudgetExceeded,
   validateAgentTransition,
 } from "../bus/index.js";
 import {
+  defaultFrozenPathsForRole,
   resolveLoadoutForAgent,
+  shortId,
+  type AgentRecord,
   type ExternalMcpServerConfig,
   type MergeOutcome,
   type NormalizedEvent,
@@ -22,34 +23,7 @@ import type { GitRunner, MergeGate, WorktreeManager } from "../git-plane/index.j
 import type { TurnTokenRegistry } from "../mcp/index.js";
 import type { StateRepository } from "../storage/index.js";
 import { ContextPackAssembler } from "./context-pack.js";
-
-class AsyncSemaphore {
-  private available: number;
-  private readonly waiters: (() => void)[] = [];
-
-  constructor(maxConcurrent: number) {
-    this.available = Math.max(1, maxConcurrent);
-  }
-
-  async acquire(): Promise<void> {
-    if (this.available > 0) {
-      this.available -= 1;
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      this.waiters.push(resolve);
-    });
-  }
-
-  release(): void {
-    const next = this.waiters.shift();
-    if (next) {
-      next();
-    } else {
-      this.available += 1;
-    }
-  }
-}
+import { AsyncSemaphore, streamAdapterTurnWithTimeout } from "./turn-executor.js";
 
 export interface WakeupSchedulerOptions {
   repoRoot: string;
@@ -99,7 +73,6 @@ export class WakeupScheduler {
   private readonly activeTokens = new Set<string>();
   private readonly rewakeAfterTurn = new Set<string>();
   private mergeDirty = false;
-  private readonly eventHistory: (readonly [string, NormalizedEvent])[] = [];
   private readonly stallAlertedTickets = new Set<string>();
   private readonly missingToolStrikes = new Map<string, number>();
 
@@ -132,10 +105,6 @@ export class WakeupScheduler {
     this.bus.setMergeTrigger(() => this.requestMergeDrain());
   }
 
-  get recordedEvents(): readonly (readonly [string, NormalizedEvent])[] {
-    return [...this.eventHistory];
-  }
-
   private emitChange(): void {
     this.onStateChange?.();
   }
@@ -145,9 +114,7 @@ export class WakeupScheduler {
       this.rewakeAfterTurn.add(agentId);
       return;
     }
-    if (!this.pendingWakes.includes(agentId)) {
-      this.pendingWakes.push(agentId);
-    }
+    if (!this.pendingWakes.includes(agentId)) this.pendingWakes.push(agentId);
   }
 
   requestMergeDrain(): void {
@@ -157,21 +124,17 @@ export class WakeupScheduler {
   async cancelAllActiveTurns(): Promise<void> {
     this.pendingWakes.length = 0;
     this.rewakeAfterTurn.clear();
-    const tokens = [...this.activeTokens];
-    await Promise.all(tokens.map((tok) => this.adapter.cancel(tok)));
+    await Promise.all([...this.activeTokens].map((tok) => this.adapter.cancel(tok)));
   }
 
   private enforceBudgetGuard(): boolean {
     const run = this.store.getRun(this.runId);
-    if (!isBudgetExceeded(run.totalCostUsd, this.profile.policy.budget_limit_usd)) {
-      return true;
-    }
+    if (!isBudgetExceeded(run.totalCostUsd, this.profile.policy.budget_limit_usd)) return true;
     if (run.status !== "paused") {
       this.store.updateRunStatus(this.runId, "paused", "scheduler");
-      const openDecisions = this.store.listOpenDecisions(this.runId);
-      if (!openDecisions.some((d) => d.triggerReason === "budget_exceeded")) {
+      if (!this.store.listOpenDecisions(this.runId).some((d) => d.triggerReason === "budget_exceeded")) {
         this.store.createHumanDecision({
-          decisionId: `D-${randomUUID().replace(/-/g, "").slice(0, 8)}`,
+          decisionId: shortId("D"),
           runId: this.runId,
           triggerReason: "budget_exceeded",
           targetType: "run",
@@ -191,6 +154,91 @@ export class WakeupScheduler {
     return false;
   }
 
+  private async syncWorktreeBeforeWake(
+    agent: AgentRecord,
+    integrationBranch: string,
+  ): Promise<{ agent: AgentRecord; wtPath: string; revId: number; integrationSha: string }> {
+    const wtPath = agent.worktreePath ?? this.repoRoot;
+    const revId = this.store.getLatestRevision(this.runId)?.revId ?? 0;
+    const integrationSha = await this.runner.revParse(
+      this.repoRoot,
+      `refs/heads/${integrationBranch}`,
+    );
+
+    if (agent.worktreePath && agent.branchName) {
+      const { syncedCleanly, conflictFiles } = await this.worktrees.syncWorktreeToIntegration(
+        wtPath,
+        integrationSha,
+      );
+      if (syncedCleanly) {
+        const headSha = await this.runner.revParse(wtPath, "HEAD");
+        agent = this.store.updateAgentWorkspace(agent.agentId, {
+          worktreePath: agent.worktreePath,
+          branchName: agent.branchName,
+          currentRevId: revId,
+          lastGreenSha: headSha,
+          actor: "scheduler",
+        });
+      } else {
+        this.store.recordEvent(this.runId, "SyncConflictDetected", "scheduler", {
+          agentId: agent.agentId,
+          revId,
+          payload: { conflict_files: [...conflictFiles] },
+        });
+      }
+    }
+    return { agent, wtPath, revId, integrationSha };
+  }
+
+  private enforceRequiredToolGate(
+    agentId: string,
+    requiredPrefixes: readonly string[],
+    observedTools: readonly string[],
+  ): boolean {
+    const current = this.store.getAgent(agentId);
+    if (current.state !== "Working" || requiredPrefixes.length === 0) return true;
+
+    const loweredObs = observedTools.map((t) => t.toLowerCase());
+    const missing = requiredPrefixes.filter(
+      (req) => !loweredObs.some((obs) => obs.includes(req.toLowerCase())),
+    );
+    if (missing.length === 0) {
+      this.missingToolStrikes.delete(agentId);
+      return true;
+    }
+
+    const strikes = (this.missingToolStrikes.get(agentId) ?? 0) + 1;
+    this.missingToolStrikes.set(agentId, strikes);
+    this.store.recordEvent(this.runId, "RequiredToolMissing", "scheduler", {
+      agentId,
+      payload: { missing_prefixes: missing, observed_tools: [...observedTools], strike: strikes },
+    });
+    if (strikes >= 2) {
+      validateAgentTransition(current.state, "Blocked_Human");
+      this.store.setAgentTurnState(agentId, {
+        state: "Blocked_Human",
+        activeRunToken: null,
+        actor: "scheduler",
+      });
+      this.store.createHumanDecision({
+        decisionId: shortId("D-TOOL", 6),
+        runId: this.runId,
+        triggerReason: "scope_violation",
+        targetType: "agent",
+        targetId: agentId,
+        title: `Agent ${agentId} skipped mandatory tool(s)`,
+        summary: `Role loadout requires calling [${missing.join(", ")}], but observed tool calls were [${observedTools.join(", ") || "(none)"}].`,
+        options: ["retry_with_guidance", "waive_tool_gate"],
+        evidence: { missing_prefixes: missing, observed_tools: [...observedTools] },
+        actor: "scheduler",
+      });
+      this.emitChange();
+      return false;
+    }
+    this.rewakeAfterTurn.add(agentId);
+    return true;
+  }
+
   async runSingleTurn(agentId: string): Promise<boolean> {
     if (this.inFlight.has(agentId)) {
       this.rewakeAfterTurn.add(agentId);
@@ -198,17 +246,16 @@ export class WakeupScheduler {
     }
 
     const run = this.store.getRun(this.runId);
-    if (run.status !== "running") return false;
-    if (!this.enforceBudgetGuard()) return false;
+    if (run.status !== "running" || !this.enforceBudgetGuard()) return false;
 
-    let agent = this.store.getAgent(agentId);
-    if (agent.state !== "Idle") return false;
+    const initialAgent = this.store.getAgent(agentId);
+    if (initialAgent.state !== "Idle") return false;
 
     this.inFlight.add(agentId);
     const turnToken = this.tokens.issue({
       runId: this.runId,
-      agentId: agent.agentId,
-      role: agent.role,
+      agentId: initialAgent.agentId,
+      role: initialAgent.role,
       ttlSeconds: this.profile.policy.turn_timeout_seconds + 60,
     });
     this.activeTokens.add(turnToken);
@@ -216,35 +263,10 @@ export class WakeupScheduler {
     try {
       await this.semaphore.acquire();
       try {
-        // Sync-Before-Wake
-        const wtPath = agent.worktreePath ?? this.repoRoot;
-        const latestRev = this.store.getLatestRevision(this.runId);
-        const revId = latestRev?.revId ?? 0;
-        const integrationSha = await this.runner.revParse(
-          this.repoRoot,
-          `refs/heads/${run.integrationBranch}`,
+        const { agent, wtPath, revId, integrationSha } = await this.syncWorktreeBeforeWake(
+          initialAgent,
+          run.integrationBranch,
         );
-
-        if (agent.worktreePath && agent.branchName) {
-          const { syncedCleanly, conflictFiles } =
-            await this.worktrees.syncWorktreeToIntegration(wtPath, integrationSha);
-          if (syncedCleanly) {
-            const headSha = await this.runner.revParse(wtPath, "HEAD");
-            agent = this.store.updateAgentWorkspace(agentId, {
-              worktreePath: agent.worktreePath,
-              branchName: agent.branchName,
-              currentRevId: revId,
-              lastGreenSha: headSha,
-              actor: "scheduler",
-            });
-          } else {
-            this.store.recordEvent(this.runId, "SyncConflictDetected", "scheduler", {
-              agentId,
-              revId,
-              payload: { conflict_files: [...conflictFiles] },
-            });
-          }
-        }
 
         validateAgentTransition(agent.state, "Working");
         this.store.setAgentTurnState(agentId, {
@@ -255,7 +277,17 @@ export class WakeupScheduler {
         });
         this.emitChange();
 
-        const ctx = await this.assembler.assemble(agentId, turnToken);
+        const resolvedLoadout = resolveLoadoutForAgent(
+          this.profile,
+          agentId,
+          agent.role,
+          agent.moduleId,
+        );
+        const ctx = await this.assembler.assemble(agentId, turnToken, {
+          revId,
+          integrationSha,
+          resolvedLoadout,
+        });
         if (ctx.unreadMessages.length > 0) {
           this.store.markMessagesRead(
             this.runId,
@@ -264,12 +296,7 @@ export class WakeupScheduler {
           );
         }
 
-        const { loadout, equippedMcps } = resolveLoadoutForAgent(
-          this.profile,
-          agentId,
-          agent.role,
-          agent.moduleId,
-        );
+        const { loadout, equippedMcps } = resolvedLoadout;
         const resolvedMcps = this.extraMcpResolver
           ? this.extraMcpResolver(loadout.mcp_servers, this.profile.mcp_registry)
           : equippedMcps;
@@ -287,119 +314,46 @@ export class WakeupScheduler {
           reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? null,
         };
 
-        let turnTokens = 0;
-        let turnCost = 0;
-        let capturedSessionId: string | null = null;
-        const observedTools: string[] = [];
+        const outcome = await streamAdapterTurnWithTimeout({
+          adapter: this.adapter,
+          ctx,
+          wtPath,
+          mcpEndpoint: this.mcpEndpoint,
+          policy,
+          timeoutMs: this.profile.policy.turn_timeout_seconds * 1000,
+          onLiveEvent: this.onLiveEvent,
+        });
 
-        const timeoutMs = this.profile.policy.turn_timeout_seconds * 1000;
-        let timedOut = false;
-
-        const consumeTurn = async (): Promise<void> => {
-          for await (const ev of this.adapter.startTurn(ctx, wtPath, this.mcpEndpoint, policy)) {
-            if (timedOut) break;
-            this.eventHistory.push([agentId, ev]);
-            this.onLiveEvent?.(agentId, ev);
-            if (ev.kind === "tool_call") {
-              observedTools.push(String(ev.data.tool ?? ev.summary));
-            }
-            if (ev.kind === "usage") {
-              turnTokens += ev.tokens;
-              turnCost += ev.costUsd;
-            }
-            const sidVal = ev.data.native_session_id;
-            if (typeof sidVal === "string" && sidVal.length > 0) {
-              capturedSessionId = sidVal;
-            }
-          }
-        };
-
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            consumeTurn(),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                timedOut = true;
-                reject(new Error("TURN_TIMEOUT"));
-              }, timeoutMs);
-            }),
-          ]);
-        } catch (err) {
-          if (timedOut || (err instanceof Error && err.message === "TURN_TIMEOUT")) {
-            await this.adapter.cancel(turnToken);
-            const current = this.store.getAgent(agentId);
-            if (current.state === "Working") {
-              validateAgentTransition(current.state, "Error");
-              this.store.setAgentTurnState(agentId, {
-                state: "Error",
-                activeRunToken: null,
-                actor: "scheduler",
-              });
-            }
-            this.store.recordEvent(this.runId, "TurnTimeout", "scheduler", {
-              agentId,
-              payload: { timeout_seconds: this.profile.policy.turn_timeout_seconds },
+        if (outcome.timedOut) {
+          await this.adapter.cancel(turnToken);
+          const cur = this.store.getAgent(agentId);
+          if (cur.state === "Working") {
+            validateAgentTransition(cur.state, "Error");
+            this.store.setAgentTurnState(agentId, {
+              state: "Error",
+              activeRunToken: null,
+              actor: "scheduler",
             });
-            return false;
           }
-          throw err;
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
+          this.store.recordEvent(this.runId, "TurnTimeout", "scheduler", {
+            agentId,
+            payload: { timeout_seconds: this.profile.policy.turn_timeout_seconds },
+          });
+          return false;
         }
 
-        if (capturedSessionId && capturedSessionId !== agent.nativeSessionId) {
-          this.store.updateAgentNativeSessionId(agentId, capturedSessionId, "scheduler");
+        if (outcome.capturedSessionId && outcome.capturedSessionId !== agent.nativeSessionId) {
+          this.store.updateAgentNativeSessionId(agentId, outcome.capturedSessionId, "scheduler");
         }
-
-        if (turnTokens > 0 || turnCost > 0) {
-          this.store.addRunUsage(this.runId, turnTokens, turnCost, "scheduler");
+        if (outcome.turnTokens > 0 || outcome.turnCost > 0) {
+          this.store.addRunUsage(this.runId, outcome.turnTokens, outcome.turnCost, "scheduler");
           this.enforceBudgetGuard();
         }
-
-        // Mandatory tool-call evidence gate
-        let current = this.store.getAgent(agentId);
-        if (current.state === "Working" && policy.requiredToolPrefixes.length > 0) {
-          const loweredObs = observedTools.map((t) => t.toLowerCase());
-          const missing = policy.requiredToolPrefixes.filter(
-            (req) => !loweredObs.some((obs) => obs.includes(req.toLowerCase())),
-          );
-          if (missing.length > 0) {
-            const strikes = (this.missingToolStrikes.get(agentId) ?? 0) + 1;
-            this.missingToolStrikes.set(agentId, strikes);
-            this.store.recordEvent(this.runId, "RequiredToolMissing", "scheduler", {
-              agentId,
-              payload: { missing_prefixes: missing, observed_tools: observedTools, strike: strikes },
-            });
-            if (strikes >= 2) {
-              validateAgentTransition(current.state, "Blocked_Human");
-              this.store.setAgentTurnState(agentId, {
-                state: "Blocked_Human",
-                activeRunToken: null,
-                actor: "scheduler",
-              });
-              this.store.createHumanDecision({
-                decisionId: `D-TOOL-${randomUUID().replace(/-/g, "").slice(0, 6)}`,
-                runId: this.runId,
-                triggerReason: "scope_violation",
-                targetType: "agent",
-                targetId: agentId,
-                title: `Agent ${agentId} skipped mandatory tool(s)`,
-                summary: `Role loadout requires calling [${missing.join(", ")}], but observed tool calls were [${observedTools.join(", ") || "(none)"}].`,
-                options: ["retry_with_guidance", "waive_tool_gate"],
-                evidence: { missing_prefixes: missing, observed_tools: observedTools },
-                actor: "scheduler",
-              });
-              this.emitChange();
-              return false;
-            }
-            this.rewakeAfterTurn.add(agentId);
-          } else {
-            this.missingToolStrikes.delete(agentId);
-          }
+        if (!this.enforceRequiredToolGate(agentId, policy.requiredToolPrefixes, outcome.observedTools)) {
+          return false;
         }
 
-        current = this.store.getAgent(agentId);
+        const current = this.store.getAgent(agentId);
         if (current.state === "Working") {
           validateAgentTransition(current.state, "Idle");
           this.store.setAgentTurnState(agentId, {
@@ -425,9 +379,7 @@ export class WakeupScheduler {
       this.inFlight.delete(agentId);
       if (this.rewakeAfterTurn.has(agentId)) {
         this.rewakeAfterTurn.delete(agentId);
-        if (!this.pendingWakes.includes(agentId)) {
-          this.pendingWakes.push(agentId);
-        }
+        if (!this.pendingWakes.includes(agentId)) this.pendingWakes.push(agentId);
       }
     }
   }
@@ -459,9 +411,7 @@ export class WakeupScheduler {
   async runUntilIdle(maxCycles = 50): Promise<MergeOutcome[]> {
     const allMerges: MergeOutcome[] = [];
     for (let cycle = 0; cycle < maxCycles; cycle += 1) {
-      if (this.mergeDirty) {
-        allMerges.push(...(await this.drainMergeQueue()));
-      }
+      if (this.mergeDirty) allMerges.push(...(await this.drainMergeQueue()));
       if (this.pendingWakes.length === 0) {
         if (!this.mergeDirty) break;
         continue;
@@ -469,28 +419,24 @@ export class WakeupScheduler {
       const batch = [...this.pendingWakes];
       this.pendingWakes.length = 0;
       await Promise.all(batch.map((aid) => this.runSingleTurn(aid)));
-      if (this.mergeDirty) {
-        allMerges.push(...(await this.drainMergeQueue()));
-      }
+      if (this.mergeDirty) allMerges.push(...(await this.drainMergeQueue()));
     }
     return allMerges;
   }
 
   checkStalledTickets(now = new Date()): string[] {
     const thresholdMs = this.profile.policy.turn_timeout_seconds * 2 * 1000;
-    const tickets = this.store.listTickets(this.runId);
     const agents = new Map(this.store.listAgents(this.runId).map((a) => [a.agentId, a]));
     const stalled: string[] = [];
 
-    for (const ticket of tickets) {
+    for (const ticket of this.store.listTickets(this.runId)) {
       if (ticket.state !== "In_Progress") continue;
       const updatedMs = Date.parse(ticket.updatedAt);
       if (Number.isNaN(updatedMs) || now.getTime() - updatedMs < thresholdMs) continue;
 
       const owner = agents.get(ticket.assigneeAgentId);
       if (!owner || owner.activeRunToken !== null) continue;
-      const waits = this.store.listAgentActiveWaits(this.runId, owner.agentId);
-      if (waits.length > 0) continue;
+      if (this.store.listAgentActiveWaits(this.runId, owner.agentId).length > 0) continue;
 
       stalled.push(ticket.ticketId);
       if (!this.stallAlertedTickets.has(ticket.ticketId)) {
@@ -500,12 +446,10 @@ export class WakeupScheduler {
           payload: { ticket_id: ticket.ticketId },
         });
         const architect = [...agents.values()].find((a) => a.role === "architect");
-        if (architect) {
-          this.enqueueWake(architect.agentId, `stall:${ticket.ticketId}`);
-        }
+        if (architect) this.enqueueWake(architect.agentId, `stall:${ticket.ticketId}`);
       } else {
         this.store.createHumanDecision({
-          decisionId: `D-${randomUUID().replace(/-/g, "").slice(0, 8)}`,
+          decisionId: shortId("D"),
           runId: this.runId,
           triggerReason: "agent_escalated",
           targetType: "ticket",

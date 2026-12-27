@@ -53,3 +53,38 @@ export function redactText(text: string): string {
   }
   return out;
 }
+
+/** Resolve a single `env:VAR_NAME` reference from `sourceEnv`, returning `null` if unset or unsupported. */
+export function resolveSecretEnvRef(
+  ref: string | null | undefined,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!ref || !ref.startsWith("env:")) return null;
+  const val = sourceEnv[ref.slice("env:".length)];
+  return val && val.trim() ? val : null;
+}
+
+/** Resolve `env:VAR_NAME` references from host environment into a subprocess/header overlay. */
+export function resolveSecretEnvRefs(
+  envRefs: Readonly<Record<string, string>>,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const resolved: Record<string, string> = {};
+  for (const [targetVar, ref] of Object.entries(envRefs)) {
+    if (ref.startsWith("env:")) {
+      const val = sourceEnv[ref.slice("env:".length)];
+      if (val) resolved[targetVar] = val;
+    }
+  }
+  return resolved;
+}
+
+/** True when a URL targets local loopback (`127.0.0.1`, `localhost`, `::1`). */
+export function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}

@@ -29,22 +29,31 @@ function normalizeLoadout(src: unknown): Record<string, unknown> {
   };
 }
 
+function pickTypedFields(
+  config: Readonly<Record<string, unknown>>,
+  mapping: readonly (readonly [string, string, "number" | "boolean"])[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [srcKey, dstKey, kind] of mapping) {
+    const val = readVolatile(config[srcKey]);
+    if (typeof val === kind) out[dstKey] = val;
+  }
+  return out;
+}
+
 /** Convert DSH volatile config fields into a validated global `~/.ai_team/config.json` patch. */
 export function buildProfilePatchFromDshConfig(
   config: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
 
-  const roles: Record<string, unknown> = {};
-  const architectCount = readVolatile(config.architectCount);
-  const devPerModule = readVolatile(config.devPerModule);
-  const qaCount = readVolatile(config.qaCount);
-  const reviewerCount = readVolatile(config.reviewerCount);
+  const roles = pickTypedFields(config, [
+    ["architectCount", "architect", "number"],
+    ["devPerModule", "dev_per_module", "number"],
+    ["qaCount", "qa", "number"],
+    ["reviewerCount", "reviewer", "number"],
+  ]);
   const bugfixMode = readVolatile(config.bugfixMode);
-  if (typeof architectCount === "number") roles.architect = architectCount;
-  if (typeof devPerModule === "number") roles.dev_per_module = devPerModule;
-  if (typeof qaCount === "number") roles.qa = qaCount;
-  if (typeof reviewerCount === "number") roles.reviewer = reviewerCount;
   if (bugfixMode === "module_owner" || bugfixMode === "leased_specialist") {
     roles.bugfix_mode = bugfixMode;
   }
@@ -56,46 +65,35 @@ export function buildProfilePatchFromDshConfig(
     models.default_slot_id = defaultSlotId.trim();
   }
   const roleOverrides: Record<string, string> = {};
-  const roleSlotMap: readonly (readonly [string, unknown])[] = [
-    ["architect", readVolatile(config.architectSlotId)],
-    ["dev", readVolatile(config.devSlotId)],
-    ["qa", readVolatile(config.qaSlotId)],
-    ["reviewer", readVolatile(config.reviewerSlotId)],
-  ];
   let hasSlotKey = false;
-  for (const [roleKey, rawVal] of roleSlotMap) {
+  for (const [roleKey, cfgKey] of [
+    ["architect", "architectSlotId"],
+    ["dev", "devSlotId"],
+    ["qa", "qaSlotId"],
+    ["reviewer", "reviewerSlotId"],
+  ] as const) {
+    const rawVal = readVolatile(config[cfgKey]);
     if (typeof rawVal === "string") {
       hasSlotKey = true;
       const trimmed = rawVal.trim();
-      if (trimmed && trimmed !== "inherit") {
-        roleOverrides[roleKey] = trimmed;
-      }
+      if (trimmed && trimmed !== "inherit") roleOverrides[roleKey] = trimmed;
     }
   }
   if (hasSlotKey) models.role_overrides = roleOverrides;
   if (Object.keys(models).length > 0) patch.models = models;
 
-  const policy: Record<string, unknown> = {};
+  const policy = pickTypedFields(config, [
+    ["hideTestsFromDevs", "hide_tests_from_devs", "boolean"],
+    ["maxConcurrentAgents", "max_concurrent_agents", "number"],
+    ["maxDebateRounds", "max_debate_rounds", "number"],
+    ["maxFixRetries", "max_fix_retries", "number"],
+    ["budgetLimitUsd", "budget_limit_usd", "number"],
+    ["requirePlanApproval", "require_plan_approval", "boolean"],
+    ["requireDeliveryApproval", "require_delivery_approval", "boolean"],
+  ]);
   const isolationMode = readVolatile(config.isolationMode);
-  const hideTestsFromDevs = readVolatile(config.hideTestsFromDevs);
-  const maxConcurrentAgents = readVolatile(config.maxConcurrentAgents);
-  const maxDebateRounds = readVolatile(config.maxDebateRounds);
-  const maxFixRetries = readVolatile(config.maxFixRetries);
-  const budgetLimitUsd = readVolatile(config.budgetLimitUsd);
-  const requirePlanApproval = readVolatile(config.requirePlanApproval);
-  const requireDeliveryApproval = readVolatile(config.requireDeliveryApproval);
-
   if (isolationMode === "write_guard" || isolationMode === "strict_sparse") {
     policy.isolation_mode = isolationMode;
-  }
-  if (typeof hideTestsFromDevs === "boolean") policy.hide_tests_from_devs = hideTestsFromDevs;
-  if (typeof maxConcurrentAgents === "number") policy.max_concurrent_agents = maxConcurrentAgents;
-  if (typeof maxDebateRounds === "number") policy.max_debate_rounds = maxDebateRounds;
-  if (typeof maxFixRetries === "number") policy.max_fix_retries = maxFixRetries;
-  if (typeof budgetLimitUsd === "number") policy.budget_limit_usd = budgetLimitUsd;
-  if (typeof requirePlanApproval === "boolean") policy.require_plan_approval = requirePlanApproval;
-  if (typeof requireDeliveryApproval === "boolean") {
-    policy.require_delivery_approval = requireDeliveryApproval;
   }
   if (Object.keys(policy).length > 0) patch.policy = policy;
 

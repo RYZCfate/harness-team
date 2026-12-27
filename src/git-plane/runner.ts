@@ -2,7 +2,11 @@
 
 import { spawn } from "node:child_process";
 
-import { GitCommandError } from "../domain/index.js";
+import {
+  GitCommandError,
+  isIgnoredControlPath,
+  normalizePosixRelpath,
+} from "../domain/index.js";
 
 export interface GitCmdResult {
   readonly exitCode: number;
@@ -133,5 +137,44 @@ export class GitRunner {
       check: false,
     });
     return res.exitCode === 0;
+  }
+
+  async currentBranch(cwd: string): Promise<string> {
+    return (await this.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd })).stdout.trim();
+  }
+
+  async isClean(cwd: string, check = true): Promise<boolean> {
+    return (await this.run(["status", "--porcelain"], { cwd, check })).stdout.trim() === "";
+  }
+
+  parsePathList(output: string, filterIgnored = false): string[] {
+    const found = new Set<string>();
+    for (const line of output.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const norm = normalizePosixRelpath(line);
+      if (!filterIgnored || !isIgnoredControlPath(norm)) found.add(norm);
+    }
+    return [...found].sort();
+  }
+
+  async listUntrackedFiles(cwd: string, check = true, filterIgnored = true): Promise<string[]> {
+    const res = await this.run(["ls-files", "--others", "--exclude-standard"], { cwd, check });
+    return this.parsePathList(res.stdout, filterIgnored);
+  }
+
+  async diffRangeSummary(
+    cwd: string,
+    baseSha: string,
+    headSha: string,
+    check = true,
+  ): Promise<{ filesChanged: string[]; diffStat: string }> {
+    const [filesRes, statRes] = await Promise.all([
+      this.run(["diff", "--name-only", baseSha, headSha], { cwd, check }),
+      this.run(["diff", "--stat", baseSha, headSha], { cwd, check }),
+    ]);
+    return {
+      filesChanged: this.parsePathList(filesRes.stdout),
+      diffStat: statRes.stdout.trim(),
+    };
   }
 }

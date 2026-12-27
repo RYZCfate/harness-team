@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { ExecutorSlot } from "../domain/index.js";
+import { isLoopbackUrl, resolveSecretEnvRef, type ExecutorSlot } from "../domain/index.js";
+import { formatDynamicSlotId } from "./shared.js";
+
+export { formatDynamicSlotId };
 
 export interface ModelCatalogEntry {
   readonly platform: string;
@@ -20,17 +23,6 @@ export interface ModelCatalogEntry {
 export interface ModelCatalogSnapshot {
   readonly entries: readonly ModelCatalogEntry[];
   readonly warnings: readonly string[];
-}
-
-export function formatDynamicSlotId(platform: string, providerId: string, modelId: string): string {
-  const prefixMap: Record<string, string> = {
-    deepseek_harness: "dsh",
-    claude_code: "claude",
-    codex_cli: "codex",
-    openai_compatible: "openai",
-    mock: "mock",
-  };
-  return `${prefixMap[platform] ?? platform}:${providerId}/${modelId}`;
 }
 
 function scanDshDefaultModel(homeDir: string): ModelCatalogEntry[] {
@@ -105,10 +97,10 @@ function scanClaudeSettings(homeDir: string): ModelCatalogEntry[] {
   }
 }
 
-function scanCodexConfig(homeDir: string): ModelCatalogEntry[] {
+function scanCodexConfig(homeDir: string, sourceEnv: NodeJS.ProcessEnv = process.env): ModelCatalogEntry[] {
   const out: ModelCatalogEntry[] = [];
   const seen = new Set<string>();
-  const codexDir = path.join(homeDir, ".codex");
+  const codexDir = sourceEnv.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
   const cfgPath = path.join(codexDir, "config.toml");
   let prov = "openai";
 
@@ -227,30 +219,27 @@ export async function collectModelCatalog(options: {
   }
 
   const homeDir = options.homeDir ?? os.homedir();
+  const env = options.sourceEnv ?? process.env;
   for (const e of [
     ...scanDshDefaultModel(homeDir),
     ...scanClaudeSettings(homeDir),
-    ...scanCodexConfig(homeDir),
+    ...scanCodexConfig(homeDir, env),
   ]) {
     add(e);
   }
 
   if (options.probeHttp) {
     const fetchFn = options.fetchImpl ?? fetch;
-    const env = options.sourceEnv ?? process.env;
     for (const slot of options.slots) {
       if (slot.kind !== "openai_compatible") continue;
       const base = slot.base_url.replace(/\/+$/, "");
       const headers: Record<string, string> = {};
-      const host = new URL(base).hostname.toLowerCase();
-      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
       if (slot.api_key_ref.startsWith("env:")) {
-        const envVar = slot.api_key_ref.slice("env:".length);
-        const secret = env[envVar];
+        const secret = resolveSecretEnvRef(slot.api_key_ref, env);
         if (secret) {
           headers.Authorization = `Bearer ${secret}`;
-        } else if (!isLoopback) {
-          warnings.push(`Skipped /models probe for ${slot.slot_id}: env ${envVar} unset`);
+        } else if (!isLoopbackUrl(base)) {
+          warnings.push(`Skipped /models probe for ${slot.slot_id}: env ${slot.api_key_ref.slice("env:".length)} unset`);
           continue;
         }
       }

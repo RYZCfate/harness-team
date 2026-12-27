@@ -1,9 +1,10 @@
 /** Core repository operations for runs, revisions, modules, and event_log. */
 
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
 import {
   ActiveRunConflictError,
+  OptimisticLockError,
   RecordNotFoundError,
   StorageError,
   redactText,
@@ -78,6 +79,83 @@ export class CoreRepository {
     this.db = db;
   }
 
+  protected queryOneOrNull<T>(
+    sql: string,
+    params: readonly SQLInputValue[],
+    mapper: (row: SqlRow) => T,
+    conn?: DatabaseSync,
+  ): T | null {
+    const row = (conn ?? this.db.requireConn()).prepare(sql).get(...params) as SqlRow | undefined;
+    return row ? mapper(row) : null;
+  }
+
+  protected queryOneOrThrow<T>(
+    sql: string,
+    params: readonly SQLInputValue[],
+    mapper: (row: SqlRow) => T,
+    notFoundMsg: string,
+    conn?: DatabaseSync,
+  ): T {
+    const item = this.queryOneOrNull(sql, params, mapper, conn);
+    if (item === null) throw new RecordNotFoundError(notFoundMsg);
+    return item;
+  }
+
+  protected queryAll<T>(
+    sql: string,
+    params: readonly SQLInputValue[],
+    mapper: (row: SqlRow) => T,
+    conn?: DatabaseSync,
+  ): T[] {
+    const rows = (conn ?? this.db.requireConn()).prepare(sql).all(...params) as SqlRow[];
+    return rows.map(mapper);
+  }
+
+  protected inPlaceholders(count: number): string {
+    return Array.from({ length: count }, () => "?").join(",");
+  }
+
+  protected runVersionedUpdate(
+    conn: DatabaseSync,
+    baseSql: string,
+    baseParams: readonly SQLInputValue[],
+    expectedVersion: number | undefined,
+    conflictMsg: string,
+  ): void {
+    const sql = expectedVersion !== undefined ? `${baseSql} AND version = ?` : baseSql;
+    const params = expectedVersion !== undefined ? [...baseParams, expectedVersion] : baseParams;
+    if (conn.prepare(sql).run(...params).changes === 0) {
+      throw new OptimisticLockError(conflictMsg);
+    }
+  }
+
+  protected insertRevisionInTx(conn: DatabaseSync, input: AppendRevisionInput, now: string): number {
+    const res = conn
+      .prepare(
+        `INSERT INTO revisions (
+          run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
+          source_agent_id, module_id, summary, rationale,
+          fixed_bug_ids_json, files_changed_json, diff_stat, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.runId,
+        input.gitSha,
+        input.parentSha,
+        input.contractEpoch,
+        input.sourceTicketId ?? null,
+        input.sourceAgentId ?? null,
+        input.moduleId ?? null,
+        input.summary,
+        input.rationale ?? "",
+        JSON.stringify([...(input.fixedBugIds ?? [])]),
+        JSON.stringify([...(input.filesChanged ?? [])]),
+        input.diffStat ?? "",
+        now,
+      );
+    return Number(res.lastInsertRowid);
+  }
+
   protected appendEventInTx(conn: DatabaseSync, input: AppendEventInput): number {
     const ts = input.createdAt ?? utcNowIso();
     const safePayload = redactText(JSON.stringify(input.payload ?? {}));
@@ -146,27 +224,23 @@ export class CoreRepository {
   }
 
   getRun(runId: string): RunRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM runs WHERE run_id = ?")
-      .get(runId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Run not found: ${runId}`);
-    }
-    return rowToRun(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM runs WHERE run_id = ?",
+      [runId],
+      rowToRun,
+      `Run not found: ${runId}`,
+    );
   }
 
   findActiveRun(repoRoot: string): RunRecord | null {
-    const row = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM runs
-         WHERE repo_root = ?
-           AND status IN ('bootstrapping','awaiting_plan','running','paused','awaiting_delivery')
-         ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(repoRoot) as SqlRow | undefined;
-    return row ? rowToRun(row) : null;
+    return this.queryOneOrNull(
+      `SELECT * FROM runs
+       WHERE repo_root = ?
+         AND status IN ('bootstrapping','awaiting_plan','running','paused','awaiting_delivery')
+       ORDER BY created_at DESC LIMIT 1`,
+      [repoRoot],
+      rowToRun,
+    );
   }
 
   updateRunStatus(runId: string, status: RunStatus, actor = "system"): RunRecord {
@@ -218,30 +292,7 @@ export class CoreRepository {
   appendRevision(input: AppendRevisionInput): RevisionRecord {
     const now = utcNowIso();
     const revId = this.db.immediateTransaction((conn) => {
-      const res = conn
-        .prepare(
-          `INSERT INTO revisions (
-            run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
-            source_agent_id, module_id, summary, rationale,
-            fixed_bug_ids_json, files_changed_json, diff_stat, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          input.runId,
-          input.gitSha,
-          input.parentSha,
-          input.contractEpoch,
-          input.sourceTicketId ?? null,
-          input.sourceAgentId ?? null,
-          input.moduleId ?? null,
-          input.summary,
-          input.rationale ?? "",
-          JSON.stringify([...(input.fixedBugIds ?? [])]),
-          JSON.stringify([...(input.filesChanged ?? [])]),
-          input.diffStat ?? "",
-          now,
-        );
-      const id = Number(res.lastInsertRowid);
+      const id = this.insertRevisionInTx(conn, input, now);
       this.appendEventInTx(conn, {
         runId: input.runId,
         eventType: "RevisionRecorded",
@@ -257,30 +308,28 @@ export class CoreRepository {
   }
 
   getRevision(revId: number): RevisionRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM revisions WHERE rev_id = ?")
-      .get(revId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Revision not found: ${revId}`);
-    }
-    return rowToRevision(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM revisions WHERE rev_id = ?",
+      [revId],
+      rowToRevision,
+      `Revision not found: ${revId}`,
+    );
   }
 
   getLatestRevision(runId: string): RevisionRecord | null {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id DESC LIMIT 1")
-      .get(runId) as SqlRow | undefined;
-    return row ? rowToRevision(row) : null;
+    return this.queryOneOrNull(
+      "SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id DESC LIMIT 1",
+      [runId],
+      rowToRevision,
+    );
   }
 
   listRevisions(runId: string): RevisionRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id ASC")
-      .all(runId) as SqlRow[];
-    return rows.map(rowToRevision);
+    return this.queryAll(
+      "SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id ASC",
+      [runId],
+      rowToRevision,
+    );
   }
 
   upsertModule(input: UpsertModuleInput): ModuleRecord {
@@ -313,29 +362,68 @@ export class CoreRepository {
         createdAt: now,
       });
     });
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM modules WHERE run_id = ? AND module_id = ?")
-      .get(input.runId, input.moduleId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Module not found: ${input.moduleId}`);
-    }
-    return rowToModule(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM modules WHERE run_id = ? AND module_id = ?",
+      [input.runId, input.moduleId],
+      rowToModule,
+      `Module not found: ${input.moduleId}`,
+    );
   }
 
   listModules(runId: string): ModuleRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM modules WHERE run_id = ? ORDER BY module_id ASC")
-      .all(runId) as SqlRow[];
-    return rows.map(rowToModule);
+    return this.queryAll(
+      "SELECT * FROM modules WHERE run_id = ? ORDER BY module_id ASC",
+      [runId],
+      rowToModule,
+    );
   }
 
   listEvents(runId: string, afterSeq = 0): EventRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM event_log WHERE run_id = ? AND seq > ? ORDER BY seq ASC")
-      .all(runId, afterSeq) as SqlRow[];
-    return rows.map(rowToEvent);
+    return this.queryAll(
+      "SELECT * FROM event_log WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
+      [runId, afterSeq],
+      rowToEvent,
+    );
+  }
+
+  addRunUsage(runId: string, tokens: number, costUsd: number, actor = "scheduler"): RunRecord {
+    const now = utcNowIso();
+    this.db.immediateTransaction((conn) => {
+      const res = conn
+        .prepare(
+          `UPDATE runs
+           SET total_tokens = total_tokens + ?, total_cost_usd = total_cost_usd + ?,
+               updated_at = ?
+           WHERE run_id = ?`,
+        )
+        .run(tokens, costUsd, now, runId);
+      if (res.changes === 0) throw new RecordNotFoundError(`Run not found: ${runId}`);
+      this.appendEventInTx(conn, {
+        runId,
+        eventType: "RunUsageRecorded",
+        actor,
+        payload: { tokens, cost_usd: costUsd },
+        createdAt: now,
+      });
+    });
+    return this.getRun(runId);
+  }
+
+  recordEvent(
+    runId: string,
+    eventType: string,
+    actor: string,
+    options?: { agentId?: string | null; revId?: number | null; payload?: Record<string, unknown> },
+  ): number {
+    return this.db.immediateTransaction((conn) =>
+      this.appendEventInTx(conn, {
+        runId,
+        eventType,
+        actor,
+        agentId: options?.agentId ?? null,
+        revId: options?.revId ?? null,
+        payload: options?.payload,
+      }),
+    );
   }
 }

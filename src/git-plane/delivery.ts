@@ -7,8 +7,7 @@ export async function isWorkingTreeClean(
   repoRoot: string,
   runner: GitRunner = new GitRunner(),
 ): Promise<boolean> {
-  const res = await runner.run(["status", "--porcelain"], { cwd: repoRoot });
-  return res.stdout.trim() === "";
+  return runner.isClean(repoRoot);
 }
 
 export async function getRevisionDiff(
@@ -53,8 +52,7 @@ export async function deliverToTargetBranch(
     );
   }
 
-  const branchRes = await runner.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
-  const currentBranch = branchRes.stdout.trim();
+  const currentBranch = await runner.currentBranch(repoRoot);
   if (currentBranch !== options.targetBranch) {
     throw new GitPlaneError(
       `Current branch is "${currentBranch}", expected "${options.targetBranch}" for delivery.`,

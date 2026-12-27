@@ -40,8 +40,7 @@ export async function ensureIntegrationBranch(
   integrationBranch = "team/integration",
   runner: GitRunner = new GitRunner(),
 ): Promise<IntegrationBranchInfo> {
-  const branchRes = await runner.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
-  const sourceBranch = branchRes.stdout.trim();
+  const sourceBranch = await runner.currentBranch(repoRoot);
   const sourceHeadSha = await runner.revParse(repoRoot, "HEAD");
 
   const refName = `refs/heads/${integrationBranch}`;

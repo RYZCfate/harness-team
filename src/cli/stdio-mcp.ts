@@ -9,32 +9,27 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { collectModelCatalog } from "../adapters/index.js";
-import { LayeredConfigStore, TeamOrchestrator } from "../runtime/index.js";
+import { dispatchMcpJsonRpc, jsonRpcError, type McpToolDefinition } from "../mcp/index.js";
+import {
+  ControlToolService,
+  LayeredConfigStore,
+  TeamOrchestrator,
+  type RunSnapshot,
+} from "../runtime/index.js";
 
-export interface ControlToolDef {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: Readonly<Record<string, unknown>>;
-}
+export type ControlToolDef = McpToolDefinition;
 
 export const CONTROL_MCP_TOOLS: readonly ControlToolDef[] = [
   {
     name: "ai_team_list_models",
     description:
       "Discover available models across configured slots, DeepSeek Harness, Claude Code, Codex, and OpenAI-compatible endpoints.",
-    inputSchema: {
-      type: "object",
-      properties: { probe_http: { type: "boolean" } },
-    },
+    inputSchema: { type: "object", properties: { probe_http: { type: "boolean" } } },
   },
   {
     name: "ai_team_get_config",
     description: "Inspect global (~/.ai_team/config.json) and project (.ai_team/profile.json) config.",
-    inputSchema: {
-      type: "object",
-      properties: { repo_root: { type: "string" } },
-    },
+    inputSchema: { type: "object", properties: { repo_root: { type: "string" } } },
   },
   {
     name: "ai_team_configure",
@@ -48,6 +43,7 @@ export const CONTROL_MCP_TOOLS: readonly ControlToolDef[] = [
         models: { type: "object" },
         policy: { type: "object" },
         custom_roles: { type: "array" },
+        custom_api_slots: { type: "array" },
         mcp_registry: { type: "array" },
         role_loadouts: { type: "object" },
       },
@@ -70,10 +66,7 @@ export const CONTROL_MCP_TOOLS: readonly ControlToolDef[] = [
   {
     name: "ai_team_status",
     description: "Inspect live agents, tickets, white-box discussion timeline, and open human decisions.",
-    inputSchema: {
-      type: "object",
-      properties: { run_id: { type: "string" } },
-    },
+    inputSchema: { type: "object", properties: { run_id: { type: "string" } } },
   },
   {
     name: "ai_team_decide",
@@ -106,20 +99,30 @@ export const CONTROL_MCP_TOOLS: readonly ControlToolDef[] = [
   {
     name: "ai_team_deliver",
     description: "Merge verified team/integration branch into repository main branch.",
-    inputSchema: {
-      type: "object",
-      properties: { run_id: { type: "string" } },
-    },
+    inputSchema: { type: "object", properties: { run_id: { type: "string" } } },
   },
 ];
+
+function formatSnapshotResult(snap: RunSnapshot): Record<string, unknown> {
+  return {
+    ok: true,
+    run_id: snap.run.runId,
+    status: snap.run.status,
+    open_decisions: snap.openDecisions,
+    markdown: snap.timelineMarkdown,
+  };
+}
 
 export class StdioControlMcpDispatcher {
   private readonly configStore: LayeredConfigStore;
   private readonly orchestrator: TeamOrchestrator;
+  private readonly tools: ControlToolService;
 
   constructor(options?: { configStore?: LayeredConfigStore; orchestrator?: TeamOrchestrator }) {
     this.configStore = options?.configStore ?? new LayeredConfigStore();
-    this.orchestrator = options?.orchestrator ?? new TeamOrchestrator({ configStore: this.configStore });
+    this.orchestrator =
+      options?.orchestrator ?? new TeamOrchestrator({ configStore: this.configStore });
+    this.tools = new ControlToolService(this.orchestrator, this.configStore);
   }
 
   async close(): Promise<void> {
@@ -127,76 +130,34 @@ export class StdioControlMcpDispatcher {
   }
 
   async handleJsonRpc(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-    const id = msg.id ?? null;
-    const method = String(msg.method ?? "");
-    const params =
-      typeof msg.params === "object" && msg.params !== null
-        ? (msg.params as Record<string, unknown>)
-        : {};
-
-    if (id === null && method.startsWith("notifications/")) {
-      return null;
-    }
-
-    if (method === "initialize") {
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "ai-team-mcp", version: "2.0.0" },
-        },
-      };
-    }
-
-    if (method === "ping") {
-      return { jsonrpc: "2.0", id, result: {} };
-    }
-
-    if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: CONTROL_MCP_TOOLS } };
-    }
-
-    if (method === "tools/call") {
-      const name = String(params.name ?? "");
-      const args =
-        typeof params.arguments === "object" && params.arguments !== null
-          ? (params.arguments as Record<string, unknown>)
-          : {};
-      try {
-        const out = await this.executeTool(name, args);
-        const text =
-          typeof out.markdown === "string" && out.markdown.trim()
-            ? out.markdown
-            : JSON.stringify(out, null, 2);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: { content: [{ type: "text", text }], isError: false },
-        };
-      } catch (err) {
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
+    const resp = await dispatchMcpJsonRpc(msg, {
+      serverName: "ai-team-mcp",
+      tools: CONTROL_MCP_TOOLS,
+      onToolCall: async (name, args) => {
+        try {
+          const out = await this.executeTool(name, args);
+          const text =
+            typeof out.markdown === "string" && out.markdown.trim()
+              ? out.markdown
+              : JSON.stringify(out, null, 2);
+          return { content: [{ type: "text", text }], isError: false };
+        } catch (err) {
+          return {
             content: [
               {
                 type: "text",
-                text: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+                text: JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                }),
               },
             ],
             isError: true,
-          },
-        };
-      }
-    }
-
-    return {
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    };
+          };
+        }
+      },
+    });
+    return resp as unknown as Record<string, unknown> | null;
   }
 
   private async executeTool(
@@ -206,81 +167,48 @@ export class StdioControlMcpDispatcher {
     const repoRoot = String(args.repo_root ?? process.cwd());
 
     switch (name) {
-      case "ai_team_list_models": {
-        const cfg = this.configStore.loadGlobalConfig();
-        const snap = await collectModelCatalog({
-          slots: cfg.slots,
-          probeHttp: Boolean(args.probe_http),
-        });
-        return { ok: true, ...snap };
-      }
-      case "ai_team_get_config": {
+      case "ai_team_list_models":
+        return this.tools.listModels(args);
+      case "ai_team_get_config":
         return {
           ok: true,
           global: this.configStore.loadGlobalConfig(),
           effective_profile: this.configStore.loadProfile(repoRoot),
         };
-      }
       case "ai_team_configure": {
         const scope = args.scope === "project" ? "project" : "global";
         const { repo_root: _r, scope: _s, ...patch } = args;
-        const saved = this.configStore.applyPatch(patch, { scope, repoRoot });
-        return { ok: true, scope, config: saved };
+        return { ok: true, scope, config: this.configStore.applyPatch(patch, { scope, repoRoot }) };
       }
-      case "ai_team_start": {
-        const snap = await this.orchestrator.startRun({
-          goal: String(args.goal ?? ""),
-          repoRoot,
-          autoDrain: args.background !== true,
-        });
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      }
-      case "ai_team_status": {
-        const snap = this.orchestrator.getSnapshot(
-          typeof args.run_id === "string" ? args.run_id : undefined,
+      case "ai_team_start":
+        return formatSnapshotResult(
+          await this.orchestrator.startRun({
+            goal: String(args.goal ?? ""),
+            repoRoot,
+            autoDrain: args.background !== true,
+            startHttpMcp: true,
+          }),
         );
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      }
-      case "ai_team_decide": {
-        const snap = await this.orchestrator.resolveDecision({
-          runId: typeof args.run_id === "string" ? args.run_id : undefined,
-          decisionId: String(args.decision_id ?? ""),
-          chosenOption: String(args.option ?? ""),
-          humanGuidance: typeof args.guidance === "string" ? args.guidance : null,
-          autoDrain: args.background !== true,
-        });
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      }
+      case "ai_team_status":
+        return formatSnapshotResult(
+          this.orchestrator.getSnapshot(typeof args.run_id === "string" ? args.run_id : undefined),
+        );
+      case "ai_team_decide":
+        return formatSnapshotResult(
+          await this.tools.decide({
+            run_id: args.run_id,
+            decision_id: args.decision_id,
+            chosen_option: args.option,
+            human_guidance: args.guidance,
+            auto_drain: args.background !== true,
+          }),
+        );
       case "ai_team_interject": {
-        const snap = await this.orchestrator.interjectHuman({
-          runId: typeof args.run_id === "string" ? args.run_id : undefined,
-          threadId: String(args.thread_id ?? ""),
-          content: String(args.content ?? ""),
-        });
+        const snap = await this.tools.interject(args);
         return { ok: true, run_id: snap.run.runId, markdown: snap.timelineMarkdown };
       }
       case "ai_team_deliver": {
-        const { deliveredSha, snapshot } = await this.orchestrator.deliverToMain(
-          typeof args.run_id === "string" ? args.run_id : undefined,
-        );
+        const { deliveredSha, snapshot } = await this.tools.deliver(args);
         return {
           ok: true,
           run_id: snapshot.run.runId,
@@ -307,16 +235,12 @@ export async function runStdioMcpServer(configDir?: string): Promise<void> {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      process.stdout.write(
-        `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
-      );
+      process.stdout.write(`${JSON.stringify(jsonRpcError(null, -32700, "Parse error"))}\n`);
       continue;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
     const response = await dispatcher.handleJsonRpc(parsed as Record<string, unknown>);
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
-    }
+    if (response !== null) process.stdout.write(`${JSON.stringify(response)}\n`);
   }
 
   await dispatcher.close();

@@ -1,13 +1,13 @@
 /** Hidden full-tree Shadow Verifier and Bug Freshness Gate. */
 
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import {
   VerificationError,
   redactText,
   resolvePortableSpawn,
+  shortId,
   type FreshnessCheckResult,
   type VerificationResult,
 } from "../domain/index.js";
@@ -180,7 +180,7 @@ export class ShadowVerifier {
       options.timeoutSeconds ?? 120,
     );
     return {
-      verificationRef: `V-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
+      verificationRef: shortId("V", 10),
       testedAgainstRev: options.testedAgainstRev,
       testedAgainstSha: options.testedAgainstSha,
       passed: exitCode === 0 && !timedOut,
@@ -204,14 +204,7 @@ export class ShadowVerifier {
     },
   ): Promise<VerificationResult> {
     const argv = parseCommand(options.command);
-    const shadowId = `verify-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const shadowPath = await this.worktrees.createShadowWorktree(
-      repoRoot,
-      shadowId,
-      options.integrationSha,
-    );
-
-    try {
+    return this.worktrees.withShadowWorktree(repoRoot, "verify", options.integrationSha, async (shadowPath) => {
       const { applied, conflictFiles } = await this.worktrees.applyWorktreeChanges(
         options.agentWtPath,
         options.agentBaseSha,
@@ -219,7 +212,7 @@ export class ShadowVerifier {
       );
       if (!applied) {
         return {
-          verificationRef: `V-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
+          verificationRef: shortId("V", 10),
           testedAgainstRev: options.integrationRevId,
           testedAgainstSha: options.integrationSha,
           passed: false,
@@ -229,15 +222,12 @@ export class ShadowVerifier {
           conflictFiles,
         };
       }
-
-      return await this.verifyInDirectory(shadowPath, argv, {
+      return this.verifyInDirectory(shadowPath, argv, {
         testedAgainstRev: options.integrationRevId,
         testedAgainstSha: options.integrationSha,
         timeoutSeconds: options.timeoutSeconds ?? 120,
       });
-    } finally {
-      await this.worktrees.removeWorktree(repoRoot, shadowPath);
-    }
+    });
   }
 
   /** Re-run a bug repro command against latest integration; exit 0 => Auto_Closed_Stale. */
@@ -251,14 +241,7 @@ export class ShadowVerifier {
     },
   ): Promise<FreshnessCheckResult> {
     const argv = parseCommand(options.reproCommand);
-    const shadowId = `freshness-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const shadowPath = await this.worktrees.createShadowWorktree(
-      repoRoot,
-      shadowId,
-      options.latestIntegrationSha,
-    );
-
-    try {
+    return this.worktrees.withShadowWorktree(repoRoot, "freshness", options.latestIntegrationSha, async (shadowPath) => {
       const { exitCode, output, timedOut } = await this.execCommand(
         argv,
         shadowPath,
@@ -274,8 +257,6 @@ export class ShadowVerifier {
         logTail: sanitizeLog(output, shadowPath),
         timedOut,
       };
-    } finally {
-      await this.worktrees.removeWorktree(repoRoot, shadowPath);
-    }
+    });
   }
 }

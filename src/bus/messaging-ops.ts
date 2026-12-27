@@ -1,12 +1,12 @@
 /** CollaborationBus messaging operations: delegate, ask, reply, contract consensus, interject. */
 
-import { RateLimitError, type McpToolResponse, type MessageStance } from "../domain/index.js";
-import { BusBase } from "./bus-base.js";
+import type { McpToolResponse, MessageStance } from "../domain/index.js";
+import type { BusBase } from "./bus-base.js";
 import { detectWaitCycle, shouldIncrementDebateRound } from "./guards.js";
 
-export class MessagingOpsBus extends BusBase {
-  /** Async delegation: create provenance-stamped ticket, wake callee, caller continues. */
-  async delegate(input: {
+export async function handleDelegate(
+  bus: BusBase,
+  input: {
     callerId: string;
     toAgent: string;
     title: string;
@@ -14,364 +14,312 @@ export class MessagingOpsBus extends BusBase {
     expectedArtifact?: string;
     priority?: number;
     moduleId?: string | null;
-  }): Promise<McpToolResponse> {
-    try {
-      this.rateLimiter.checkAndRecord(input.callerId);
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        return { ok: false, code: "RATE_LIMITED", data: { error: err.message }, directive: "CONTINUE" };
-      }
-      throw err;
-    }
+  },
+): Promise<McpToolResponse> {
+  const limited = bus.checkRateLimit(input.callerId);
+  if (limited) return limited;
 
-    const targetAgent = this.store.getAgent(input.toAgent);
-    const { revId, integrationSha, contractEpoch } = await this.currentBaseline();
-    const ticketId = this.newId("T");
-    const threadId = this.newId("TH");
+  const targetAgent = bus.store.getAgent(input.toAgent);
+  const { revId, integrationSha, contractEpoch } = await bus.currentBaseline();
+  const ticketId = bus.newId("T");
+  const fullObjective = input.expectedArtifact
+    ? `${input.objective}\nExpected artifact: ${input.expectedArtifact}`
+    : input.objective;
 
-    const fullObjective = input.expectedArtifact
-      ? `${input.objective}\nExpected artifact: ${input.expectedArtifact}`
-      : input.objective;
+  bus.store.createTicket({
+    ticketId,
+    runId: bus.runId,
+    kind: "feature",
+    title: input.title,
+    objective: fullObjective,
+    moduleId: input.moduleId ?? targetAgent.moduleId,
+    creatorAgentId: input.callerId,
+    assigneeAgentId: input.toAgent,
+    basedOnRevId: revId,
+    basedOnSha: integrationSha,
+    contractEpoch,
+    state: "Open",
+    actor: input.callerId,
+  });
+  bus.transitionTicket(ticketId, "In_Progress", { actor: input.callerId });
 
-    this.store.createTicket({
-      ticketId,
-      runId: this.runId,
-      kind: "feature",
-      title: input.title,
-      objective: fullObjective,
-      moduleId: input.moduleId ?? targetAgent.moduleId,
-      creatorAgentId: input.callerId,
-      assigneeAgentId: input.toAgent,
-      basedOnRevId: revId,
-      basedOnSha: integrationSha,
-      contractEpoch,
-      state: "Open",
-      actor: input.callerId,
-    });
-    this.transitionTicket(ticketId, "In_Progress", { actor: input.callerId });
+  const threadId = await bus.openThreadAndNotify({
+    kind: "question",
+    topic: `Delegated: ${input.title}`,
+    relatedTicketId: ticketId,
+    senderId: input.callerId,
+    recipientId: input.toAgent,
+    messageKind: "delegate",
+    stance: "proposal",
+    content: `[${ticketId}] ${input.title}: ${fullObjective}`,
+    basedOnRevId: revId,
+    wakeTargets: [input.toAgent],
+    wakeReason: `delegated:${ticketId}`,
+  });
 
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
+  return {
+    ok: true,
+    code: "DELEGATED",
+    data: { ticket_id: ticketId, thread_id: threadId, based_on_rev: revId },
+    directive: "CONTINUE",
+  };
+}
+
+export async function handleAsk(
+  bus: BusBase,
+  input: { callerId: string; toAgent: string; question: string; threadId?: string | null },
+): Promise<McpToolResponse> {
+  const limited = bus.checkRateLimit(input.callerId);
+  if (limited) return limited;
+
+  bus.store.getAgent(input.toAgent);
+  const { revId } = await bus.currentBaseline();
+
+  let tid: string;
+  if (!input.threadId) {
+    tid = bus.newId("TH");
+    bus.store.createThread({
+      threadId: tid,
+      runId: bus.runId,
       kind: "question",
-      topic: `Delegated: ${input.title}`,
-      relatedTicketId: ticketId,
-      maxRounds: this.profile.policy.max_debate_rounds,
+      topic: input.question.slice(0, 120),
+      maxRounds: bus.profile.policy.max_debate_rounds,
       actor: input.callerId,
     });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: input.toAgent,
-      kind: "delegate",
-      stance: "proposal",
-      content: `[${ticketId}] ${input.title}: ${fullObjective}`,
-      basedOnRevId: revId,
-    });
-
-    await this.notifyWake(input.toAgent, `delegated:${ticketId}`);
-    return {
-      ok: true,
-      code: "DELEGATED",
-      data: { ticket_id: ticketId, thread_id: threadId, based_on_rev: revId },
-      directive: "CONTINUE",
-    };
+  } else {
+    tid = bus.store.getThread(input.threadId).threadId;
   }
 
-  /** Sync inquiry: run DFS cycle check, record wait edge, wake callee, return SUSPEND_NOW. */
-  async ask(input: {
-    callerId: string;
-    toAgent: string;
-    question: string;
-    threadId?: string | null;
-  }): Promise<McpToolResponse> {
-    try {
-      this.rateLimiter.checkAndRecord(input.callerId);
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        return { ok: false, code: "RATE_LIMITED", data: { error: err.message }, directive: "CONTINUE" };
-      }
-      throw err;
+  const activeEdges = bus.store.listActiveWaitEdges(bus.runId);
+  const cycle = detectWaitCycle(activeEdges, input.callerId, input.toAgent);
+  if (cycle !== null) {
+    const cycleSet = new Set(cycle);
+    const deadlockedEdgeIds = activeEdges
+      .filter((e) => cycleSet.has(e.waiterAgentId) && cycleSet.has(e.targetAgentId))
+      .map((e) => e.edgeId);
+    bus.store.markWaitEdgesState(bus.runId, deadlockedEdgeIds, "deadlocked", "bus");
+    for (const member of [...cycleSet].sort()) {
+      bus.transitionAgent(member, "Blocked_Human", { actor: "bus" });
     }
-
-    this.store.getAgent(input.toAgent);
-    const { revId } = await this.currentBaseline();
-
-    let tid: string;
-    if (!input.threadId) {
-      tid = this.newId("TH");
-      this.store.createThread({
-        threadId: tid,
-        runId: this.runId,
-        kind: "question",
-        topic: input.question.slice(0, 120),
-        maxRounds: this.profile.policy.max_debate_rounds,
-        actor: input.callerId,
-      });
-    } else {
-      tid = this.store.getThread(input.threadId).threadId;
-    }
-
-    const activeEdges = this.store.listActiveWaitEdges(this.runId);
-    const cycle = detectWaitCycle(activeEdges, input.callerId, input.toAgent);
-    if (cycle !== null) {
-      const cycleSet = new Set(cycle);
-      const deadlockedEdgeIds = activeEdges
-        .filter((e) => cycleSet.has(e.waiterAgentId) && cycleSet.has(e.targetAgentId))
-        .map((e) => e.edgeId);
-      this.store.markWaitEdgesState(this.runId, deadlockedEdgeIds, "deadlocked", "bus");
-      for (const member of [...cycleSet].sort()) {
-        this.transitionAgent(member, "Blocked_Human", { actor: "bus" });
-      }
-
-      const decisionId = this.newId("D");
-      this.store.createHumanDecision({
-        decisionId,
-        runId: this.runId,
-        triggerReason: "deadlock_detected",
-        targetType: "thread",
-        targetId: tid,
-        title: `Deadlock detected: ${cycle.join(" -> ")}`,
-        summary: `Synchronous wait cycle detected when ${input.callerId} asked ${input.toAgent}.`,
-        options: ["break_cycle_prioritize_caller", "reply_both_with_guidance"],
-        evidence: { cycle: [...cycle], thread_id: tid, question: input.question },
-        actor: "bus",
-      });
-      return {
-        ok: false,
-        code: "DEADLOCK_ESCALATED",
-        data: { cycle: [...cycle], decision_id: decisionId, thread_id: tid },
-        directive: "SUSPEND_NOW_WRITE_HANDOFF",
-      };
-    }
-
-    this.store.insertWaitEdge({
-      runId: this.runId,
-      waiterAgentId: input.callerId,
-      targetAgentId: input.toAgent,
-      threadId: tid,
-      actor: input.callerId,
+    const decisionId = bus.newId("D");
+    bus.store.createHumanDecision({
+      decisionId,
+      runId: bus.runId,
+      triggerReason: "deadlock_detected",
+      targetType: "thread",
+      targetId: tid,
+      title: `Deadlock detected: ${cycle.join(" -> ")}`,
+      summary: `Synchronous wait cycle detected when ${input.callerId} asked ${input.toAgent}.`,
+      options: ["break_cycle_prioritize_caller", "reply_both_with_guidance"],
+      evidence: { cycle: [...cycle], thread_id: tid, question: input.question },
+      actor: "bus",
     });
-    this.store.appendMessage({
-      threadId: tid,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: input.toAgent,
-      kind: "ask",
-      stance: "neutral",
-      content: input.question,
-      basedOnRevId: revId,
-    });
-    this.transitionAgent(input.callerId, "Waiting", { actor: input.callerId });
-    await this.notifyWake(input.toAgent, `asked:${tid}`);
     return {
-      ok: true,
-      code: "WAIT_REGISTERED",
-      data: { thread_id: tid, waiting_on: input.toAgent, based_on_rev: revId },
+      ok: false,
+      code: "DEADLOCK_ESCALATED",
+      data: { cycle: [...cycle], decision_id: decisionId, thread_id: tid },
       directive: "SUSPEND_NOW_WRITE_HANDOFF",
     };
   }
 
-  /** Post reply, enforce debate round circuit breaker, resolve waits, and wake waiters. */
-  async reply(input: {
+  bus.store.insertWaitEdge({
+    runId: bus.runId,
+    waiterAgentId: input.callerId,
+    targetAgentId: input.toAgent,
+    threadId: tid,
+    actor: input.callerId,
+  });
+  bus.store.appendMessage({
+    threadId: tid,
+    runId: bus.runId,
+    senderId: input.callerId,
+    recipientId: input.toAgent,
+    kind: "ask",
+    stance: "neutral",
+    content: input.question,
+    basedOnRevId: revId,
+  });
+  bus.transitionAgent(input.callerId, "Waiting", { actor: input.callerId });
+  await bus.notifyWake(input.toAgent, `asked:${tid}`);
+  return {
+    ok: true,
+    code: "WAIT_REGISTERED",
+    data: { thread_id: tid, waiting_on: input.toAgent, based_on_rev: revId },
+    directive: "SUSPEND_NOW_WRITE_HANDOFF",
+  };
+}
+
+export async function handleReply(
+  bus: BusBase,
+  input: {
     callerId: string;
     threadId: string;
     content: string;
     stance?: MessageStance;
     commitSha?: string | null;
-  }): Promise<McpToolResponse> {
-    const stance: MessageStance = input.stance ?? "neutral";
-    const thread = this.store.getThread(input.threadId);
-    const existingMsgs = this.store.listThreadMessages(input.threadId);
-    const { revId } = await this.currentBaseline();
+  },
+): Promise<McpToolResponse> {
+  const stance: MessageStance = input.stance ?? "neutral";
+  const thread = bus.store.getThread(input.threadId);
+  const existingMsgs = bus.store.listThreadMessages(input.threadId);
+  const { revId } = await bus.currentBaseline();
 
-    const increment = shouldIncrementDebateRound(existingMsgs, input.callerId, stance);
-    const newRound = thread.debateRound + (increment ? 1 : 0);
-    const votes: Record<string, string> = { ...thread.votes };
-    if (stance === "agree" || stance === "disagree") {
-      votes[input.callerId] = stance;
+  const newRound =
+    thread.debateRound + (shouldIncrementDebateRound(existingMsgs, input.callerId, stance) ? 1 : 0);
+  const votes: Record<string, string> = { ...thread.votes };
+  if (stance === "agree" || stance === "disagree") votes[input.callerId] = stance;
+
+  bus.store.appendMessage({
+    threadId: input.threadId,
+    runId: bus.runId,
+    senderId: input.callerId,
+    recipientId: null,
+    kind: "reply",
+    stance,
+    content: input.content,
+    basedOnRevId: revId,
+    commitSha: input.commitSha ?? null,
+  });
+
+  if (stance === "disagree" && newRound >= thread.maxRounds) {
+    bus.store.updateThread(input.threadId, { state: "Escalated_Human", debateRound: newRound, votes });
+    const participants = bus.extractAgentParticipants(existingMsgs, [input.callerId]);
+    for (const aid of participants) {
+      const ag = bus.store.getAgent(aid);
+      if (ag.state === "Working" || ag.state === "Waiting") {
+        bus.transitionAgent(aid, "Blocked_Human", { actor: "bus" });
+      }
     }
-
-    this.store.appendMessage({
-      threadId: input.threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: null,
-      kind: "reply",
-      stance,
-      content: input.content,
-      basedOnRevId: revId,
-      commitSha: input.commitSha ?? null,
+    const decisionId = bus.newId("D");
+    bus.store.createHumanDecision({
+      decisionId,
+      runId: bus.runId,
+      triggerReason: "debate_exceeded",
+      targetType: "thread",
+      targetId: input.threadId,
+      title: `Debate limit reached (${newRound}/${thread.maxRounds}): ${thread.topic}`,
+      summary: `Thread ${input.threadId} did not converge after ${newRound} disagreement rounds.`,
+      options: ["adopt_option_a", "adopt_option_b", "human_ruling", "grant_two_more_rounds"],
+      evidence: {
+        thread_id: input.threadId,
+        debate_round: newRound,
+        max_rounds: thread.maxRounds,
+        participants,
+      },
+      actor: "bus",
     });
-
-    if (stance === "disagree" && newRound >= thread.maxRounds) {
-      this.store.updateThread(input.threadId, {
-        state: "Escalated_Human",
-        debateRound: newRound,
-        votes,
-      });
-      const participants = new Set<string>(
-        existingMsgs
-          .map((m) => m.senderId)
-          .filter((id) => id !== "human" && id !== "system"),
-      );
-      participants.add(input.callerId);
-      for (const aid of [...participants].sort()) {
-        const ag = this.store.getAgent(aid);
-        if (ag.state === "Working" || ag.state === "Waiting") {
-          this.transitionAgent(aid, "Blocked_Human", { actor: "bus" });
-        }
-      }
-
-      const decisionId = this.newId("D");
-      this.store.createHumanDecision({
-        decisionId,
-        runId: this.runId,
-        triggerReason: "debate_exceeded",
-        targetType: "thread",
-        targetId: input.threadId,
-        title: `Debate limit reached (${newRound}/${thread.maxRounds}): ${thread.topic}`,
-        summary: `Thread ${input.threadId} did not converge after ${newRound} disagreement rounds.`,
-        options: ["adopt_option_a", "adopt_option_b", "human_ruling", "grant_two_more_rounds"],
-        evidence: {
-          thread_id: input.threadId,
-          debate_round: newRound,
-          max_rounds: thread.maxRounds,
-          participants: [...participants].sort(),
-        },
-        actor: "bus",
-      });
-      return {
-        ok: true,
-        code: "DEBATE_ESCALATED",
-        data: {
-          thread_id: input.threadId,
-          debate_round: newRound,
-          max_rounds: thread.maxRounds,
-          decision_id: decisionId,
-        },
-        directive: "SUSPEND_NOW_WRITE_HANDOFF",
-      };
-    }
-
-    let newState = thread.state;
-    if (
-      stance === "agree" &&
-      thread.requiredVoters.length > 0 &&
-      thread.requiredVoters.every((v) => votes[v] === "agree")
-    ) {
-      newState = "Consensus";
-    }
-
-    this.store.updateThread(input.threadId, { state: newState, debateRound: newRound, votes });
-
-    const resolvedEdges = this.store.resolveWaitEdgesForThread(
-      this.runId,
-      input.threadId,
-      input.callerId,
-      input.callerId,
-    );
-    const woken: string[] = [];
-    for (const edge of resolvedEdges) {
-      const remaining = this.store.listAgentActiveWaits(this.runId, edge.waiterAgentId);
-      if (remaining.length === 0) {
-        const waiter = this.store.getAgent(edge.waiterAgentId);
-        if (waiter.state === "Waiting") {
-          this.transitionAgent(edge.waiterAgentId, "Idle", { actor: "bus" });
-        }
-        await this.notifyWake(edge.waiterAgentId, `replied:${input.threadId}`);
-        woken.push(edge.waiterAgentId);
-      }
-    }
-
     return {
       ok: true,
-      code: "REPLIED",
+      code: "DEBATE_ESCALATED",
       data: {
         thread_id: input.threadId,
         debate_round: newRound,
         max_rounds: thread.maxRounds,
-        thread_state: newState,
-        woken_agents: woken,
+        decision_id: decisionId,
       },
-      directive: "CONTINUE",
+      directive: "SUSPEND_NOW_WRITE_HANDOFF",
     };
   }
 
-  /** Open a contract consensus thread requiring architect + affected module owners. */
-  async proposeContractChange(input: {
+  const reachedConsensus =
+    stance === "agree" &&
+    thread.requiredVoters.length > 0 &&
+    thread.requiredVoters.every((v) => votes[v] === "agree");
+  const newState = reachedConsensus ? "Consensus" : thread.state;
+  bus.store.updateThread(input.threadId, { state: newState, debateRound: newRound, votes });
+
+  const resolvedEdges = bus.store.resolveWaitEdgesForThread(
+    bus.runId,
+    input.threadId,
+    input.callerId,
+    input.callerId,
+  );
+  const woken: string[] = [];
+  for (const edge of resolvedEdges) {
+    if (bus.store.listAgentActiveWaits(bus.runId, edge.waiterAgentId).length === 0) {
+      if (bus.store.getAgent(edge.waiterAgentId).state === "Waiting") {
+        bus.transitionAgent(edge.waiterAgentId, "Idle", { actor: "bus" });
+      }
+      await bus.notifyWake(edge.waiterAgentId, `replied:${input.threadId}`);
+      woken.push(edge.waiterAgentId);
+    }
+  }
+
+  return {
+    ok: true,
+    code: "REPLIED",
+    data: {
+      thread_id: input.threadId,
+      debate_round: newRound,
+      max_rounds: thread.maxRounds,
+      thread_state: newState,
+      woken_agents: woken,
+    },
+    directive: "CONTINUE",
+  };
+}
+
+export async function handleProposeContractChange(
+  bus: BusBase,
+  input: {
     callerId: string;
     contractPath: string;
     diffSummary: string;
     rationale: string;
     affectedModules: readonly string[];
-  }): Promise<McpToolResponse> {
-    const { revId } = await this.currentBaseline();
-    const agents = this.store.listAgents(this.runId);
-    const affectedSet = new Set(input.affectedModules);
-    const voters = [
-      ...new Set(
-        agents
-          .filter((a) => a.role === "architect" || (a.moduleId !== null && affectedSet.has(a.moduleId)))
-          .map((a) => a.agentId),
-      ),
-    ].sort();
+  },
+): Promise<McpToolResponse> {
+  const { revId } = await bus.currentBaseline();
+  const affectedSet = new Set(input.affectedModules);
+  const voters = [
+    ...new Set(
+      bus.store
+        .listAgents(bus.runId)
+        .filter((a) => a.role === "architect" || (a.moduleId !== null && affectedSet.has(a.moduleId)))
+        .map((a) => a.agentId),
+    ),
+  ].sort();
 
-    const threadId = this.newId("TH");
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
-      kind: "contract_consensus",
-      topic: `Contract change: ${input.contractPath}`,
-      maxRounds: this.profile.policy.max_debate_rounds,
-      requiredVoters: voters,
-      actor: input.callerId,
-    });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: null,
-      kind: "contract",
-      stance: "proposal",
-      content: `${input.contractPath}: ${input.diffSummary}\nRationale: ${input.rationale}`,
-      basedOnRevId: revId,
-    });
+  const threadId = await bus.openThreadAndNotify({
+    kind: "contract_consensus",
+    topic: `Contract change: ${input.contractPath}`,
+    requiredVoters: voters,
+    senderId: input.callerId,
+    recipientId: null,
+    messageKind: "contract",
+    stance: "proposal",
+    content: `${input.contractPath}: ${input.diffSummary}\nRationale: ${input.rationale}`,
+    basedOnRevId: revId,
+    wakeTargets: voters.filter((v) => v !== input.callerId),
+    wakeReason: "contract_proposal:{threadId}",
+  });
+  return {
+    ok: true,
+    code: "CONTRACT_PROPOSAL_OPENED",
+    data: { thread_id: threadId, required_voters: voters, based_on_rev: revId },
+    directive: "CONTINUE",
+  };
+}
 
-    for (const voter of voters) {
-      if (voter !== input.callerId) {
-        await this.notifyWake(voter, `contract_proposal:${threadId}`);
-      }
-    }
-    return {
-      ok: true,
-      code: "CONTRACT_PROPOSAL_OPENED",
-      data: { thread_id: threadId, required_voters: voters, based_on_rev: revId },
-      directive: "CONTINUE",
-    };
-  }
-
-  /** Allow human developer to interject in any thread and wake active participants. */
-  async interjectHuman(threadId: string, content: string): Promise<void> {
-    this.store.getThread(threadId);
-    const msgs = this.store.listThreadMessages(threadId);
-    const { revId } = await this.currentBaseline();
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: "human",
-      recipientId: null,
-      kind: "human_interject",
-      stance: "neutral",
-      content,
-      basedOnRevId: revId,
-    });
-    const participants = [
-      ...new Set(msgs.map((m) => m.senderId).filter((id) => id !== "human" && id !== "system")),
-    ].sort();
-    for (const agentId of participants) {
-      await this.notifyWake(agentId, `human_interject:${threadId}`);
-    }
+export async function handleInterjectHuman(
+  bus: BusBase,
+  threadId: string,
+  content: string,
+): Promise<void> {
+  bus.store.getThread(threadId);
+  const msgs = bus.store.listThreadMessages(threadId);
+  const { revId } = await bus.currentBaseline();
+  bus.store.appendMessage({
+    threadId,
+    runId: bus.runId,
+    senderId: "human",
+    recipientId: null,
+    kind: "human_interject",
+    stance: "neutral",
+    content,
+    basedOnRevId: revId,
+  });
+  for (const agentId of bus.extractAgentParticipants(msgs)) {
+    await bus.notifyWake(agentId, `human_interject:${threadId}`);
   }
 }

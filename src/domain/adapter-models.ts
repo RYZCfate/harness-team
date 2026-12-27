@@ -52,6 +52,39 @@ export interface McpToolResponse {
   readonly directive: string;
 }
 
+export interface McpToolCaller {
+  callTool(
+    turnToken: string,
+    toolName: string,
+    argumentsObj: Readonly<Record<string, unknown>>,
+  ): Promise<McpToolResponse>;
+}
+
+/** Canonical collaboration MCP tool names shared across MCP server and adapters. */
+export const COLLABORATION_MCP_TOOL_NAMES = [
+  "propose_plan",
+  "delegate",
+  "ask",
+  "reply",
+  "write_handoff",
+  "run_verification",
+  "submit_work",
+  "request_review",
+  "submit_review",
+  "report_bug",
+  "signoff_qa",
+  "propose_contract_change",
+  "escalate_to_human",
+] as const;
+
+export function defaultFrozenPathsForRole(role: AgentRole): readonly string[] {
+  if (role === "developer") return ["contracts/**", "tests/**"];
+  if (role === "qa") return ["src/**", "contracts/**"];
+  if (role === "reviewer") return ["**"];
+  if (role === "architect") return ["src/**", "tests/**"];
+  return ["contracts/**", "tests/**"];
+}
+
 export interface ThreadHistorySlice {
   readonly threadId: string;
   readonly topic: string;

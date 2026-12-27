@@ -1,8 +1,7 @@
 /** Thin MCP collaboration tool dispatcher binding caller identity strictly to turn_token. */
 
-import type { McpToolCaller } from "../adapters/index.js";
 import type { CollaborationBus } from "../bus/index.js";
-import { BusError, type McpToolResponse } from "../domain/index.js";
+import { BusError, type McpToolCaller, type McpToolResponse } from "../domain/index.js";
 import {
   AskInputSchema,
   DelegateInputSchema,

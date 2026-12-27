@@ -236,8 +236,6 @@ export const MCP_APP_SETTINGS_JS = `
       '</div></details></div>' +
 
       '<div class="row" style="justify-content:flex-end"><button type="button" class="primary" id="btn-save-cfg">保存全部配置</button></div>';
-
-    bindSettingsEvents(d, apiSlots);
   }
 
   function syncDraftText(d) {
@@ -249,108 +247,91 @@ export const MCP_APP_SETTINGS_JS = `
     });
   }
 
-  function bindSettingsEvents(d, apiSlots) {
-    document.querySelectorAll("[data-mopen]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        syncDraftText(d);
-        const id = btn.getAttribute("data-mopen");
-        state.openModelMenu = state.openModelMenu === id ? null : id;
-        state.modelSearch = "";
-        renderSettings();
-      });
-    });
-    document.querySelector("[data-msearch]")?.addEventListener("input", (e) => {
-      state.modelSearch = e.target.value || "";
+  const settingsPanelEl = document.getElementById("panel-settings");
+  settingsPanelEl?.addEventListener("input", (ev) => {
+    if (ev.target?.matches?.("[data-msearch]")) {
+      state.modelSearch = ev.target.value || "";
       renderSettings();
       const inp = document.querySelector("[data-msearch]");
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-    });
-    document.querySelectorAll("[data-mpick]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const pid = btn.getAttribute("data-mpick");
-        const val = btn.getAttribute("data-mval") || "";
-        if (pid === "default") d.models.default_slot_id = val;
-        else if (pid?.startsWith("role:")) {
-          const rk = pid.slice(5);
-          if (val) d.models.role_overrides[rk] = val;
-          else delete d.models.role_overrides[rk];
-        }
-        state.openModelMenu = null;
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-step]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const key = btn.getAttribute("data-step");
-        const delta = Number(btn.getAttribute("data-d"));
-        const min = Number(btn.getAttribute("data-min"));
-        const max = Number(btn.getAttribute("data-max"));
-        if (key?.startsWith("roles.")) {
-          const f = key.slice(6);
-          d.roles[f] = Math.max(min, Math.min(max, Number(d.roles[f] ?? min) + delta));
-        } else if (key?.startsWith("policy.")) {
-          const f = key.slice(7);
-          d.policy[f] = Math.max(min, Math.min(max, Number(d.policy[f] ?? min) + delta));
-        } else if (key?.startsWith("mod:")) {
-          const m = key.slice(4);
-          d.roles.module_overrides[m] = Math.max(min, Math.min(max, Number(d.roles.module_overrides[m] ?? d.roles.dev_per_module) + delta));
-        }
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-effort]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rk = btn.getAttribute("data-effort");
-        const ev = btn.getAttribute("data-eval") || "";
-        if (ev) d.models.role_reasoning_effort[rk] = ev;
-        else delete d.models.role_reasoning_effort[rk];
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-sw]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const k = btn.getAttribute("data-sw");
-        if (k?.startsWith("policy.")) {
-          const f = k.slice(7);
-          d.policy[f] = !d.policy[f];
-          renderSettings();
-        }
-      });
-    });
-    document.querySelectorAll("[data-bugfix]").forEach((b) => {
-      b.addEventListener("click", () => { d.roles.bugfix_mode = b.getAttribute("data-bugfix"); renderSettings(); });
-    });
-    document.querySelectorAll("[data-iso]").forEach((b) => {
-      b.addEventListener("click", () => { d.policy.isolation_mode = b.getAttribute("data-iso"); renderSettings(); });
-    });
-    document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const lk = btn.getAttribute("data-toggle-picker");
-        state.openPickers[lk] = !state.openPickers[lk];
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-chip]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const kind = btn.getAttribute("data-chip");
-        const lk = btn.getAttribute("data-lk");
-        const val = btn.getAttribute("data-val");
-        const alt = btn.getAttribute("data-alt");
-        const lo = ensureLoadout(d, lk);
-        const field = kind === "plugin" ? "enabled_plugins" : kind === "mcp" ? "mcp_servers" : kind === "req" ? "required_tool_prefixes" : "skills";
-        const arr = [...(lo[field] || [])];
-        const has = arr.includes(val) || (alt && arr.includes(alt));
-        lo[field] = has ? arr.filter((x) => x !== val && x !== alt) : [...arr, val];
-        renderSettings();
-      });
-    });
-    document.getElementById("sum-adv")?.addEventListener("click", () => { state.advOpen = !state.advOpen; });
-    document.getElementById("btn-add-mod")?.addEventListener("click", () => {
+    }
+  });
+  settingsPanelEl?.addEventListener("click", async (ev) => {
+    if (ev.target?.closest?.("#sum-adv")) { state.advOpen = !state.advOpen; return; }
+    const btn = ev.target?.closest?.("button");
+    if (!btn) return;
+    const d = getDraft();
+    if (!d) return;
+    const apiSlots = (state.globalCfg?.slots || []).filter((s) => s.kind === "openai_compatible");
+
+    if (btn.hasAttribute("data-mopen")) {
+      ev.stopPropagation();
+      syncDraftText(d);
+      const id = btn.getAttribute("data-mopen");
+      state.openModelMenu = state.openModelMenu === id ? null : id;
+      state.modelSearch = "";
+      renderSettings();
+    } else if (btn.hasAttribute("data-mpick")) {
+      ev.stopPropagation();
+      const pid = btn.getAttribute("data-mpick");
+      const val = btn.getAttribute("data-mval") || "";
+      if (pid === "default") d.models.default_slot_id = val;
+      else if (pid?.startsWith("role:")) {
+        const rk = pid.slice(5);
+        if (val) d.models.role_overrides[rk] = val;
+        else delete d.models.role_overrides[rk];
+      }
+      state.openModelMenu = null;
+      renderSettings();
+    } else if (btn.hasAttribute("data-step")) {
+      syncDraftText(d);
+      const key = btn.getAttribute("data-step");
+      const delta = Number(btn.getAttribute("data-d"));
+      const min = Number(btn.getAttribute("data-min"));
+      const max = Number(btn.getAttribute("data-max"));
+      if (key?.startsWith("roles.")) {
+        const f = key.slice(6);
+        d.roles[f] = Math.max(min, Math.min(max, Number(d.roles[f] ?? min) + delta));
+      } else if (key?.startsWith("policy.")) {
+        const f = key.slice(7);
+        d.policy[f] = Math.max(min, Math.min(max, Number(d.policy[f] ?? min) + delta));
+      } else if (key?.startsWith("mod:")) {
+        const m = key.slice(4);
+        d.roles.module_overrides[m] = Math.max(min, Math.min(max, Number(d.roles.module_overrides[m] ?? d.roles.dev_per_module) + delta));
+      }
+      renderSettings();
+    } else if (btn.hasAttribute("data-effort")) {
+      const rk = btn.getAttribute("data-effort");
+      const val = btn.getAttribute("data-eval") || "";
+      if (val) d.models.role_reasoning_effort[rk] = val;
+      else delete d.models.role_reasoning_effort[rk];
+      renderSettings();
+    } else if (btn.hasAttribute("data-sw")) {
+      const k = btn.getAttribute("data-sw");
+      if (k?.startsWith("policy.")) { d.policy[k.slice(7)] = !d.policy[k.slice(7)]; renderSettings(); }
+    } else if (btn.hasAttribute("data-bugfix")) {
+      d.roles.bugfix_mode = btn.getAttribute("data-bugfix");
+      renderSettings();
+    } else if (btn.hasAttribute("data-iso")) {
+      d.policy.isolation_mode = btn.getAttribute("data-iso");
+      renderSettings();
+    } else if (btn.hasAttribute("data-toggle-picker")) {
+      syncDraftText(d);
+      const lk = btn.getAttribute("data-toggle-picker");
+      state.openPickers[lk] = !state.openPickers[lk];
+      renderSettings();
+    } else if (btn.hasAttribute("data-chip")) {
+      syncDraftText(d);
+      const kind = btn.getAttribute("data-chip");
+      const lo = ensureLoadout(d, btn.getAttribute("data-lk"));
+      const val = btn.getAttribute("data-val");
+      const alt = btn.getAttribute("data-alt");
+      const field = kind === "plugin" ? "enabled_plugins" : kind === "mcp" ? "mcp_servers" : kind === "req" ? "required_tool_prefixes" : "skills";
+      const arr = [...(lo[field] || [])];
+      const has = arr.includes(val) || (alt && arr.includes(alt));
+      lo[field] = has ? arr.filter((x) => x !== val && x !== alt) : [...arr, val];
+      renderSettings();
+    } else if (btn.id === "btn-add-mod") {
       syncDraftText(d);
       const mod = document.getElementById("new-mod-id")?.value?.trim();
       if (!mod) return setToast("请先输入模块名");
@@ -358,16 +339,12 @@ export const MCP_APP_SETTINGS_JS = `
       ensureLoadout(d, "module:" + mod);
       state.openPickers["module:" + mod] = true;
       renderSettings();
-    });
-    document.querySelectorAll("[data-del-mod]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mod = btn.getAttribute("data-del-mod");
-        delete d.roles.module_overrides[mod];
-        delete d.role_loadouts["module:" + mod];
-        renderSettings();
-      });
-    });
-    document.getElementById("btn-add-role")?.addEventListener("click", () => {
+    } else if (btn.hasAttribute("data-del-mod")) {
+      const mod = btn.getAttribute("data-del-mod");
+      delete d.roles.module_overrides[mod];
+      delete d.role_loadouts["module:" + mod];
+      renderSettings();
+    } else if (btn.id === "btn-add-role") {
       syncDraftText(d);
       const role_id = document.getElementById("cr-id")?.value?.trim();
       const title = document.getElementById("cr-title")?.value?.trim();
@@ -376,15 +353,11 @@ export const MCP_APP_SETTINGS_JS = `
       d.custom_roles.push({ role_id, title, stage: "review", count: 1, responsibility, write_scope: [], loadout: {} });
       state.advOpen = true;
       renderSettings();
-    });
-    document.querySelectorAll("[data-del-role]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const idx = Number(b.getAttribute("data-del-role"));
-        d.custom_roles = d.custom_roles.filter((_, i) => i !== idx);
-        renderSettings();
-      });
-    });
-    document.getElementById("btn-add-api")?.addEventListener("click", async () => {
+    } else if (btn.hasAttribute("data-del-role")) {
+      const idx = Number(btn.getAttribute("data-del-role"));
+      d.custom_roles = d.custom_roles.filter((_, i) => i !== idx);
+      renderSettings();
+    } else if (btn.id === "btn-add-api") {
       const slot_id = document.getElementById("api-id")?.value?.trim();
       const base_url = document.getElementById("api-url")?.value?.trim();
       const model = document.getElementById("api-model")?.value?.trim();
@@ -393,15 +366,11 @@ export const MCP_APP_SETTINGS_JS = `
       state.advOpen = true;
       await callTool("ai_team_configure", { scope: "global", custom_api_slots: [...apiSlots, { slot_id, base_url, model, api_key_ref }] });
       await callTool("ai_team_list_models", {});
-    });
-    document.querySelectorAll("[data-del-api]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const idx = Number(b.getAttribute("data-del-api"));
-        await callTool("ai_team_configure", { scope: "global", custom_api_slots: apiSlots.filter((_, i) => i !== idx) });
-        await callTool("ai_team_list_models", {});
-      });
-    });
-    const saveAll = async () => {
+    } else if (btn.hasAttribute("data-del-api")) {
+      const idx = Number(btn.getAttribute("data-del-api"));
+      await callTool("ai_team_configure", { scope: "global", custom_api_slots: apiSlots.filter((_, i) => i !== idx) });
+      await callTool("ai_team_list_models", {});
+    } else if (btn.id === "btn-save-cfg" || btn.id === "btn-save-top") {
       syncDraftText(d);
       const res = await callTool("ai_team_configure", {
         scope: "global",
@@ -412,12 +381,9 @@ export const MCP_APP_SETTINGS_JS = `
         custom_roles: d.custom_roles,
       });
       if (res?.ok) { state.draft = null; setToast("已保存配置"); }
-    };
-    document.getElementById("btn-save-cfg")?.addEventListener("click", saveAll);
-    document.getElementById("btn-save-top")?.addEventListener("click", saveAll);
-    document.getElementById("btn-reload-cfg")?.addEventListener("click", async () => {
+    } else if (btn.id === "btn-reload-cfg") {
       state.draft = null;
       await Promise.all([callTool("ai_team_list_models", {}), callTool("ai_team_get_config", {}), callTool("ai_team_inventory", {})]);
-    });
-  }
+    }
+  });
 `;

@@ -2,6 +2,8 @@
 
 import React, { useState, type CSSProperties } from "react";
 
+import { colStyle, textareaStyle } from "./styles.js";
+
 export interface InventorySkill {
   readonly id: string;
   readonly name: string;
@@ -97,15 +99,7 @@ export function RoleLoadoutPicker({
   const activeCount = selectedMcps.length + selectedSkills.length;
 
   return (
-    <div
-      style={{
-        borderTop: "1px dashed rgba(128,128,128,0.24)",
-        paddingTop: "10px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "10px",
-      }}
-    >
+    <div style={{ borderTop: "1px dashed rgba(128,128,128,0.24)", paddingTop: "10px", ...colStyle("10px") }}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -130,8 +124,8 @@ export function RoleLoadoutPicker({
       </button>
 
       {open ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px", paddingLeft: "4px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div style={{ ...colStyle("12px"), paddingLeft: "4px" }}>
+          <div style={colStyle("6px")}>
             <div style={{ fontSize: "12px", fontWeight: 600 }}>MCP 工具</div>
             {availableMcps.length === 0 ? (
               <div style={{ fontSize: "12px", opacity: 0.65 }}>暂未检测到已安装的 MCP 工具</div>
@@ -147,10 +141,7 @@ export function RoleLoadoutPicker({
                       title={srv.description || srv.serverId}
                       style={toggleChipStyle(active)}
                       onClick={() =>
-                        onChange({
-                          ...value,
-                          mcpServers: toggleListItem(value.mcpServers, srv.serverId),
-                        })
+                        onChange({ ...value, mcpServers: toggleListItem(value.mcpServers, srv.serverId) })
                       }
                     >
                       <span style={dotStyle(active)} />
@@ -171,17 +162,9 @@ export function RoleLoadoutPicker({
                       key={prefix}
                       type="button"
                       disabled={disabled}
-                      style={{
-                        ...toggleChipStyle(enforced),
-                        borderStyle: "dashed",
-                        fontSize: "11px",
-                        padding: "3px 9px",
-                      }}
+                      style={{ ...toggleChipStyle(enforced), borderStyle: "dashed", fontSize: "11px", padding: "3px 9px" }}
                       onClick={() =>
-                        onChange({
-                          ...value,
-                          requiredTools: toggleListItem(value.requiredTools, prefix),
-                        })
+                        onChange({ ...value, requiredTools: toggleListItem(value.requiredTools, prefix) })
                       }
                     >
                       <span>{enforced ? `✓ 必须调用 ${sid}` : `+ 要求必须调用 ${sid}`}</span>
@@ -192,15 +175,14 @@ export function RoleLoadoutPicker({
             ) : null}
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          <div style={colStyle("6px")}>
             <div style={{ fontSize: "12px", fontWeight: 600 }}>技能</div>
             {availableSkills.length === 0 ? (
               <div style={{ fontSize: "12px", opacity: 0.65 }}>暂未检测到已安装的技能</div>
             ) : (
               <div style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}>
                 {availableSkills.map((sk) => {
-                  const active =
-                    selectedSkills.includes(sk.path) || selectedSkills.includes(sk.name);
+                  const active = selectedSkills.includes(sk.path) || selectedSkills.includes(sk.name);
                   return (
                     <button
                       key={sk.id}
@@ -212,8 +194,7 @@ export function RoleLoadoutPicker({
                         const cleaned = splitList(value.skills).filter(
                           (item) => item !== sk.name && item !== sk.path,
                         );
-                        const next = active ? cleaned : [...cleaned, sk.path];
-                        onChange({ ...value, skills: next.join(", ") });
+                        onChange({ ...value, skills: (active ? cleaned : [...cleaned, sk.path]).join(", ") });
                       }}
                     >
                       <span style={dotStyle(active)} />
@@ -225,7 +206,7 @@ export function RoleLoadoutPicker({
             )}
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          <div style={colStyle("4px")}>
             <label style={{ fontSize: "12px", fontWeight: 500 }}>补充要求（可选）</label>
             <textarea
               disabled={disabled}
@@ -234,17 +215,7 @@ export function RoleLoadoutPicker({
               onChange={(e: { target: { value: string } }) =>
                 onChange({ ...value, customInstructions: e.target.value })
               }
-              style={{
-                minHeight: "52px",
-                padding: "7px 10px",
-                borderRadius: "8px",
-                border: "1px solid rgba(128,128,128,0.28)",
-                background: "transparent",
-                color: "inherit",
-                fontSize: "12px",
-                width: "100%",
-                boxSizing: "border-box",
-              }}
+              style={{ ...textareaStyle, minHeight: "52px", fontSize: "12px", width: "100%", boxSizing: "border-box" }}
             />
           </div>
         </div>

@@ -1,15 +1,16 @@
 /**
  * Single-process DeepSeek Harness Cordis Host Plugin (`dsh-plugin-ai-team`).
  *
- * Zero Python subprocesses and zero external bridge daemon:
- * - Hot-syncs DSH volatile plugin config directly into `~/.ai_team/config.json`.
- * - Runs `TeamOrchestrator` + `node:sqlite` + `GitRunner` directly inside DSH's Node 24 host.
- * - Starts an embedded `127.0.0.1` SSE `LiveRoomServer` powering the native left-sidebar
- *   「AI 团队实时协作室」 panel.
+ * Hot-syncs DSH volatile plugin config into `~/.ai_team/config.json`, runs `TeamOrchestrator`
+ * in-process, and starts the embedded `127.0.0.1` SSE `LiveRoomServer`.
  */
 
-import { collectModelCatalog } from "../adapters/index.js";
-import { LayeredConfigStore, TeamOrchestrator } from "../runtime/index.js";
+import {
+  ControlToolService,
+  LayeredConfigStore,
+  TeamOrchestrator,
+  type RunSnapshot,
+} from "../runtime/index.js";
 import { buildDshVolatileConfigSchema } from "./config-schema.js";
 import { syncDshConfigToStore } from "./config-sync.js";
 import { DEFAULT_LIVE_ROOM_PORT, LiveRoomServer } from "./live-room-server.js";
@@ -32,9 +33,7 @@ export interface DshToolDefinition {
 }
 
 export interface DshHostContext {
-  tools: {
-    register(tool: DshToolDefinition): void;
-  };
+  tools: { register(tool: DshToolDefinition): void };
   on?(event: string, listener: (...args: unknown[]) => void): void;
 }
 
@@ -44,12 +43,18 @@ export const inject = ["tools"];
 function resolveHostCwd(callCtx?: Record<string, unknown>): string {
   const session = callCtx?.session as Record<string, unknown> | undefined;
   return String(
-    callCtx?.cwd ??
-      callCtx?.workdir ??
-      callCtx?.workspaceRoot ??
-      session?.cwd ??
-      process.cwd(),
+    callCtx?.cwd ?? callCtx?.workdir ?? callCtx?.workspaceRoot ?? session?.cwd ?? process.cwd(),
   );
+}
+
+function formatRunResult(snap: RunSnapshot): Record<string, unknown> {
+  return {
+    ok: true,
+    run_id: snap.run.runId,
+    status: snap.run.status,
+    open_decisions: snap.openDecisions,
+    markdown: snap.timelineMarkdown,
+  };
 }
 
 function makeTool(options: {
@@ -81,12 +86,7 @@ function makeTool(options: {
       },
     },
     execute: (args, callCtx) => options.handler(args ?? {}, callCtx),
-    presentCall: (args) => ({
-      card: "generic",
-      title: options.title,
-      kind: "other",
-      rawInput: args,
-    }),
+    presentCall: (args) => ({ card: "generic", title: options.title, kind: "other", rawInput: args }),
   };
 }
 
@@ -96,9 +96,7 @@ export interface AppliedDshHostHandle {
   dispose(): Promise<void>;
 }
 
-/**
- * Cordis plugin entrypoint. Also returns a handle for clean programmatic lifecycle management & tests.
- */
+/** Cordis plugin entrypoint. Also returns a handle for clean programmatic lifecycle management & tests. */
 export function apply(
   ctx: DshHostContext,
   config: Record<string, unknown> = {},
@@ -110,6 +108,7 @@ export function apply(
 ): AppliedDshHostHandle {
   const configStore = options?.configStore ?? new LayeredConfigStore();
   const orchestrator = options?.orchestrator ?? new TeamOrchestrator({ configStore });
+  const tools = new ControlToolService(orchestrator, configStore);
   const liveRoom = new LiveRoomServer(
     orchestrator,
     options?.liveRoomPort ?? DEFAULT_LIVE_ROOM_PORT,
@@ -137,8 +136,8 @@ export function apply(
     void dispose();
   });
 
-  ctx.tools.register(
-    makeTool({
+  const specs: Parameters<typeof makeTool>[0][] = [
+    {
       toolName: "ai_team_list_models",
       title: "列出宿主与跨平台可用模型",
       description:
@@ -146,36 +145,23 @@ export function apply(
       properties: {
         probe_http: { type: "boolean", description: "Probe OpenAI-compatible /v1/models endpoints." },
       },
-      handler: async (args) => {
-        const cfg = configStore.loadGlobalConfig();
-        const snap = await collectModelCatalog({
-          slots: cfg.slots,
-          probeHttp: Boolean(args.probe_http),
-        });
-        return { ok: true, ...snap };
-      },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+      handler: (args) => tools.listModels(args),
+    },
+    {
       toolName: "ai_team_get_config",
       title: "查看 AI Team 分层 JSON 配置",
       description: "Inspect effective global (~/.ai_team/config.json) and project (.ai_team/profile.json) configuration.",
-      properties: {
-        repo_root: { type: "string", description: "Optional Git repository root path." },
-      },
+      properties: { repo_root: { type: "string", description: "Optional Git repository root path." } },
       handler: async (args, callCtx) => {
         const repoRoot = String(args.repo_root ?? resolveHostCwd(callCtx));
-        const globalCfg = configStore.loadGlobalConfig();
-        const effectiveProfile = configStore.loadProfile(repoRoot);
-        return { ok: true, global: globalCfg, effective_profile: effectiveProfile };
+        return {
+          ok: true,
+          global: configStore.loadGlobalConfig(),
+          effective_profile: configStore.loadProfile(repoRoot),
+        };
       },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+    },
+    {
       toolName: "ai_team_configure",
       title: "更新 AI Team JSON 配置",
       description: "Update AI Team configuration globally or for the current project repository.",
@@ -186,6 +172,9 @@ export function apply(
         models: { type: "object" },
         policy: { type: "object" },
         custom_roles: { type: "array" },
+        custom_api_slots: { type: "array" },
+        mcp_registry: { type: "array" },
+        role_loadouts: { type: "object" },
       },
       handler: async (args, callCtx) => {
         const repoRoot = String(args.repo_root ?? resolveHostCwd(callCtx));
@@ -194,11 +183,8 @@ export function apply(
         const saved = configStore.applyPatch(patch, { scope, repoRoot });
         return { ok: true, scope, config: saved };
       },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+    },
+    {
       toolName: "ai_team_start",
       title: "启动隔离多智能体工程编排",
       description:
@@ -209,50 +195,30 @@ export function apply(
         background: { type: "boolean", description: "Run turns asynchronously and monitor in live sidebar." },
       },
       required: ["goal"],
-      handler: async (args, callCtx) => {
-        const repoRoot = String(args.repo_root ?? resolveHostCwd(callCtx));
-        const snap = await orchestrator.startRun({
-          goal: String(args.goal),
-          repoRoot,
-          autoDrain: args.background !== true,
-          runInBackground: args.background === true,
-        });
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+      handler: async (args, callCtx) =>
+        formatRunResult(
+          await orchestrator.startRun({
+            goal: String(args.goal),
+            repoRoot: String(args.repo_root ?? resolveHostCwd(callCtx)),
+            autoDrain: args.background !== true,
+            runInBackground: args.background === true,
+            startHttpMcp: true,
+          }),
+        ),
+    },
+    {
       toolName: "ai_team_status",
       title: "查看 AI Team 协作进度与实时讨论",
       description: "Inspect live agents, tickets, discussion threads, and open human decisions.",
       properties: {
         run_id: { type: "string", description: "Optional run ID; defaults to latest active run." },
       },
-      handler: async (args) => {
-        const snap = orchestrator.getSnapshot(
-          typeof args.run_id === "string" ? args.run_id : undefined,
-        );
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+      handler: async (args) =>
+        formatRunResult(
+          orchestrator.getSnapshot(typeof args.run_id === "string" ? args.run_id : undefined),
+        ),
+    },
+    {
       toolName: "ai_team_decide",
       title: "提交人类拍板裁决",
       description: "Resolve a pending decision card (approve_plan, reject_plan with guidance, debate ruling, etc.).",
@@ -264,27 +230,18 @@ export function apply(
         background: { type: "boolean" },
       },
       required: ["decision_id", "option"],
-      handler: async (args) => {
-        const snap = await orchestrator.resolveDecision({
-          runId: typeof args.run_id === "string" ? args.run_id : undefined,
-          decisionId: String(args.decision_id),
-          chosenOption: String(args.option),
-          humanGuidance: typeof args.guidance === "string" ? args.guidance : null,
-          autoDrain: args.background !== true,
-        });
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          status: snap.run.status,
-          open_decisions: snap.openDecisions,
-          markdown: snap.timelineMarkdown,
-        };
-      },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+      handler: async (args) =>
+        formatRunResult(
+          await tools.decide({
+            run_id: args.run_id,
+            decision_id: args.decision_id,
+            chosen_option: args.option,
+            human_guidance: args.guidance,
+            auto_drain: args.background !== true,
+          }),
+        ),
+    },
+    {
       toolName: "ai_team_interject",
       title: "向协作讨论串插话指导",
       description: "Inject human guidance into an active discussion thread and wake participating agents.",
@@ -295,32 +252,17 @@ export function apply(
       },
       required: ["thread_id", "content"],
       handler: async (args) => {
-        const snap = await orchestrator.interjectHuman({
-          runId: typeof args.run_id === "string" ? args.run_id : undefined,
-          threadId: String(args.thread_id),
-          content: String(args.content),
-        });
-        return {
-          ok: true,
-          run_id: snap.run.runId,
-          markdown: snap.timelineMarkdown,
-        };
+        const snap = await tools.interject(args);
+        return { ok: true, run_id: snap.run.runId, markdown: snap.timelineMarkdown };
       },
-    }),
-  );
-
-  ctx.tools.register(
-    makeTool({
+    },
+    {
       toolName: "ai_team_deliver",
       title: "确认交付合并至主分支",
       description: "Explicitly merge verified team/integration branch into target main branch.",
-      properties: {
-        run_id: { type: "string" },
-      },
+      properties: { run_id: { type: "string" } },
       handler: async (args) => {
-        const { deliveredSha, snapshot } = await orchestrator.deliverToMain(
-          typeof args.run_id === "string" ? args.run_id : undefined,
-        );
+        const { deliveredSha, snapshot } = await tools.deliver(args);
         return {
           ok: true,
           run_id: snapshot.run.runId,
@@ -329,8 +271,9 @@ export function apply(
           markdown: snapshot.timelineMarkdown,
         };
       },
-    }),
-  );
+    },
+  ];
 
+  for (const spec of specs) ctx.tools.register(makeTool(spec));
   return { orchestrator, liveRoom, dispose };
 }

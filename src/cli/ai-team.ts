@@ -14,7 +14,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CodexPluginMcpServer } from "../codex-plugin/index.js";
 import { resolvePortableSpawn } from "../domain/index.js";
 import { LayeredConfigStore } from "../runtime/index.js";
 import { discoverCodexExecutable, discoverDshExecutable, runDoctor } from "./doctor.js";
@@ -65,7 +64,7 @@ export function ensureCodexMcpAppsEnabled(codexHome?: string): string {
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
-  const [cmd, sub, ...rest] = argv;
+  const [cmd, sub] = argv;
   const allArgs = argv;
   const configDir = readFlag(allArgs, "--config-dir") ?? process.env.AI_TEAM_CONFIG_DIR;
   const configStore = new LayeredConfigStore(configDir);
@@ -141,18 +140,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       console.error("DeepSeek Harness CLI (`dsh`) not found. Pass `--dsh <path-to-dsh>`.");
       return 1;
     }
-    const spec = resolvePortableSpawn(dshBin, ["plugin", "--profile", "desktop", "add", bundleDir]);
-    const code = await new Promise<number>((resolve) => {
-      const child = spawn(spec.command, [...spec.args], {
-        env: { ...process.env, ...spec.envOverlay },
-        shell: false,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: "inherit",
-      });
-      child.once("error", () => resolve(1));
-      child.once("close", (c) => resolve(c ?? 1));
-    });
-    return code;
+    return spawnPassthrough(dshBin, ["plugin", "--profile", "desktop", "add", bundleDir]);
   }
 
   if (cmd === "install-codex") {
@@ -219,6 +207,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     } catch {
       // Not yet listening; start a fresh local console below.
     }
+    const { CodexPluginMcpServer } = await import("../codex-plugin/index.js");
     const srv = new CodexPluginMcpServer({ configStore });
     const url = await srv.startLocalConsole(port);
     console.log(`AI Team visual console running at ${url}/?tab=settings`);
@@ -234,7 +223,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   if (cmd === "mcp") {
-    void rest;
     await runStdioMcpServer(configDir);
     return 0;
   }

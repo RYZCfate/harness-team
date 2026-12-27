@@ -5,8 +5,7 @@ import path from "node:path";
 
 import {
   GitPlaneError,
-  isIgnoredControlPath,
-  normalizePosixRelpath,
+  shortId,
   toSparsePattern,
   type IsolationMode,
   type WorktreeInfo,
@@ -78,6 +77,23 @@ export class WorktreeManager {
     return patterns;
   }
 
+  private async addSparseWorktree(
+    repoRoot: string,
+    branchName: string,
+    wtPath: string,
+    integrationSha: string,
+    patterns: readonly string[],
+  ): Promise<{ worktreePath: string; branchName: string }> {
+    await this.runner.run(
+      ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, integrationSha],
+      { cwd: repoRoot },
+    );
+    await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
+    await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
+    await this.runner.run(["checkout"], { cwd: wtPath });
+    return { worktreePath: wtPath, branchName };
+  }
+
   /**
    * Create an isolated agent worktree:
    * - `write_guard` (default): full source tree visible for seamless compilation/LSP;
@@ -93,36 +109,19 @@ export class WorktreeManager {
     fs.mkdirSync(path.dirname(wtPath), { recursive: true });
 
     const mode: IsolationMode = options.isolationMode ?? "write_guard";
-    const hideTests = options.hideTests ?? false;
-
     if (mode === "strict_sparse") {
       const patterns = this.buildSparsePatterns(
         options.writeScope,
         options.contractPaths ?? [],
         options.sharedReadonly ?? DEFAULT_SHARED_READONLY,
       );
-      await this.runner.run(
-        ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, options.integrationSha],
-        { cwd: repoRoot },
-      );
-      await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
-      await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
-      await this.runner.run(["checkout"], { cwd: wtPath });
-      return { worktreePath: wtPath, branchName };
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
     }
 
-    // write_guard mode: full tree visible; optionally hide test directories.
-    if (hideTests) {
+    if (options.hideTests) {
       const hiddenDirs = options.hiddenTestDirs ?? DEFAULT_HIDDEN_TEST_DIRS;
       const patterns = ["/*", ...hiddenDirs.map((dir) => `!/${dir.replace(/^\/+|\/+$/g, "")}/`)];
-      await this.runner.run(
-        ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, options.integrationSha],
-        { cwd: repoRoot },
-      );
-      await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
-      await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
-      await this.runner.run(["checkout"], { cwd: wtPath });
-      return { worktreePath: wtPath, branchName };
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
     }
 
     await this.runner.run(
@@ -149,11 +148,7 @@ export class WorktreeManager {
       cwd: wtPath,
       check: false,
     });
-    const conflicts = conflictRes.stdout
-      .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0)
-      .map((line) => normalizePosixRelpath(line));
-    return { syncedCleanly: false, conflictFiles: conflicts };
+    return { syncedCleanly: false, conflictFiles: this.runner.parsePathList(conflictRes.stdout) };
   }
 
   /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
@@ -168,6 +163,21 @@ export class WorktreeManager {
       cwd: repoRoot,
     });
     return shadowPath;
+  }
+
+  /** Run `fn` inside a fresh detached shadow worktree and always remove it on exit. */
+  async withShadowWorktree<T>(
+    repoRoot: string,
+    prefix: string,
+    targetSha: string,
+    fn: (shadowPath: string) => Promise<T>,
+  ): Promise<T> {
+    const shadowPath = await this.createShadowWorktree(repoRoot, shortId(prefix, 12), targetSha);
+    try {
+      return await fn(shadowPath);
+    } finally {
+      await this.removeWorktree(repoRoot, shadowPath);
+    }
   }
 
   async removeWorktree(repoRoot: string, wtPath: string): Promise<void> {
@@ -248,22 +258,11 @@ export class WorktreeManager {
           cwd: agentWtPath,
           check: false,
         });
-        for (const line of namesRes.stdout.split(/\r?\n/)) {
-          if (line.trim()) {
-            conflicts.push(normalizePosixRelpath(line));
-          }
-        }
-        return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
+        return { applied: false, conflictFiles: this.runner.parsePathList(namesRes.stdout) };
       }
     }
 
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: agentWtPath,
-    });
-    for (const raw of untrackedRes.stdout.split(/\r?\n/)) {
-      if (!raw.trim()) continue;
-      const rel = normalizePosixRelpath(raw);
-      if (isIgnoredControlPath(rel)) continue;
+    for (const rel of await this.runner.listUntrackedFiles(agentWtPath)) {
       const src = path.join(agentWtPath, rel);
       const dst = path.join(shadowWtPath, rel);
       if (fs.existsSync(dst)) {

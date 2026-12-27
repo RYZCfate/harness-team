@@ -1,15 +1,13 @@
 /** Human-readable briefing narrator: highlights key technical choices, summarizes routine chatter. */
 
-import type { MessageRecord } from "../domain/index.js";
-import type { LiveUpdateEvent, RunSnapshot } from "../runtime/index.js";
+import {
+  ROLE_LABELS,
+  isKeyDiscussionMessage,
+  type LiveUpdateEvent,
+  type RunSnapshot,
+} from "../runtime/index.js";
 
-const ROLE_LABELS: Record<string, string> = {
-  architect: "架构师",
-  developer: "开发",
-  dev: "开发",
-  qa: "测试 QA",
-  reviewer: "审查",
-};
+export { isKeyDiscussionMessage };
 
 const PLUMBING_TOOLS = new Set([
   "write_handoff",
@@ -19,22 +17,6 @@ const PLUMBING_TOOLS = new Set([
   "list_threads",
   "mark_read",
 ]);
-
-const KEY_DECISION_RE =
-  /(选型|架构|接口|契约|方案|权衡|调整|重构|兼容|风险|性能|安全|拆分|放弃|改用|采用|反对|分歧|trade-?off|schema|contract|breaking|refactor|migrate|architecture|decision|proposal|reject)/i;
-
-export function isKeyDiscussionMessage(msg: Pick<MessageRecord, "content" | "stance" | "kind">): boolean {
-  if (
-    msg.stance === "disagree" ||
-    msg.stance === "proposal" ||
-    msg.kind === "contract" ||
-    msg.kind === "bug" ||
-    msg.kind === "human_interject"
-  ) {
-    return true;
-  }
-  return KEY_DECISION_RE.test(msg.content);
-}
 
 function cleanSnippet(raw: string, maxLen: number): string {
   const cleaned = raw

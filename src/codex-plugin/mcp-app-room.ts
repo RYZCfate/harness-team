@@ -1,5 +1,7 @@
 /** Briefing-style Collaboration Room: stage bar, key decisions highlight, folded routine syncs. */
 
+import { KEY_DECISION_RE, ROLE_LABELS } from "../runtime/index.js";
+
 export const MCP_APP_ROOM_JS = `
   const STATE_CN = {
     Working: ["进行中", "ok"],
@@ -9,8 +11,8 @@ export const MCP_APP_ROOM_JS = `
     Done: ["已完成", "ok"],
     Error: ["需关注", "danger"],
   };
-  const ROLE_CN = { architect: "架构师", developer: "开发", dev: "开发", qa: "测试 QA", reviewer: "审查" };
-  const KEY_RE = /(选型|架构|接口|契约|方案|权衡|调整|重构|兼容|风险|性能|安全|拆分|放弃|改用|采用|反对|分歧|trade-?off|schema|contract|breaking|refactor|migrate|decision|proposal|reject)/i;
+  const ROLE_CN = ${JSON.stringify(ROLE_LABELS)};
+  const KEY_RE = new RegExp(${JSON.stringify(KEY_DECISION_RE.source)}, "i");
 
   function isKeyMsg(m) {
     return m.stance === "disagree" || m.stance === "proposal" || m.kind === "contract" || m.kind === "bug" || m.kind === "human_interject" || KEY_RE.test(m.content || "");
@@ -43,7 +45,6 @@ export const MCP_APP_ROOM_JS = `
     if (!run) {
       html += '<div class="card muted" style="text-align:center;padding:24px">当前没有进行中的协作任务。可以在上方发起，或直接在 Codex 对话中下达目标。</div>';
       el.innerHTML = html;
-      bindRoomEvents();
       return;
     }
 
@@ -146,52 +147,42 @@ export const MCP_APP_ROOM_JS = `
     }
     html += '</div>';
     el.innerHTML = html;
-    bindRoomEvents();
   }
 
-  function bindRoomEvents() {
+  document.getElementById("panel-room")?.addEventListener("click", async (ev) => {
+    const btn = ev.target?.closest?.("button");
+    if (!btn) return;
     const runId = state.snapshot?.run?.runId;
-    document.getElementById("btn-start")?.addEventListener("click", async () => {
+    if (btn.id === "btn-start") {
       const goal = document.getElementById("in-goal")?.value?.trim();
       const repo_root = document.getElementById("in-repo")?.value?.trim() || undefined;
       if (!goal) return setToast("请先填写开发目标");
       await callTool("ai_team_start", { goal, repo_root, background: true });
       rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User started AI Team run: " + goal }] });
-    });
-    document.getElementById("btn-refresh")?.addEventListener("click", () => callTool("ai_team_status", { run_id: runId }));
-    document.getElementById("btn-pause")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "pause" }));
-    document.getElementById("btn-resume")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "resume" }));
-    document.getElementById("btn-stop")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "stop" }));
-    document.getElementById("btn-deliver")?.addEventListener("click", () => callTool("ai_team_deliver", { run_id: runId }));
-
-    document.querySelectorAll("[data-decide]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const decision_id = btn.getAttribute("data-decide");
-        const option = btn.getAttribute("data-opt");
-        const guidance = document.querySelector('[data-guide="' + decision_id + '"]')?.value || "";
-        await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, background: true });
-        rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User decided " + option + " on " + decision_id }] });
-      });
-    });
-
-    document.querySelectorAll("[data-interject-btn]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const thread_id = btn.getAttribute("data-interject-btn");
-        const input = document.querySelector('[data-interject-in="' + thread_id + '"]');
-        const content = input?.value?.trim();
-        if (!content) return;
-        await callTool("ai_team_interject", { run_id: runId, thread_id, content });
-        if (input) input.value = "";
-      });
-    });
-
-    document.querySelectorAll("[data-diff]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const rev = btn.getAttribute("data-diff");
-        if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(); return; }
-        const res = await callTool("ai_team_diff", { run_id: runId, revision_id: rev });
-        if (res?.diff != null) { state.diffs[rev] = res.diff || "(空 Diff)"; renderRoom(); }
-      });
-    });
-  }
+    } else if (btn.id === "btn-refresh") {
+      await callTool("ai_team_status", { run_id: runId });
+    } else if (btn.id === "btn-pause" || btn.id === "btn-resume" || btn.id === "btn-stop") {
+      await callTool("ai_team_control", { run_id: runId, action: btn.id.slice(4) });
+    } else if (btn.id === "btn-deliver") {
+      await callTool("ai_team_deliver", { run_id: runId });
+    } else if (btn.hasAttribute("data-decide")) {
+      const decision_id = btn.getAttribute("data-decide");
+      const option = btn.getAttribute("data-opt");
+      const guidance = document.querySelector('[data-guide="' + decision_id + '"]')?.value || "";
+      await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, background: true });
+      rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User decided " + option + " on " + decision_id }] });
+    } else if (btn.hasAttribute("data-interject-btn")) {
+      const thread_id = btn.getAttribute("data-interject-btn");
+      const input = document.querySelector('[data-interject-in="' + thread_id + '"]');
+      const content = input?.value?.trim();
+      if (!content) return;
+      await callTool("ai_team_interject", { run_id: runId, thread_id, content });
+      if (input) input.value = "";
+    } else if (btn.hasAttribute("data-diff")) {
+      const rev = btn.getAttribute("data-diff");
+      if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(); return; }
+      const res = await callTool("ai_team_diff", { run_id: runId, revision_id: rev });
+      if (res?.diff != null) { state.diffs[rev] = res.diff || "(空 Diff)"; renderRoom(); }
+    }
+  });
 `;

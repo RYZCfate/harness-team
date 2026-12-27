@@ -4,10 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TERMINAL_TICKET_STATES, defaultFrozenPathsForRole } from "../bus/index.js";
+import { TERMINAL_TICKET_STATES } from "../bus/index.js";
 import {
   MAX_THREAD_HISTORY_MESSAGES,
   RoleLoadoutSchema,
+  defaultFrozenPathsForRole,
   redactText,
   resolveLoadoutForAgent,
   type CustomRoleConfig,
@@ -123,15 +124,21 @@ export class ContextPackAssembler {
     return fs.readFileSync(filePath, "utf8");
   }
 
-  async assemble(agentId: string, turnToken: string): Promise<WakeupContextPack> {
+  async assemble(
+    agentId: string,
+    turnToken: string,
+    precomputed?: {
+      readonly revId?: number;
+      readonly integrationSha?: string;
+      readonly resolvedLoadout?: ReturnType<typeof resolveLoadoutForAgent>;
+    },
+  ): Promise<WakeupContextPack> {
     const run = this.store.getRun(this.runId);
     const agent = this.store.getAgent(agentId);
-    const latestRev = this.store.getLatestRevision(this.runId);
-    const revId = latestRev?.revId ?? 0;
-    const integrationSha = await this.runner.revParse(
-      this.repoRoot,
-      `refs/heads/${run.integrationBranch}`,
-    );
+    const revId = precomputed?.revId ?? this.store.getLatestRevision(this.runId)?.revId ?? 0;
+    const integrationSha =
+      precomputed?.integrationSha ??
+      (await this.runner.revParse(this.repoRoot, `refs/heads/${run.integrationBranch}`));
 
     const prevEpoch = this.lastSeenEpoch.get(agentId);
     const contractEpochChanged = prevEpoch !== undefined && prevEpoch !== run.contractEpoch;
@@ -184,8 +191,16 @@ export class ContextPackAssembler {
     let loadout = RoleLoadoutSchema.parse({});
     let equippedMcpServers: string[] = [];
 
-    if (this.profile) {
-      const resolved = resolveLoadoutForAgent(this.profile, agent.agentId, agent.role);
+    if (precomputed?.resolvedLoadout) {
+      loadout = precomputed.resolvedLoadout.loadout;
+      equippedMcpServers = precomputed.resolvedLoadout.equippedMcps.map((m) => m.server_id);
+    } else if (this.profile) {
+      const resolved = resolveLoadoutForAgent(
+        this.profile,
+        agent.agentId,
+        agent.role,
+        agent.moduleId,
+      );
       loadout = resolved.loadout;
       equippedMcpServers = resolved.equippedMcps.map((m) => m.server_id);
     }

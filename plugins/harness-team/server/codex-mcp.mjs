@@ -6,48 +6,12 @@ var __export = (target, all) => {
 };
 
 // ts/src/codex-plugin/server.ts
-import path21 from "node:path";
+import path22 from "node:path";
 import readline4 from "node:readline";
 import { fileURLToPath } from "node:url";
 
-// ts/src/domain/exceptions.ts
-var AiTeamError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = new.target.name;
-  }
-};
-var StorageError = class extends AiTeamError {
-};
-var InstanceLockError = class extends StorageError {
-};
-var ActiveRunConflictError = class extends StorageError {
-};
-var OptimisticLockError = class extends StorageError {
-};
-var RecordNotFoundError = class extends StorageError {
-};
-var GitPlaneError = class extends AiTeamError {
-};
-var GitCommandError = class extends GitPlaneError {
-  exitCode;
-  stderr;
-  constructor(message, exitCode = 1, stderr = "") {
-    super(message);
-    this.exitCode = exitCode;
-    this.stderr = stderr;
-  }
-};
-var VerificationError = class extends AiTeamError {
-};
-var BusError = class extends AiTeamError {
-};
-var InvalidTransitionError = class extends BusError {
-};
-var UnauthorizedTokenError = class extends BusError {
-};
-var RateLimitError = class extends BusError {
-};
+// ts/src/mcp/http-bridge.ts
+import http from "node:http";
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
 var external_exports = {};
@@ -527,8 +491,8 @@ function getErrorMap() {
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path22, errorMaps, issueData } = params;
-  const fullPath = [...path22, ...issueData.path || []];
+  const { data, path: path23, errorMaps, issueData } = params;
+  const fullPath = [...path23, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -644,11 +608,11 @@ var errorUtil;
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path22, key) {
+  constructor(parent, value, path23, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path22;
+    this._path = path23;
     this._key = key;
   }
   get path() {
@@ -4090,6 +4054,45 @@ var coerce = {
 };
 var NEVER = INVALID;
 
+// ts/src/domain/exceptions.ts
+var AiTeamError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = new.target.name;
+  }
+};
+var StorageError = class extends AiTeamError {
+};
+var InstanceLockError = class extends StorageError {
+};
+var ActiveRunConflictError = class extends StorageError {
+};
+var OptimisticLockError = class extends StorageError {
+};
+var RecordNotFoundError = class extends StorageError {
+};
+var GitPlaneError = class extends AiTeamError {
+};
+var GitCommandError = class extends GitPlaneError {
+  exitCode;
+  stderr;
+  constructor(message, exitCode = 1, stderr = "") {
+    super(message);
+    this.exitCode = exitCode;
+    this.stderr = stderr;
+  }
+};
+var VerificationError = class extends AiTeamError {
+};
+var BusError = class extends AiTeamError {
+};
+var InvalidTransitionError = class extends BusError {
+};
+var UnauthorizedTokenError = class extends BusError {
+};
+var RateLimitError = class extends BusError {
+};
+
 // ts/src/domain/secrets.ts
 var SECRET_REF_RE = /^(env:[A-Z][A-Z0-9_]{1,127}|keyring:[a-z0-9_.-]{1,64}\/[a-z0-9_.-]{1,128})$/;
 var PLAINTEXT_SECRET_PATTERNS = [
@@ -4133,6 +4136,29 @@ function redactText(text) {
     out = out.replace(pat, "[REDACTED_SECRET]");
   }
   return out;
+}
+function resolveSecretEnvRef(ref, sourceEnv = process.env) {
+  if (!ref || !ref.startsWith("env:")) return null;
+  const val = sourceEnv[ref.slice("env:".length)];
+  return val && val.trim() ? val : null;
+}
+function resolveSecretEnvRefs(envRefs, sourceEnv = process.env) {
+  const resolved = {};
+  for (const [targetVar, ref] of Object.entries(envRefs)) {
+    if (ref.startsWith("env:")) {
+      const val = sourceEnv[ref.slice("env:".length)];
+      if (val) resolved[targetVar] = val;
+    }
+  }
+  return resolved;
+}
+function isLoopbackUrl(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
 }
 
 // ts/src/domain/paths.ts
@@ -4434,8 +4460,36 @@ function resolveLoadoutForAgent(profile, agentId, role, moduleId) {
   return { loadout: effective, equippedMcps };
 }
 
+// ts/src/domain/results.ts
+import { randomUUID } from "node:crypto";
+function shortId(prefix, len = 8) {
+  return `${prefix}-${randomUUID().replace(/-/g, "").slice(0, len)}`;
+}
+
 // ts/src/domain/adapter-models.ts
 var MAX_THREAD_HISTORY_MESSAGES = 12;
+var COLLABORATION_MCP_TOOL_NAMES = [
+  "propose_plan",
+  "delegate",
+  "ask",
+  "reply",
+  "write_handoff",
+  "run_verification",
+  "submit_work",
+  "request_review",
+  "submit_review",
+  "report_bug",
+  "signoff_qa",
+  "propose_contract_change",
+  "escalate_to_human"
+];
+function defaultFrozenPathsForRole(role) {
+  if (role === "developer") return ["contracts/**", "tests/**"];
+  if (role === "qa") return ["src/**", "contracts/**"];
+  if (role === "reviewer") return ["**"];
+  if (role === "architect") return ["src/**", "tests/**"];
+  return ["contracts/**", "tests/**"];
+}
 function renderWakeupPrompt(pack, incremental = false) {
   const lines = [];
   if (!incremental) {
@@ -4527,17 +4581,41 @@ function renderWakeupPrompt(pack, incremental = false) {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+function collectEnvCandidates(env, keys) {
+  const out = [];
+  for (const key of keys) {
+    const val = env[key]?.trim();
+    if (val) out.push(val);
+  }
+  return out;
+}
+function collectPathCandidates(env, platform, binNames) {
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const out = [];
+  for (const dir of rawPath.split(sep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const bin of binNames) out.push(path.join(trimmed, bin));
+  }
+  return out;
+}
+function firstExistingCandidate(candidates, exists) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const cand of candidates) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    if (exists(cand)) return cand;
+  }
+  return null;
+}
 function discoverDshExecutable(options) {
   const platform = options?.platform ?? process.platform;
   const env = options?.env ?? process.env;
   const homeDir = options?.homeDir ?? os.homedir();
   const execPath = options?.execPath ?? process.execPath;
   const exists = options?.existsSync ?? fs.existsSync;
-  const candidates = [];
-  for (const key of ["DSH_BIN", "DEEPSEEK_HARNESS_CLI"]) {
-    const val = env[key]?.trim();
-    if (val) candidates.push(val);
-  }
+  const candidates = collectEnvCandidates(env, ["DSH_BIN", "DEEPSEEK_HARNESS_CLI"]);
   if (execPath) {
     const execDir = path.dirname(execPath);
     if (platform === "win32") {
@@ -4548,16 +4626,13 @@ function discoverDshExecutable(options) {
       candidates.push(path.join(execDir, "resources", "runtime", "cli", "bin", "dsh"));
     }
   }
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const pathSep = platform === "win32" ? ";" : ":";
-  const binNames = platform === "win32" ? ["dsh.cmd", "dsh.exe", "dsh"] : ["dsh"];
-  for (const dir of rawPath.split(pathSep)) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const bin of binNames) {
-      candidates.push(path.join(trimmed, bin));
-    }
-  }
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["dsh.cmd", "dsh.exe", "dsh"] : ["dsh"]
+    )
+  );
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA?.trim() ?? "";
     const programFiles = env.ProgramFiles?.trim() ?? "";
@@ -4585,13 +4660,7 @@ function discoverDshExecutable(options) {
       "/opt/DeepSeek Harness/resources/runtime/cli/bin/dsh"
     );
   }
-  const seen = /* @__PURE__ */ new Set();
-  for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
-    if (exists(cand)) return cand;
-  }
-  return null;
+  return firstExistingCandidate(candidates, exists);
 }
 function discoverCodexExecutable(options) {
   const platform = options?.platform ?? process.platform;
@@ -4600,11 +4669,7 @@ function discoverCodexExecutable(options) {
   const exists = options?.existsSync ?? fs.existsSync;
   const readFile = options?.readFileSync ?? fs.readFileSync;
   const readDir = options?.readdirSync ?? ((dir) => fs.readdirSync(dir));
-  const candidates = [];
-  for (const key of ["CODEX_BIN", "CODEX_CLI_PATH"]) {
-    const val = env[key]?.trim();
-    if (val) candidates.push(val);
-  }
+  const candidates = collectEnvCandidates(env, ["CODEX_BIN", "CODEX_CLI_PATH"]);
   const codexHome = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
   const configToml = path.join(codexHome, "config.toml");
   if (exists(configToml)) {
@@ -4618,16 +4683,13 @@ function discoverCodexExecutable(options) {
     } catch {
     }
   }
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const pathSep = platform === "win32" ? ";" : ":";
-  const binNames = platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"];
-  for (const dir of rawPath.split(pathSep)) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const bin of binNames) {
-      candidates.push(path.join(trimmed, bin));
-    }
-  }
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"]
+    )
+  );
   if (platform === "win32") {
     const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
     const winApps = path.join(programFiles, "WindowsApps");
@@ -4669,13 +4731,7 @@ function discoverCodexExecutable(options) {
       path.join(homeDir, ".npm-global", "bin", "codex")
     );
   }
-  const seen = /* @__PURE__ */ new Set();
-  for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
-    if (exists(cand)) return cand;
-  }
-  return null;
+  return firstExistingCandidate(candidates, exists);
 }
 function unwrapElectronCmdShim(cmdPath, options) {
   const exists = options?.existsSync ?? fs.existsSync;
@@ -4725,19 +4781,8 @@ function resolveBareWindowsCommand(command, env, exists) {
   if (/[\\/]/.test(command) || /\.[a-z0-9]+$/i.test(command)) {
     return command;
   }
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const exts = [".exe", ".com", ".cmd", ".bat"];
-  for (const dir of rawPath.split(";")) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const ext of exts) {
-      const candidate = path.join(trimmed, `${command}${ext}`);
-      if (exists(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return command;
+  const bins = [".exe", ".com", ".cmd", ".bat"].map((ext) => `${command}${ext}`);
+  return firstExistingCandidate(collectPathCandidates(env, "win32", bins), exists) ?? command;
 }
 function resolvePortableSpawn(command, args, options) {
   const platform = options?.platform ?? process.platform;
@@ -4790,9 +4835,1562 @@ function resolvePortableSpawn(command, args, options) {
   };
 }
 
-// ts/src/adapters/codex-app-rpc.ts
+// ts/src/mcp/jsonrpc.ts
+function jsonRpcResult(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+function jsonRpcError(id, code, message) {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+async function dispatchMcpJsonRpc(payload, config) {
+  const method = String(payload.method ?? "");
+  const id = payload.id ?? null;
+  const params = typeof payload.params === "object" && payload.params !== null && !Array.isArray(payload.params) ? payload.params : {};
+  if (id === null && method.startsWith("notifications/")) {
+    return null;
+  }
+  if (method === "initialize") {
+    const protocolVersion = String(params.protocolVersion ?? "2025-03-26");
+    return jsonRpcResult(id, {
+      protocolVersion,
+      capabilities: config.capabilities ?? { tools: { listChanged: false } },
+      serverInfo: { name: config.serverName, version: config.serverVersion ?? "2.0.0" }
+    });
+  }
+  if (method === "ping") {
+    return jsonRpcResult(id, {});
+  }
+  if (method === "tools/list") {
+    return jsonRpcResult(id, { tools: config.tools });
+  }
+  if (method === "tools/call") {
+    const toolName = String(params.name ?? "");
+    const args = typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments) ? params.arguments : {};
+    const result = await config.onToolCall(toolName, args, params);
+    return jsonRpcResult(id, result);
+  }
+  if (config.onCustomMethod) {
+    const custom2 = await config.onCustomMethod(method, params, id);
+    if (custom2 !== void 0) return custom2;
+  }
+  return jsonRpcError(id, -32601, `Method not found: ${method}`);
+}
+
+// ts/src/mcp/schemas.ts
+var ProposedModuleSchema = external_exports.object({
+  module_id: external_exports.string().min(1),
+  name: external_exports.string().min(1),
+  write_scope: external_exports.array(external_exports.string().min(1)).min(1),
+  contract_paths: external_exports.array(external_exports.string().min(1)).default([]),
+  depends_on: external_exports.array(external_exports.string().min(1)).default([])
+}).strict();
+var ProposePlanInputSchema = external_exports.object({
+  summary: external_exports.string().min(1),
+  modules: external_exports.array(ProposedModuleSchema).min(1),
+  initial_tickets: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).default([]),
+  verification_command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]).nullable().optional()
+}).strict();
+var DelegateInputSchema = external_exports.object({
+  to_agent: external_exports.string().min(1),
+  title: external_exports.string().min(1),
+  objective: external_exports.string().min(1),
+  expected_artifact: external_exports.string().default(""),
+  priority: external_exports.number().int().default(0),
+  module_id: external_exports.string().min(1).nullable().optional()
+}).strict();
+var AskInputSchema = external_exports.object({
+  to_agent: external_exports.string().min(1),
+  question: external_exports.string().min(1),
+  thread_id: external_exports.string().min(1).nullable().optional()
+}).strict();
+var ReplyInputSchema = external_exports.object({
+  thread_id: external_exports.string().min(1),
+  content: external_exports.string().min(1),
+  stance: external_exports.enum(["neutral", "proposal", "agree", "disagree"]).default("neutral"),
+  commit_sha: external_exports.string().min(1).nullable().optional()
+}).strict();
+var SubmitWorkInputSchema = external_exports.object({
+  ticket_id: external_exports.string().min(1),
+  summary: external_exports.string().min(1),
+  verification_ref: external_exports.string().min(1),
+  rationale: external_exports.string().default("")
+}).strict();
+var RequestReviewInputSchema = external_exports.object({
+  commit_sha: external_exports.string().min(1),
+  summary: external_exports.string().min(1),
+  ticket_id: external_exports.string().min(1).nullable().optional()
+}).strict();
+var SubmitReviewInputSchema = external_exports.object({
+  review_id: external_exports.string().min(1),
+  verdict: external_exports.enum(["approve", "request_changes"]),
+  comments: external_exports.string().default("")
+}).strict();
+var ReportBugInputSchema = external_exports.object({
+  target_module: external_exports.string().min(1),
+  title: external_exports.string().min(1),
+  repro_command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]),
+  log: external_exports.string().default("")
+}).strict();
+var ProposeContractChangeInputSchema = external_exports.object({
+  contract_path: external_exports.string().min(1),
+  diff_summary: external_exports.string().min(1),
+  rationale: external_exports.string().min(1),
+  affected_modules: external_exports.array(external_exports.string().min(1)).default([])
+}).strict();
+var RunVerificationInputSchema = external_exports.object({
+  mode: external_exports.enum(["unit", "integration", "build"]).default("unit"),
+  command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]).nullable().optional(),
+  ticket_id: external_exports.string().min(1).nullable().optional()
+}).strict();
+var WriteHandoffInputSchema = external_exports.object({
+  summary: external_exports.string().min(1),
+  next_steps: external_exports.array(external_exports.string()).default([]),
+  open_questions: external_exports.array(external_exports.string()).default([])
+}).strict();
+var SignoffQaInputSchema = external_exports.object({
+  ticket_id: external_exports.string().min(1),
+  passed: external_exports.boolean(),
+  summary: external_exports.string().min(1),
+  findings: external_exports.string().default("")
+}).strict();
+var EscalateToHumanInputSchema = external_exports.object({
+  reason: external_exports.string().min(1),
+  summary: external_exports.string().min(1),
+  options: external_exports.array(external_exports.string().min(1)).min(1),
+  recommended: external_exports.string().min(1).nullable().optional(),
+  target_type: external_exports.enum(["run", "thread", "ticket", "agent"]).default("agent"),
+  target_id: external_exports.string().min(1).nullable().optional()
+}).strict();
+function unwrapZod(schema) {
+  let cur = schema;
+  let optional = false;
+  while (true) {
+    if (cur instanceof external_exports.ZodOptional || cur instanceof external_exports.ZodDefault) {
+      optional = true;
+      cur = cur._def.innerType;
+    } else if (cur instanceof external_exports.ZodNullable) {
+      cur = cur._def.innerType;
+    } else {
+      break;
+    }
+  }
+  return { inner: cur, optional };
+}
+function zodToJsonSchema(schema) {
+  const { inner } = unwrapZod(schema);
+  if (inner instanceof external_exports.ZodString) return { type: "string" };
+  if (inner instanceof external_exports.ZodBoolean) return { type: "boolean" };
+  if (inner instanceof external_exports.ZodNumber) {
+    const isInt = inner._def.checks.some((c) => c.kind === "int");
+    return { type: isInt ? "integer" : "number" };
+  }
+  if (inner instanceof external_exports.ZodEnum) return { type: "string", enum: [...inner._def.values] };
+  if (inner instanceof external_exports.ZodArray) return { type: "array", items: zodToJsonSchema(inner._def.type) };
+  if (inner instanceof external_exports.ZodRecord) return { type: "object" };
+  if (inner instanceof external_exports.ZodUnion) {
+    const options = inner._def.options.map(zodToJsonSchema);
+    return { anyOf: options };
+  }
+  if (inner instanceof external_exports.ZodObject) {
+    const shape = inner.shape;
+    const properties = {};
+    const required = [];
+    for (const [key, field] of Object.entries(shape)) {
+      const { optional } = unwrapZod(field);
+      if (!optional) required.push(key);
+      properties[key] = zodToJsonSchema(field);
+    }
+    return required.length > 0 ? { type: "object", required, properties } : { type: "object", properties };
+  }
+  return { type: "object" };
+}
+var TOOL_SPECS = [
+  [
+    "propose_plan",
+    "Architect proposes dynamic repository modules (disjoint write_scope) and initial tickets.",
+    ProposePlanInputSchema
+  ],
+  ["delegate", "Asynchronously delegate a task ticket to a teammate.", DelegateInputSchema],
+  ["ask", "Synchronously ask a teammate; returns SUSPEND_NOW_WRITE_HANDOFF.", AskInputSchema],
+  ["reply", "Reply to an existing thread and wake waiting teammates.", ReplyInputSchema],
+  [
+    "submit_work",
+    "Audit changes physically via ScopeGuard, commit, and route to review/merge.",
+    SubmitWorkInputSchema
+  ],
+  ["request_review", "Asynchronously request code review for a commit.", RequestReviewInputSchema],
+  ["submit_review", "Submit reviewer verdict (approve or request_changes).", SubmitReviewInputSchema],
+  ["report_bug", "Report a bug with repro command through Bug Freshness Gate.", ReportBugInputSchema],
+  [
+    "propose_contract_change",
+    "Propose a shared contract change for consensus.",
+    ProposeContractChangeInputSchema
+  ],
+  ["run_verification", "Run hidden full-tree Shadow Verification for your changes.", RunVerificationInputSchema],
+  ["write_handoff", "Save handoff memory notes before exiting/suspending turn.", WriteHandoffInputSchema],
+  [
+    "signoff_qa",
+    "QA or verification specialist signs off on the latest integrated revision (pass -> allow delivery; fail -> keep open/report bugs).",
+    SignoffQaInputSchema
+  ],
+  ["escalate_to_human", "Escalate a decision to the human developer.", EscalateToHumanInputSchema]
+];
+var MCP_TOOL_DEFINITIONS = TOOL_SPECS.map(
+  ([name, description, schema]) => ({ name, description, inputSchema: zodToJsonSchema(schema) })
+);
+var MCP_TOOL_NAMES = MCP_TOOL_DEFINITIONS.map((t) => t.name);
+
+// ts/src/mcp/http-bridge.ts
+function sendJson(res, statusCode, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload)
+  });
+  res.end(payload);
+}
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+var McpHttpBridge = class {
+  mcpServer;
+  requestedPort;
+  server = null;
+  boundPort = null;
+  constructor(mcpServer, port = 0) {
+    this.mcpServer = mcpServer;
+    this.requestedPort = port;
+  }
+  get endpointUrl() {
+    if (this.boundPort === null) {
+      throw new Error("McpHttpBridge has not been started");
+    }
+    return `http://127.0.0.1:${this.boundPort}/mcp`;
+  }
+  async start() {
+    if (this.server && this.boundPort !== null) {
+      return this.endpointUrl;
+    }
+    const server = http.createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.requestedPort, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const addr = server.address();
+    if (!addr) {
+      server.close();
+      throw new Error("Failed to bind McpHttpBridge port");
+    }
+    this.server = server;
+    this.boundPort = addr.port;
+    return this.endpointUrl;
+  }
+  async stop() {
+    if (!this.server) return;
+    const srv = this.server;
+    this.server = null;
+    this.boundPort = null;
+    await new Promise((resolve) => {
+      srv.close(() => resolve());
+    });
+  }
+  async handleRequest(req, res) {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname !== "/mcp") {
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    if (req.method === "DELETE") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    const token = (req.headers.authorization ?? "").trim() || (url.searchParams.get("token")?.trim() ?? "");
+    try {
+      this.mcpServer.tokens.resolve(token);
+    } catch (err) {
+      if (err instanceof UnauthorizedTokenError) {
+        sendJson(res, 401, { error: err.message });
+        return;
+      }
+      throw err;
+    }
+    let payload;
+    try {
+      const parsed = JSON.parse(await readRequestBody(req));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("not-object");
+      }
+      payload = parsed;
+    } catch {
+      sendJson(res, 400, jsonRpcError(null, -32700, "Invalid JSON payload"));
+      return;
+    }
+    const reqId = payload.id ?? null;
+    try {
+      const reply = await dispatchMcpJsonRpc(payload, {
+        serverName: "ai-team-collaboration",
+        tools: MCP_TOOL_DEFINITIONS,
+        onToolCall: async (toolName, args) => {
+          try {
+            const resp = await this.mcpServer.callTool(token, toolName, args);
+            return {
+              content: [{ type: "text", text: JSON.stringify(resp) }],
+              isError: !resp.ok
+            };
+          } catch (err) {
+            if (err instanceof ZodError || err instanceof AiTeamError) {
+              return {
+                content: [{ type: "text", text: JSON.stringify({ ok: false, error: err.message }) }],
+                isError: true
+              };
+            }
+            throw err;
+          }
+        }
+      });
+      if (reply === null) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      sendJson(res, 200, reply);
+    } catch (err) {
+      sendJson(res, 500, jsonRpcError(reqId, -32603, String(err)));
+    }
+  }
+};
+
+// ts/src/mcp/server.ts
+var McpCollaborationServer = class {
+  bus;
+  tokens;
+  constructor(options) {
+    this.bus = options.bus;
+    this.tokens = options.tokens;
+  }
+  /** Resolve caller identity strictly from `turnToken`, validate payload, and dispatch to bus. */
+  async callTool(turnToken, toolName, argumentsObj) {
+    const identity = this.tokens.resolve(turnToken);
+    const callerId = identity.agentId;
+    switch (toolName) {
+      case "propose_plan": {
+        const p = ProposePlanInputSchema.parse(argumentsObj);
+        return this.bus.proposePlan({
+          callerId,
+          summary: p.summary,
+          modules: p.modules,
+          initialTickets: p.initial_tickets,
+          verificationCommand: p.verification_command ?? void 0
+        });
+      }
+      case "delegate": {
+        const p = DelegateInputSchema.parse(argumentsObj);
+        return this.bus.delegate({
+          callerId,
+          toAgent: p.to_agent,
+          title: p.title,
+          objective: p.objective,
+          expectedArtifact: p.expected_artifact,
+          priority: p.priority,
+          moduleId: p.module_id
+        });
+      }
+      case "ask": {
+        const p = AskInputSchema.parse(argumentsObj);
+        return this.bus.ask({
+          callerId,
+          toAgent: p.to_agent,
+          question: p.question,
+          threadId: p.thread_id
+        });
+      }
+      case "reply": {
+        const p = ReplyInputSchema.parse(argumentsObj);
+        return this.bus.reply({
+          callerId,
+          threadId: p.thread_id,
+          content: p.content,
+          stance: p.stance,
+          commitSha: p.commit_sha
+        });
+      }
+      case "submit_work": {
+        const p = SubmitWorkInputSchema.parse(argumentsObj);
+        return this.bus.submitWork({
+          callerId,
+          ticketId: p.ticket_id,
+          summary: p.summary,
+          verificationRef: p.verification_ref,
+          rationale: p.rationale
+        });
+      }
+      case "request_review": {
+        const p = RequestReviewInputSchema.parse(argumentsObj);
+        return this.bus.requestReview({
+          callerId,
+          commitSha: p.commit_sha,
+          summary: p.summary,
+          ticketId: p.ticket_id
+        });
+      }
+      case "submit_review": {
+        const p = SubmitReviewInputSchema.parse(argumentsObj);
+        return this.bus.submitReview({
+          callerId,
+          reviewId: p.review_id,
+          verdict: p.verdict,
+          comments: p.comments
+        });
+      }
+      case "report_bug": {
+        const p = ReportBugInputSchema.parse(argumentsObj);
+        return this.bus.reportBug({
+          callerId,
+          targetModule: p.target_module,
+          title: p.title,
+          reproCommand: p.repro_command,
+          log: p.log
+        });
+      }
+      case "propose_contract_change": {
+        const p = ProposeContractChangeInputSchema.parse(argumentsObj);
+        return this.bus.proposeContractChange({
+          callerId,
+          contractPath: p.contract_path,
+          diffSummary: p.diff_summary,
+          rationale: p.rationale,
+          affectedModules: p.affected_modules
+        });
+      }
+      case "run_verification": {
+        const p = RunVerificationInputSchema.parse(argumentsObj);
+        return this.bus.runVerification({
+          callerId,
+          mode: p.mode,
+          command: p.command,
+          ticketId: p.ticket_id
+        });
+      }
+      case "write_handoff": {
+        const p = WriteHandoffInputSchema.parse(argumentsObj);
+        return this.bus.writeHandoff({
+          callerId,
+          summary: p.summary,
+          nextSteps: p.next_steps,
+          openQuestions: p.open_questions
+        });
+      }
+      case "signoff_qa": {
+        const p = SignoffQaInputSchema.parse(argumentsObj);
+        return this.bus.signoffQa({
+          callerId,
+          ticketId: p.ticket_id,
+          passed: p.passed,
+          summary: p.summary,
+          findings: p.findings
+        });
+      }
+      case "escalate_to_human": {
+        const p = EscalateToHumanInputSchema.parse(argumentsObj);
+        return this.bus.escalateToHuman({
+          callerId,
+          reason: p.reason,
+          summary: p.summary,
+          options: p.options,
+          recommended: p.recommended,
+          targetType: p.target_type,
+          targetId: p.target_id
+        });
+      }
+      default:
+        throw new BusError(`Unknown MCP tool: ${toolName}`);
+    }
+  }
+};
+
+// ts/src/mcp/token-registry.ts
+import { randomBytes } from "node:crypto";
+var TurnTokenRegistry = class {
+  defaultTtlMs;
+  clockMs;
+  tokens = /* @__PURE__ */ new Map();
+  constructor(options) {
+    this.defaultTtlMs = (options?.defaultTtlSeconds ?? 600) * 1e3;
+    this.clockMs = options?.clockMs ?? (() => Date.now());
+  }
+  /** Mint a cryptographic random token bound strictly to `(runId, agentId, role)`. */
+  issue(input) {
+    const ttlMs = input.ttlSeconds !== void 0 ? input.ttlSeconds * 1e3 : this.defaultTtlMs;
+    const token = randomBytes(32).toString("base64url");
+    this.tokens.set(token, {
+      runId: input.runId,
+      agentId: input.agentId,
+      role: input.role,
+      expiresAtMs: this.clockMs() + ttlMs
+    });
+    return token;
+  }
+  /** Resolve a bearer/turn token to its bound TurnIdentity or throw UnauthorizedTokenError. */
+  resolve(token) {
+    if (!token) {
+      throw new UnauthorizedTokenError("Missing MCP turn_token");
+    }
+    const cleaned = token.startsWith("Bearer ") ? token.slice("Bearer ".length).trim() : token.trim();
+    const identity = this.tokens.get(cleaned);
+    if (!identity) {
+      throw new UnauthorizedTokenError("Unknown or revoked MCP turn_token");
+    }
+    if (this.clockMs() >= identity.expiresAtMs) {
+      this.tokens.delete(cleaned);
+      throw new UnauthorizedTokenError("Expired MCP turn_token");
+    }
+    return identity;
+  }
+  revoke(token) {
+    const cleaned = token.startsWith("Bearer ") ? token.slice("Bearer ".length).trim() : token.trim();
+    this.tokens.delete(cleaned);
+  }
+  revokeAllForAgent(agentId) {
+    let removed = 0;
+    for (const [tok, ident] of this.tokens.entries()) {
+      if (ident.agentId === agentId) {
+        this.tokens.delete(tok);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+};
+
+// ts/src/runtime/config-store.ts
+import fs6 from "node:fs";
+import os2 from "node:os";
+import path6 from "node:path";
+
+// ts/src/git-plane/recovery.ts
+import fs5 from "node:fs";
+import path5 from "node:path";
+
+// ts/src/git-plane/repo-hygiene.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+
+// ts/src/git-plane/runner.ts
 import { spawn } from "node:child_process";
+var GitRunner = class {
+  defaultTimeoutSeconds;
+  gitExecutable;
+  committerName;
+  committerEmail;
+  constructor(config = {}) {
+    this.defaultTimeoutSeconds = config.defaultTimeoutSeconds ?? 60;
+    this.gitExecutable = config.gitExecutable ?? "git";
+    this.committerName = config.committerName ?? "AI Team Runtime";
+    this.committerEmail = config.committerEmail ?? "ai-team@local.invalid";
+  }
+  /** Run `git` with argument array (`shell: false`), explicit `cwd`, and `timeout`. */
+  async run(args, options) {
+    const prefix = ["-c", "core.quotepath=false", "-c", "safe.directory=*"];
+    if (options.withIdentity) {
+      prefix.push(
+        "-c",
+        `user.name=${this.committerName}`,
+        "-c",
+        `user.email=${this.committerEmail}`
+      );
+    }
+    const fullArgs = [...prefix, ...args];
+    const timeoutMs = (options.timeoutSeconds ?? this.defaultTimeoutSeconds) * 1e3;
+    const check = options.check ?? true;
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.gitExecutable, fullArgs, {
+        cwd: options.cwd,
+        shell: false,
+        windowsHide: true,
+        stdio: [options.stdinBytes ? "pipe" : "ignore", "pipe", "pipe"]
+      });
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      let timedOut = false;
+      let settled = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+      child.stdout?.on("data", (chunk) => stdoutChunks.push(chunk));
+      child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new GitCommandError(`Failed to spawn git: ${err.message}`, -1, err.message));
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+        const stderr = Buffer.concat(stderrChunks).toString("utf8");
+        const exitCode = code ?? -1;
+        if (timedOut) {
+          reject(
+            new GitCommandError(
+              `git ${args.join(" ")} timed out after ${timeoutMs / 1e3}s`,
+              -1,
+              stderr
+            )
+          );
+          return;
+        }
+        if (check && exitCode !== 0) {
+          reject(
+            new GitCommandError(
+              `git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim() || stdout.trim()}`,
+              exitCode,
+              stderr
+            )
+          );
+          return;
+        }
+        resolve({ exitCode, stdout, stderr });
+      });
+      if (options.stdinBytes && child.stdin) {
+        child.stdin.on("error", () => {
+        });
+        child.stdin.end(options.stdinBytes);
+      }
+    });
+  }
+  async revParse(cwd, rev) {
+    const res = await this.run(["rev-parse", "--verify", rev], { cwd });
+    return res.stdout.trim();
+  }
+  async isAncestor(cwd, ancestor, descendant) {
+    const res = await this.run(["merge-base", "--is-ancestor", ancestor, descendant], {
+      cwd,
+      check: false
+    });
+    return res.exitCode === 0;
+  }
+  async currentBranch(cwd) {
+    return (await this.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd })).stdout.trim();
+  }
+  async isClean(cwd, check = true) {
+    return (await this.run(["status", "--porcelain"], { cwd, check })).stdout.trim() === "";
+  }
+  parsePathList(output, filterIgnored = false) {
+    const found = /* @__PURE__ */ new Set();
+    for (const line of output.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const norm = normalizePosixRelpath(line);
+      if (!filterIgnored || !isIgnoredControlPath(norm)) found.add(norm);
+    }
+    return [...found].sort();
+  }
+  async listUntrackedFiles(cwd, check = true, filterIgnored = true) {
+    const res = await this.run(["ls-files", "--others", "--exclude-standard"], { cwd, check });
+    return this.parsePathList(res.stdout, filterIgnored);
+  }
+  async diffRangeSummary(cwd, baseSha, headSha, check = true) {
+    const [filesRes, statRes] = await Promise.all([
+      this.run(["diff", "--name-only", baseSha, headSha], { cwd, check }),
+      this.run(["diff", "--stat", baseSha, headSha], { cwd, check })
+    ]);
+    return {
+      filesChanged: this.parsePathList(filesRes.stdout),
+      diffStat: statRes.stdout.trim()
+    };
+  }
+};
+
+// ts/src/git-plane/repo-hygiene.ts
+var RUNTIME_DIR_NAME = ".ai_team";
+var EXCLUDE_ENTRY = ".ai_team/";
+async function ensureRuntimeExcluded(repoRoot, runner = new GitRunner()) {
+  const res = await runner.run(["rev-parse", "--git-common-dir"], { cwd: repoRoot });
+  const rawGitDir = res.stdout.trim();
+  const gitDir = path2.isAbsolute(rawGitDir) ? rawGitDir : path2.resolve(repoRoot, rawGitDir);
+  const excludePath = path2.join(gitDir, "info", "exclude");
+  fs2.mkdirSync(path2.dirname(excludePath), { recursive: true });
+  const existing = fs2.existsSync(excludePath) ? fs2.readFileSync(excludePath, "utf8") : "";
+  const lines = existing.split(/\r?\n/).map((line) => line.trim());
+  if (!lines.includes(EXCLUDE_ENTRY) && !lines.includes(RUNTIME_DIR_NAME)) {
+    const prefix = !existing || existing.endsWith("\n") ? "" : "\n";
+    fs2.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
+`, "utf8");
+  }
+  return excludePath;
+}
+async function ensureIntegrationBranch(repoRoot, integrationBranch = "team/integration", runner = new GitRunner()) {
+  const sourceBranch = await runner.currentBranch(repoRoot);
+  const sourceHeadSha = await runner.revParse(repoRoot, "HEAD");
+  const refName = `refs/heads/${integrationBranch}`;
+  const existing = await runner.run(["rev-parse", "--verify", refName], {
+    cwd: repoRoot,
+    check: false
+  });
+  let integrationSha;
+  if (existing.exitCode === 0) {
+    integrationSha = existing.stdout.trim();
+  } else {
+    await runner.run(["branch", integrationBranch, sourceHeadSha], { cwd: repoRoot });
+    integrationSha = sourceHeadSha;
+  }
+  return { sourceBranch, sourceHeadSha, integrationSha };
+}
+
+// ts/src/git-plane/scope-guard.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
+var ScopeGuard = class {
+  runner;
+  constructor(runner = new GitRunner()) {
+    this.runner = runner;
+  }
+  /** Collect union of tracked diffs and untracked files, normalized & cache-filtered. */
+  async collectChangedFiles(wtPath, baseSha) {
+    const [diffRes, untracked] = await Promise.all([
+      this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath }),
+      this.runner.listUntrackedFiles(wtPath)
+    ]);
+    return [.../* @__PURE__ */ new Set([...this.runner.parsePathList(diffRes.stdout, true), ...untracked])].sort();
+  }
+  /** Write a redacted diff + untracked summary under `.ai_team/recovery_snapshots/`. */
+  async exportSnapshot(input) {
+    const [diffRes, untrackedFiles] = await Promise.all([
+      this.runner.run(["diff", input.baseSha], { cwd: input.wtPath, check: false }),
+      this.runner.listUntrackedFiles(input.wtPath, false)
+    ]);
+    const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:.]/g, "");
+    const snapDir = path3.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
+    const snapPath = path3.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
+    const headerLines = [
+      `# Recovery Snapshot (${input.reason})`,
+      `# agent_id: ${input.agentId}`,
+      `# base_sha: ${input.baseSha}`,
+      `# out_of_scope: ${(input.outOfScope ?? []).join(", ")}`,
+      `# untracked_files: ${untrackedFiles.join(", ")}`,
+      ""
+    ];
+    const body = redactText(`${headerLines.join("\n")}${diffRes.stdout}`);
+    fs3.mkdirSync(snapDir, { recursive: true });
+    fs3.writeFileSync(snapPath, body, "utf8");
+    return snapPath;
+  }
+  /** Hard-reset and clean an agent worktree back to `targetSha`. */
+  async rollbackWorktree(wtPath, targetSha) {
+    await this.runner.run(["reset", "--hard", targetSha], { cwd: wtPath });
+    await this.runner.run(["clean", "-fd"], { cwd: wtPath });
+  }
+  /** Physically audit worktree modifications against scope; snapshot and rollback on violation. */
+  async auditAndEnforce(input) {
+    const changed = await this.collectChangedFiles(input.wtPath, input.baseSha);
+    const frozenPaths = input.frozenPaths ?? [];
+    const violations = [];
+    for (const relPath of changed) {
+      const inScope = input.writeScope.some((pat) => matchesScopePattern(relPath, pat));
+      const isFrozen = frozenPaths.some((pat) => matchesScopePattern(relPath, pat));
+      if (!inScope || isFrozen) {
+        violations.push(relPath);
+      }
+    }
+    if (violations.length === 0) {
+      return {
+        ok: true,
+        changedFiles: changed,
+        outOfScope: [],
+        snapshotPath: null,
+        resetToSha: null
+      };
+    }
+    const snapPath = await this.exportSnapshot({
+      repoRoot: input.repoRoot,
+      wtPath: input.wtPath,
+      agentId: input.agentId,
+      baseSha: input.baseSha,
+      reason: "scope_violation",
+      outOfScope: violations
+    });
+    await this.rollbackWorktree(input.wtPath, input.lastGreenSha);
+    return {
+      ok: false,
+      changedFiles: changed,
+      outOfScope: violations,
+      snapshotPath: snapPath,
+      resetToSha: input.lastGreenSha
+    };
+  }
+  /** Audit changes physically, then commit in-scope changes and return new HEAD SHA. */
+  async commitVerifiedChanges(input) {
+    const check = await this.auditAndEnforce(input);
+    if (!check.ok) {
+      return { check, newSha: null };
+    }
+    if (check.changedFiles.length === 0) {
+      const headSha = await this.runner.revParse(input.wtPath, "HEAD");
+      return { check, newSha: headSha };
+    }
+    await this.runner.run(["add", "--", ...check.changedFiles], { cwd: input.wtPath });
+    if (!await this.runner.isClean(input.wtPath)) {
+      await this.runner.run(["commit", "-m", input.commitMessage], {
+        cwd: input.wtPath,
+        withIdentity: true
+      });
+    }
+    const newSha = await this.runner.revParse(input.wtPath, "HEAD");
+    return { check, newSha };
+  }
+};
+
+// ts/src/git-plane/worktree.ts
+import fs4 from "node:fs";
+import path4 from "node:path";
+var DEFAULT_SHARED_READONLY = [
+  "AGENTS.md",
+  "pyproject.toml",
+  "package.json",
+  "tsconfig.json",
+  ".ai_team/plan.md"
+];
+var DEFAULT_HIDDEN_TEST_DIRS = ["tests", "__tests__"];
+function normalizeFsPath(p) {
+  const resolved = path4.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function removeDirRecursive(targetDir) {
+  if (!fs4.existsSync(targetDir)) {
+    return;
+  }
+  fs4.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+}
+var WorktreeManager = class {
+  runner;
+  constructor(runner = new GitRunner()) {
+    this.runner = runner;
+  }
+  buildSparsePatterns(writeScope, contractPaths, sharedReadonly = DEFAULT_SHARED_READONLY) {
+    const seen = /* @__PURE__ */ new Set();
+    const patterns = [];
+    for (const raw of [...writeScope, ...contractPaths, ...sharedReadonly]) {
+      const pat = toSparsePattern(raw);
+      if (!seen.has(pat)) {
+        seen.add(pat);
+        patterns.push(pat);
+      }
+    }
+    if (patterns.length === 0) {
+      throw new GitPlaneError("Sparse-checkout pattern list cannot be empty");
+    }
+    return patterns;
+  }
+  async addSparseWorktree(repoRoot, branchName, wtPath, integrationSha, patterns) {
+    await this.runner.run(
+      ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, integrationSha],
+      { cwd: repoRoot }
+    );
+    await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
+    await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
+    await this.runner.run(["checkout"], { cwd: wtPath });
+    return { worktreePath: wtPath, branchName };
+  }
+  /**
+   * Create an isolated agent worktree:
+   * - `write_guard` (default): full source tree visible for seamless compilation/LSP;
+   *   optionally hides `tests/` directories via non-cone sparse negation so devs cannot overfit tests.
+   * - `strict_sparse`: mandatory 4-step sparse-checkout exposing only writeScope + contracts + sharedReadonly.
+   */
+  async createAgentWorktree(repoRoot, options) {
+    const wtPath = path4.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
+    const branchName = `team/agent-${options.agentId}`;
+    fs4.mkdirSync(path4.dirname(wtPath), { recursive: true });
+    const mode = options.isolationMode ?? "write_guard";
+    if (mode === "strict_sparse") {
+      const patterns = this.buildSparsePatterns(
+        options.writeScope,
+        options.contractPaths ?? [],
+        options.sharedReadonly ?? DEFAULT_SHARED_READONLY
+      );
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
+    }
+    if (options.hideTests) {
+      const hiddenDirs = options.hiddenTestDirs ?? DEFAULT_HIDDEN_TEST_DIRS;
+      const patterns = ["/*", ...hiddenDirs.map((dir) => `!/${dir.replace(/^\/+|\/+$/g, "")}/`)];
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
+    }
+    await this.runner.run(
+      ["worktree", "add", "-b", branchName, wtPath, options.integrationSha],
+      { cwd: repoRoot }
+    );
+    return { worktreePath: wtPath, branchName };
+  }
+  async syncWorktreeToIntegration(wtPath, integrationSha) {
+    const mergeRes = await this.runner.run(["merge", "--no-edit", integrationSha], {
+      cwd: wtPath,
+      check: false,
+      withIdentity: true
+    });
+    if (mergeRes.exitCode === 0) {
+      return { syncedCleanly: true, conflictFiles: [] };
+    }
+    const conflictRes = await this.runner.run(["diff", "--name-only", "--diff-filter=U"], {
+      cwd: wtPath,
+      check: false
+    });
+    return { syncedCleanly: false, conflictFiles: this.runner.parsePathList(conflictRes.stdout) };
+  }
+  /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
+  async createShadowWorktree(repoRoot, shadowId, targetSha) {
+    const shadowPath = path4.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
+    fs4.mkdirSync(path4.dirname(shadowPath), { recursive: true });
+    await this.runner.run(["worktree", "add", "--detach", shadowPath, targetSha], {
+      cwd: repoRoot
+    });
+    return shadowPath;
+  }
+  /** Run `fn` inside a fresh detached shadow worktree and always remove it on exit. */
+  async withShadowWorktree(repoRoot, prefix, targetSha, fn) {
+    const shadowPath = await this.createShadowWorktree(repoRoot, shortId(prefix, 12), targetSha);
+    try {
+      return await fn(shadowPath);
+    } finally {
+      await this.removeWorktree(repoRoot, shadowPath);
+    }
+  }
+  async removeWorktree(repoRoot, wtPath) {
+    const res = await this.runner.run(["worktree", "remove", "--force", wtPath], {
+      cwd: repoRoot,
+      check: false
+    });
+    if (res.exitCode !== 0 && fs4.existsSync(wtPath)) {
+      removeDirRecursive(wtPath);
+    }
+    await this.runner.run(["worktree", "prune"], { cwd: repoRoot, check: false });
+  }
+  async listWorktrees(repoRoot) {
+    const res = await this.runner.run(["worktree", "list", "--porcelain"], { cwd: repoRoot });
+    const entries = [];
+    let current = {};
+    const flush = () => {
+      if (current.path !== void 0) {
+        entries.push({
+          path: current.path,
+          headSha: current.headSha ?? null,
+          branch: current.branch ?? null,
+          detached: Boolean(current.detached),
+          prunable: Boolean(current.prunable)
+        });
+      }
+    };
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) {
+        flush();
+        current = {};
+        continue;
+      }
+      if (line.startsWith("worktree ")) {
+        flush();
+        current = { path: line.slice("worktree ".length).trim() };
+      } else if (line.startsWith("HEAD ")) {
+        current.headSha = line.slice("HEAD ".length).trim();
+      } else if (line.startsWith("branch ")) {
+        current.branch = line.slice("branch ".length).trim();
+      } else if (line === "detached") {
+        current.detached = true;
+      } else if (line.startsWith("prunable")) {
+        current.prunable = true;
+      }
+    }
+    flush();
+    return entries;
+  }
+  /** Project an agent's tracked diff and untracked files onto a full shadow worktree. */
+  async applyWorktreeChanges(agentWtPath, baseSha, shadowWtPath) {
+    const diffRes = await this.runner.run(["diff", "--binary", baseSha], { cwd: agentWtPath });
+    const conflicts = [];
+    if (diffRes.stdout.trim().length > 0) {
+      const applyRes = await this.runner.run(["apply", "--whitespace=nowarn", "-"], {
+        cwd: shadowWtPath,
+        stdinBytes: Buffer.from(diffRes.stdout, "utf8"),
+        check: false
+      });
+      if (applyRes.exitCode !== 0) {
+        const namesRes = await this.runner.run(["diff", "--name-only", baseSha], {
+          cwd: agentWtPath,
+          check: false
+        });
+        return { applied: false, conflictFiles: this.runner.parsePathList(namesRes.stdout) };
+      }
+    }
+    for (const rel of await this.runner.listUntrackedFiles(agentWtPath)) {
+      const src = path4.join(agentWtPath, rel);
+      const dst = path4.join(shadowWtPath, rel);
+      if (fs4.existsSync(dst)) {
+        conflicts.push(rel);
+        continue;
+      }
+      fs4.mkdirSync(path4.dirname(dst), { recursive: true });
+      fs4.copyFileSync(src, dst);
+    }
+    if (conflicts.length > 0) {
+      return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
+    }
+    return { applied: true, conflictFiles: [] };
+  }
+};
+
+// ts/src/git-plane/recovery.ts
+var CrashRecovery = class {
+  repoRoot;
+  store;
+  lock;
+  runner;
+  worktrees;
+  scopeGuard;
+  constructor(options) {
+    this.repoRoot = path5.resolve(options.repoRoot);
+    this.store = options.store;
+    this.lock = options.lock;
+    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
+    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
+    this.scopeGuard = options.scopeGuard ?? new ScopeGuard(this.runner);
+  }
+  async cleanResidualWorktrees(agents) {
+    const registeredWts = await this.worktrees.listWorktrees(this.repoRoot);
+    const knownAgentPaths = new Set(
+      agents.filter((a) => a.worktreePath !== null).map((a) => normalizeFsPath(a.worktreePath))
+    );
+    const shadowRoot = path5.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
+    const worktreesRoot = path5.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
+    const shadowPrefix = `${normalizeFsPath(shadowRoot)}${path5.sep}`;
+    const wtPrefix = `${normalizeFsPath(worktreesRoot)}${path5.sep}`;
+    const cleanedShadows = [];
+    const cleanedOrphans = [];
+    for (const wt of registeredWts) {
+      const wtPath = path5.resolve(wt.path);
+      const wtNorm = normalizeFsPath(wtPath);
+      if (wtNorm.startsWith(shadowPrefix)) {
+        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
+        cleanedShadows.push(wtPath);
+      } else if (wtNorm.startsWith(wtPrefix) && !knownAgentPaths.has(wtNorm)) {
+        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
+        cleanedOrphans.push(wtPath);
+      }
+    }
+    const sweepDir = (dir, keep, out) => {
+      if (!fs5.existsSync(dir)) return;
+      for (const entry of fs5.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const child = path5.resolve(dir, entry.name);
+        if (!keep || !keep.has(normalizeFsPath(child))) {
+          removeDirRecursive(child);
+          out.push(child);
+        }
+      }
+    };
+    sweepDir(shadowRoot, null, cleanedShadows);
+    sweepDir(worktreesRoot, knownAgentPaths, cleanedOrphans);
+    await this.runner.run(["worktree", "prune"], { cwd: this.repoRoot, check: false });
+    return {
+      cleanedShadows: [...new Set(cleanedShadows)].sort(),
+      cleanedOrphans: [...new Set(cleanedOrphans)].sort()
+    };
+  }
+  async reconcileInFlightMerges(runId, integrationRef) {
+    const backfilledMergeIds = [];
+    const requeuedMergeIds = [];
+    for (const entry of this.store.listInFlightMerges(runId)) {
+      const alreadyMerged = await this.runner.isAncestor(
+        this.repoRoot,
+        entry.candidateSha,
+        integrationRef
+      );
+      if (!alreadyMerged) {
+        this.store.requeueMerge(entry.queueId, "Recovered in-flight merge entry after crash", "recovery");
+        requeuedMergeIds.push(entry.queueId);
+        continue;
+      }
+      const ticket = this.store.getTicket(entry.ticketId);
+      const headSha = await this.runner.revParse(this.repoRoot, integrationRef);
+      const parentRes = await this.runner.run(["rev-parse", "--verify", `${headSha}^1`], {
+        cwd: this.repoRoot,
+        check: false
+      });
+      const parentSha = parentRes.exitCode === 0 ? parentRes.stdout.trim() : null;
+      const diff = parentSha ? await this.runner.diffRangeSummary(this.repoRoot, parentSha, headSha, false) : { filesChanged: [], diffStat: "" };
+      this.store.completeMergeSuccess({
+        queueId: entry.queueId,
+        mergedSha: headSha,
+        parentSha,
+        summary: ticket.title,
+        rationale: ticket.objective,
+        moduleId: ticket.moduleId,
+        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
+        filesChanged: diff.filesChanged,
+        diffStat: diff.diffStat,
+        actor: "recovery"
+      });
+      backfilledMergeIds.push(entry.queueId);
+    }
+    return { backfilledMergeIds, requeuedMergeIds };
+  }
+  async reconcileActiveAgents(runId) {
+    const recoveredAgentIds = [];
+    const snapshotPaths = [];
+    for (const agent of this.store.listAgentsWithActiveTurn(runId)) {
+      let snapStr = null;
+      let resetSha = agent.lastGreenSha;
+      if (agent.worktreePath !== null && fs5.existsSync(agent.worktreePath)) {
+        const headNow = await this.runner.revParse(agent.worktreePath, "HEAD");
+        const targetSha = resetSha ?? headNow;
+        resetSha = targetSha;
+        const clean = await this.runner.isClean(agent.worktreePath, false);
+        if (!clean || headNow !== targetSha) {
+          snapStr = await this.scopeGuard.exportSnapshot({
+            repoRoot: this.repoRoot,
+            wtPath: agent.worktreePath,
+            agentId: agent.agentId,
+            baseSha: targetSha,
+            reason: "crash_recovery"
+          });
+          snapshotPaths.push(snapStr);
+          await this.scopeGuard.rollbackWorktree(agent.worktreePath, targetSha);
+        }
+      }
+      this.store.reconcileAgentAfterCrash(agent.agentId, snapStr, resetSha, "recovery");
+      recoveredAgentIds.push(agent.agentId);
+    }
+    return { recoveredAgentIds, snapshotPaths };
+  }
+  /** Execute all 6 deterministic crash recovery steps before serving traffic. */
+  async reconcile(runId) {
+    if (this.lock && !this.lock.isLocked) this.lock.acquire();
+    const run = this.store.getRun(runId);
+    const agents = this.store.listAgents(runId);
+    const { cleanedShadows, cleanedOrphans } = await this.cleanResidualWorktrees(agents);
+    const { backfilledMergeIds, requeuedMergeIds } = await this.reconcileInFlightMerges(
+      runId,
+      `refs/heads/${run.integrationBranch}`
+    );
+    const { recoveredAgentIds, snapshotPaths } = await this.reconcileActiveAgents(runId);
+    const report = {
+      runId,
+      cleanedShadows,
+      cleanedOrphans,
+      backfilledMergeIds,
+      requeuedMergeIds,
+      recoveredAgentIds,
+      snapshotPaths
+    };
+    this.store.recordRecoveryCompleted(runId, { ...report }, "recovery");
+    return report;
+  }
+};
+
+// ts/src/git-plane/delivery.ts
+async function isWorkingTreeClean(repoRoot, runner = new GitRunner()) {
+  return runner.isClean(repoRoot);
+}
+async function getRevisionDiff(repoRoot, options) {
+  const runner = options.runner ?? new GitRunner();
+  const maxChars = options.maxChars ?? 12e3;
+  const res = options.parentSha ? await runner.run(["diff", options.parentSha, options.gitSha], { cwd: repoRoot, check: false }) : await runner.run(["show", "--format=", "--stat", options.gitSha], {
+    cwd: repoRoot,
+    check: false
+  });
+  let text = redactText(res.stdout.trim());
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars)}
+... (diff truncated)`;
+  }
+  return text;
+}
+async function deliverToTargetBranch(repoRoot, options) {
+  const runner = options.runner ?? new GitRunner();
+  const integrationBranch = options.integrationBranch ?? "team/integration";
+  if (!await isWorkingTreeClean(repoRoot, runner)) {
+    throw new GitPlaneError(
+      "Target repository working tree is not clean; commit or stash changes before delivery."
+    );
+  }
+  const currentBranch = await runner.currentBranch(repoRoot);
+  if (currentBranch !== options.targetBranch) {
+    throw new GitPlaneError(
+      `Current branch is "${currentBranch}", expected "${options.targetBranch}" for delivery.`
+    );
+  }
+  const integrationRef = `refs/heads/${integrationBranch}`;
+  await runner.run(
+    [
+      "merge",
+      "--no-ff",
+      integrationRef,
+      "-m",
+      `Deliver ${integrationBranch} into ${options.targetBranch}`
+    ],
+    { cwd: repoRoot, withIdentity: true }
+  );
+  return runner.revParse(repoRoot, "HEAD");
+}
+
+// ts/src/git-plane/merge-gate.ts
+var MergeGate = class {
+  repoRoot;
+  store;
+  verifier;
+  runner;
+  worktrees;
+  constructor(options) {
+    this.repoRoot = options.repoRoot;
+    this.store = options.store;
+    this.verifier = options.verifier;
+    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
+    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
+  }
+  rejectEntry(entry, reason, logTail) {
+    this.store.markMergeRejected(entry.queueId, logTail);
+    return { queueId: entry.queueId, ticketId: entry.ticketId, status: "rejected", reason, logTail };
+  }
+  async verifyAndCommitInShadow(mergeWt, entry, ticket, expectedHead, verificationCommand, timeoutSeconds) {
+    const mergeRes = await this.runner.run(
+      ["merge", "--no-ff", "--no-commit", entry.candidateSha],
+      { cwd: mergeWt, check: false, withIdentity: true }
+    );
+    if (mergeRes.exitCode !== 0) {
+      const errMsg = (mergeRes.stderr || mergeRes.stdout || "merge conflict").trim();
+      return this.rejectEntry(entry, "merge_conflict", errMsg);
+    }
+    const ver = await this.verifier.verifyInDirectory(mergeWt, verificationCommand, {
+      testedAgainstRev: entry.basedOnRevId,
+      testedAgainstSha: expectedHead,
+      timeoutSeconds
+    });
+    if (!ver.passed) {
+      const errMsg = ver.logTail || `Verification failed with exit code ${ver.exitCode}`;
+      this.store.markMergeRejected(entry.queueId, errMsg);
+      return {
+        queueId: entry.queueId,
+        ticketId: entry.ticketId,
+        status: "rejected",
+        reason: "verification_failed",
+        logTail: ver.logTail
+      };
+    }
+    this.store.markMergeMerging(entry.queueId);
+    const mergeHeadCheck = await this.runner.run(["rev-parse", "--verify", "MERGE_HEAD"], {
+      cwd: mergeWt,
+      check: false
+    });
+    if (mergeHeadCheck.exitCode !== 0) {
+      return this.rejectEntry(
+        entry,
+        "already_up_to_date",
+        "Candidate commit contains no new changes relative to integration HEAD"
+      );
+    }
+    const commitMsg = `Merge ${entry.branchName} (${entry.ticketId}): ${ticket.title}`;
+    await this.runner.run(["commit", "-m", commitMsg], { cwd: mergeWt, withIdentity: true });
+    return { mergedSha: await this.runner.revParse(mergeWt, "HEAD") };
+  }
+  /** Claim and process the head queued merge entry, or return null if queue/lock idle. */
+  async processNext(runId, options) {
+    const entry = this.store.claimNextMerge(runId);
+    if (entry === null) return null;
+    const run = this.store.getRun(runId);
+    if (entry.contractEpoch !== run.contractEpoch) {
+      const reason = `Contract epoch stale: entry=${entry.contractEpoch}, run=${run.contractEpoch}`;
+      this.store.markMergeStale(entry.queueId, reason);
+      return { queueId: entry.queueId, ticketId: entry.ticketId, status: "stale", reason };
+    }
+    const ticket = this.store.getTicket(entry.ticketId);
+    const integrationRef = `refs/heads/${run.integrationBranch}`;
+    const expectedHead = await this.runner.revParse(this.repoRoot, integrationRef);
+    return this.worktrees.withShadowWorktree(this.repoRoot, "merge", expectedHead, async (mergeWt) => {
+      const committed = await this.verifyAndCommitInShadow(
+        mergeWt,
+        entry,
+        ticket,
+        expectedHead,
+        options.verificationCommand,
+        options.timeoutSeconds ?? 120
+      );
+      if ("status" in committed) return committed;
+      if (options.beforeCasHook) await options.beforeCasHook();
+      const casRes = await this.runner.run(
+        ["update-ref", integrationRef, committed.mergedSha, expectedHead],
+        { cwd: this.repoRoot, check: false }
+      );
+      if (casRes.exitCode !== 0) {
+        const reason = `CAS mismatch on ${integrationRef}: expected ${expectedHead}`;
+        this.store.requeueMerge(entry.queueId, reason);
+        return { queueId: entry.queueId, ticketId: entry.ticketId, status: "cas_conflict", reason };
+      }
+      const { filesChanged, diffStat } = await this.runner.diffRangeSummary(
+        this.repoRoot,
+        expectedHead,
+        committed.mergedSha
+      );
+      const rev = this.store.completeMergeSuccess({
+        queueId: entry.queueId,
+        mergedSha: committed.mergedSha,
+        parentSha: expectedHead,
+        summary: ticket.title,
+        rationale: ticket.objective,
+        moduleId: ticket.moduleId,
+        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
+        filesChanged,
+        diffStat
+      });
+      return {
+        queueId: entry.queueId,
+        ticketId: entry.ticketId,
+        status: "merged",
+        revId: rev.revId,
+        mergedSha: committed.mergedSha
+      };
+    });
+  }
+};
+
+// ts/src/runtime/config-store.ts
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+function deepMergeProfile(base, override) {
+  const merged = { ...base };
+  for (const [key, val] of Object.entries(override)) {
+    if (key === "$schema") continue;
+    merged[key] = isPlainObject(val) && isPlainObject(merged[key]) ? deepMergeProfile(merged[key], val) : val;
+  }
+  return merged;
+}
+var LayeredConfigStore = class {
+  userConfigDir;
+  constructor(userConfigDir) {
+    this.userConfigDir = userConfigDir ? path6.resolve(userConfigDir) : path6.resolve(os2.homedir(), RUNTIME_DIR_NAME);
+  }
+  get globalConfigPath() {
+    return path6.join(this.userConfigDir, "config.json");
+  }
+  profilePath(repoRoot) {
+    return path6.join(path6.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
+  }
+  ensureMockSlot(slots) {
+    const validated = slots.map((s) => ExecutorSlotSchema.parse(s));
+    if (!validated.some((s) => s.slot_id === "default-mock")) {
+      return [MockSlotSchema.parse({}), ...validated];
+    }
+    return validated;
+  }
+  loadGlobalConfig() {
+    if (fs6.existsSync(this.globalConfigPath)) {
+      const raw = JSON.parse(fs6.readFileSync(this.globalConfigPath, "utf8"));
+      const parsed = GlobalConfigFileSchema.parse(raw);
+      return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
+    }
+    return GlobalConfigFileSchema.parse({});
+  }
+  saveGlobalConfig(cfg) {
+    const validated = GlobalConfigFileSchema.parse(cfg);
+    const normalized = {
+      ...validated,
+      slots: this.ensureMockSlot(validated.slots)
+    };
+    fs6.mkdirSync(this.userConfigDir, { recursive: true });
+    fs6.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
+`, "utf8");
+    return normalized;
+  }
+  mergeProjectProfile(globalProfile, repoRoot) {
+    if (!repoRoot) return globalProfile;
+    const projPath = this.profilePath(repoRoot);
+    if (!fs6.existsSync(projPath)) return globalProfile;
+    const raw = JSON.parse(fs6.readFileSync(projPath, "utf8"));
+    if (!isPlainObject(raw)) throw new Error(`Expected JSON object in ${projPath}`);
+    return TeamProfileSchema.parse(
+      deepMergeProfile(globalProfile, raw)
+    );
+  }
+  loadProfile(repoRoot) {
+    return this.mergeProjectProfile(this.loadGlobalConfig().profile, repoRoot);
+  }
+  saveProfile(repoRoot, profile) {
+    const validated = TeamProfileSchema.parse(profile);
+    const projPath = this.profilePath(repoRoot);
+    fs6.mkdirSync(path6.dirname(projPath), { recursive: true });
+    fs6.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
+`, "utf8");
+    return validated;
+  }
+  /** Apply a partial profile + optional custom OpenAI-compatible API slots patch to global or project config. */
+  applyPatch(patch, options) {
+    const current = this.loadGlobalConfig();
+    const { custom_api_slots: rawApiSlots, ...profilePatch } = patch;
+    let nextSlots = [...current.slots];
+    if (Array.isArray(rawApiSlots)) {
+      nextSlots = nextSlots.filter((s) => s.kind !== "openai_compatible");
+      for (const item of rawApiSlots) {
+        if (typeof item !== "object" || item === null) continue;
+        const rec = item;
+        nextSlots.push(
+          ExecutorSlotSchema.parse({
+            kind: "openai_compatible",
+            slot_id: rec.slot_id,
+            base_url: rec.base_url,
+            model: rec.model,
+            api_key_ref: rec.api_key_ref
+          })
+        );
+      }
+    }
+    const scope = options?.scope ?? "global";
+    if (scope === "project" && options?.repoRoot) {
+      const mergedProfile = TeamProfileSchema.parse(
+        deepMergeProfile(
+          this.loadProfile(options.repoRoot),
+          profilePatch
+        )
+      );
+      this.saveProfile(options.repoRoot, mergedProfile);
+      return this.saveGlobalConfig({ ...current, slots: nextSlots });
+    }
+    const mergedGlobal = TeamProfileSchema.parse(
+      deepMergeProfile(current.profile, profilePatch)
+    );
+    return this.saveGlobalConfig({ ...current, profile: mergedGlobal, slots: nextSlots });
+  }
+  buildFrozenSnapshot(repoRoot) {
+    const globalCfg = this.loadGlobalConfig();
+    const profile = this.mergeProjectProfile(globalCfg.profile, repoRoot);
+    const snapshotJson = redactText(JSON.stringify({ profile, slots: globalCfg.slots }));
+    return { profile, slots: globalCfg.slots, snapshotJson };
+  }
+};
+
+// ts/src/runtime/control-tools.ts
+import path13 from "node:path";
+
+// ts/src/adapters/codex-app-rpc.ts
 import readline from "node:readline";
+
+// ts/src/adapters/shared.ts
+import { spawn as spawn2 } from "node:child_process";
+function resolveMcpServerEntries(options) {
+  const sourceEnv = options.sourceEnv ?? process.env;
+  const out = [];
+  if (options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://")) {
+    out.push({
+      serverId: "ai_team",
+      transport: "streamable_http",
+      url: options.mcpEndpoint,
+      headers: { Authorization: `Bearer ${options.turnToken}` }
+    });
+  }
+  for (const srv of options.extraMcpServers ?? []) {
+    if (srv.transport === "streamable_http" && srv.url) {
+      out.push({
+        serverId: srv.server_id,
+        transport: "streamable_http",
+        url: srv.url,
+        headers: resolveSecretEnvRefs(srv.header_refs ?? {}, sourceEnv)
+      });
+    } else if (srv.transport === "stdio" && srv.command) {
+      out.push({
+        serverId: srv.server_id,
+        transport: "stdio",
+        command: srv.command,
+        args: [...srv.args],
+        cwd: srv.cwd || void 0,
+        env: resolveSecretEnvRefs(srv.env_refs ?? {}, sourceEnv)
+      });
+    }
+  }
+  return out;
+}
+var PLATFORM_TO_SHORT_PREFIX = {
+  deepseek_harness: "dsh",
+  claude_code: "claude",
+  codex_cli: "codex",
+  openai_compatible: "openai",
+  mock: "mock"
+};
+var PREFIX_TO_PLATFORM = {
+  dsh: "deepseek_harness",
+  deepseek_harness: "deepseek_harness",
+  openai: "openai_compatible",
+  openai_compatible: "openai_compatible",
+  claude: "claude_code",
+  claude_code: "claude_code",
+  codex: "codex_cli",
+  codex_cli: "codex_cli"
+};
+function formatDynamicSlotId(platform, providerId, modelId) {
+  return `${PLATFORM_TO_SHORT_PREFIX[platform] ?? platform}:${providerId}/${modelId}`;
+}
+function parseDynamicSlotId(slotId) {
+  const colonIdx = slotId.indexOf(":");
+  if (colonIdx <= 0) return null;
+  const rawPrefix = slotId.slice(0, colonIdx).trim();
+  const rest = slotId.slice(colonIdx + 1).trim();
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx <= 0) return null;
+  const providerId = rest.slice(0, slashIdx).trim();
+  const modelId = rest.slice(slashIdx + 1).trim();
+  if (!rawPrefix || !providerId || !modelId) return null;
+  const platform = PREFIX_TO_PLATFORM[rawPrefix];
+  return platform ? { platform, providerId, modelId } : null;
+}
+function spawnPortable(command, args, options) {
+  const spec = resolvePortableSpawn(command, args);
+  return spawn2(spec.command, [...spec.args], {
+    cwd: options?.cwd,
+    env: { ...process.env, ...spec.envOverlay, ...options?.envOverlay },
+    shell: false,
+    windowsHide: true,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    stdio: options?.stdio ?? ["pipe", "pipe", "pipe"]
+  });
+}
+function probeCliHealthcheck(command, timeoutMs = 5e3) {
+  return new Promise((resolve) => {
+    const child = spawnPortable(command, ["--version"], { stdio: "ignore" });
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve(false);
+    }, timeoutMs);
+    child.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
+}
+
+// ts/src/adapters/codex-app-rpc.ts
 var CodexAppServerClient = class {
   command;
   envOverlay;
@@ -4824,13 +6422,8 @@ var CodexAppServerClient = class {
     }
   }
   async spawnAndInitialize() {
-    const spec = resolvePortableSpawn(this.command, ["app-server"]);
-    const child = spawn(spec.command, [...spec.args], {
-      env: { ...process.env, ...spec.envOverlay, ...this.envOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-      stdio: ["pipe", "pipe", "pipe"]
+    const child = spawnPortable(this.command, ["app-server"], {
+      envOverlay: this.envOverlay
     });
     this.child = child;
     await new Promise((resolve, reject) => {
@@ -4943,359 +6536,7 @@ var CodexAppServerClient = class {
 };
 
 // ts/src/adapters/codex-approval-guard.ts
-import path3 from "node:path";
-
-// ts/src/adapters/deepseek-harness.ts
-import { spawn as spawn2 } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
-import readline2 from "node:readline";
-var DISABLED_NATIVE_SUBAGENT_IDS = [
-  "subagent",
-  "subagent-spawn-in-process",
-  "subagent-fork-in-process",
-  "tool-subagent-control",
-  "agent-team",
-  "tool-agent-team",
-  "tool-subagent",
-  "tool-subagent-fork",
-  "workflow-ptc",
-  "tool-workflow"
-];
-function resolveSecretEnvRefs(envRefs, sourceEnv = process.env) {
-  const resolved = {};
-  for (const [targetVar, ref] of Object.entries(envRefs)) {
-    if (ref.startsWith("env:")) {
-      const srcVar = ref.slice("env:".length);
-      const val = sourceEnv[srcVar];
-      if (val) {
-        resolved[targetVar] = val;
-      }
-    }
-  }
-  return resolved;
-}
-function buildDshPatchYaml(options) {
-  const resolvedProvider = options.provider?.trim() ? options.provider.trim() : options.useApiKeyProvider ? "deepseek-official" : "deepseek-account";
-  const lines = [
-    "- id: authorization",
-    "  disabled: false",
-    "- id: credentials",
-    "  disabled: false",
-    "- id: deepseek-account",
-    "  disabled: false",
-    "- id: agent-default-model",
-    "  config:",
-    `    provider: ${resolvedProvider}`,
-    `    model: ${options.model}`
-  ];
-  const blockedIds = new Set(DISABLED_NATIVE_SUBAGENT_IDS);
-  if (options.disableNativeSubagents ?? true) {
-    for (const pluginId of DISABLED_NATIVE_SUBAGENT_IDS) {
-      lines.push(`- id: ${pluginId}`, "  disabled: true");
-    }
-  }
-  for (const pid of options.enabledHostPlugins ?? []) {
-    const cleaned = pid.trim();
-    if (cleaned && !blockedIds.has(cleaned)) {
-      lines.push(`- id: ${cleaned}`, "  disabled: false");
-    }
-  }
-  for (const pid of options.disabledHostPlugins ?? []) {
-    const cleaned = pid.trim();
-    if (cleaned && !blockedIds.has(cleaned)) {
-      lines.push(`- id: ${cleaned}`, "  disabled: true");
-    }
-  }
-  const hasBusMcp = options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://");
-  const extraMcps = options.extraMcpServers ?? [];
-  if (hasBusMcp || extraMcps.length > 0) {
-    lines.push(
-      "- insert:",
-      "    - id: mcp-manager",
-      "      name: '@deepseek-ai/dsh-mcp-manager'",
-      "      inject:",
-      "        - credentials",
-      "      config:",
-      "        servers:"
-    );
-    if (hasBusMcp) {
-      lines.push(
-        "          ai_team:",
-        "            transport: streamable-http",
-        `            url: "${options.mcpEndpoint}"`,
-        "            headers:",
-        `              Authorization: "Bearer ${options.turnToken}"`
-      );
-    }
-    for (const srv of extraMcps) {
-      lines.push(`          ${srv.server_id}:`);
-      if (srv.transport === "stdio") {
-        lines.push("            transport: stdio");
-        lines.push(`            command: ${JSON.stringify(srv.command ?? "")}`);
-        if (srv.args.length > 0) {
-          lines.push(`            args: ${JSON.stringify(srv.args)}`);
-        }
-        if (srv.cwd) {
-          lines.push(`            cwd: ${JSON.stringify(srv.cwd)}`);
-        }
-        const resolvedEnv = resolveSecretEnvRefs(srv.env_refs, options.sourceEnv);
-        if (Object.keys(resolvedEnv).length > 0) {
-          lines.push("            env:");
-          for (const [k, v] of Object.entries(resolvedEnv)) {
-            lines.push(`              ${k}: ${JSON.stringify(v)}`);
-          }
-        }
-      } else {
-        lines.push("            transport: streamable-http");
-        lines.push(`            url: "${srv.url ?? ""}"`);
-        const resolvedHdrs = resolveSecretEnvRefs(srv.header_refs, options.sourceEnv);
-        if (Object.keys(resolvedHdrs).length > 0) {
-          lines.push("            headers:");
-          for (const [k, v] of Object.entries(resolvedHdrs)) {
-            lines.push(`              ${k}: ${JSON.stringify(v)}`);
-          }
-        }
-      }
-    }
-  }
-  return `${lines.join("\n")}
-`;
-}
-function normalizeDshJsonEvent(raw) {
-  const evType = String(raw.type ?? "");
-  if (evType === "session") {
-    const sid = String(raw.sessionId ?? "");
-    return {
-      kind: "thought",
-      summary: `dsh session started: ${sid}`,
-      data: { native_session_id: sid, cwd: String(raw.cwd ?? "") },
-      tokens: 0,
-      costUsd: 0
-    };
-  }
-  if (evType === "thinking") {
-    const txt = redactText(String(raw.text ?? ""));
-    if (!txt) return null;
-    return { kind: "thought", summary: txt.slice(0, 240), data: {}, tokens: 0, costUsd: 0 };
-  }
-  if (evType === "tool_call") {
-    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? "tool");
-    const kind = ["write", "edit", "patch", "write_file"].includes(name) ? "file_edit" : ["bash", "pwsh", "shell"].includes(name) ? "command" : "tool_call";
-    return {
-      kind,
-      summary: `tool_call: ${name}`,
-      data: { tool: name, call_id: String(raw.callId ?? "") },
-      tokens: 0,
-      costUsd: 0
-    };
-  }
-  if (evType === "tool_result") {
-    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? raw.callId ?? "tool");
-    const isErr = Boolean(raw.isError || raw.status === "error" || raw.status === "failed");
-    return {
-      kind: "tool_call",
-      summary: `tool_result: ${name}${isErr ? " (error)" : ""}`,
-      data: { tool: name, call_id: String(raw.callId ?? ""), is_error: isErr },
-      tokens: 0,
-      costUsd: 0
-    };
-  }
-  if (evType === "status" && raw.phase === "step_end" && typeof raw.usage === "object" && raw.usage !== null) {
-    const usage = raw.usage;
-    const totalTokens = Number(usage.totalTokens ?? 0);
-    return {
-      kind: "usage",
-      summary: `step usage: ${totalTokens} tokens`,
-      tokens: totalTokens,
-      costUsd: 0,
-      data: {
-        input_tokens: Number(usage.inputTokens ?? 0),
-        output_tokens: Number(usage.outputTokens ?? 0)
-      }
-    };
-  }
-  if (evType === "final") {
-    const reason = raw.reason;
-    if (reason && reason.kind === "error") {
-      const errMsg = redactText(JSON.stringify(reason.error ?? {}));
-      return { kind: "error", summary: errMsg.slice(0, 300), data: {}, tokens: 0, costUsd: 0 };
-    }
-    const text = redactText(String(raw.text ?? ""));
-    return {
-      kind: "done",
-      summary: text.slice(0, 300) || "dsh turn completed",
-      data: { native_session_id: String(raw.sessionId ?? "") },
-      tokens: 0,
-      costUsd: 0
-    };
-  }
-  return null;
-}
-var DeepSeekHarnessAdapter = class {
-  slot;
-  activeProcs = /* @__PURE__ */ new Map();
-  constructor(slot) {
-    this.slot = slot;
-  }
-  get capabilities() {
-    return {
-      supportsResume: true,
-      supportsMcpInjection: true,
-      supportsPermissionHook: true,
-      reportsUsage: true,
-      supportsSandbox: true
-    };
-  }
-  /** Build the CLI arguments for a headless turn (exposed for deterministic unit tests). */
-  buildCliArgs(ctx, patchPath) {
-    const isIncremental = Boolean(ctx.nativeSessionId);
-    const args = [
-      "--profile",
-      "headless",
-      "--patch",
-      patchPath,
-      "--json",
-      "--permission-mode",
-      "workspace-write",
-      "--approval-policy",
-      "never",
-      ...this.slot.extra_args
-    ];
-    if (ctx.nativeSessionId) {
-      args.push("--session-id", ctx.nativeSessionId);
-    }
-    args.push(renderWakeupPrompt(ctx, isIncremental));
-    return args;
-  }
-  async *startTurn(ctx, worktree, mcpEndpoint, policy) {
-    const env = {
-      ...process.env,
-      ...resolveSecretEnvRefs(this.slot.env_refs)
-    };
-    const useApiKey = Boolean(env.DEEPSEEK_API_KEY);
-    const patchYaml = buildDshPatchYaml({
-      model: this.slot.model,
-      useApiKeyProvider: useApiKey,
-      mcpEndpoint,
-      turnToken: ctx.turnToken,
-      provider: this.slot.provider ?? null,
-      disableNativeSubagents: policy.disableNativeSubagents,
-      extraMcpServers: policy.extraMcpServers,
-      enabledHostPlugins: policy.enabledHostPlugins,
-      disabledHostPlugins: policy.disabledHostPlugins,
-      sourceEnv: env
-    });
-    const patchPath = path2.resolve(
-      path2.dirname(worktree),
-      `.dsh_patch_${randomUUID().replace(/-/g, "").slice(0, 10)}.yml`
-    );
-    fs2.mkdirSync(path2.dirname(patchPath), { recursive: true });
-    fs2.writeFileSync(patchPath, patchYaml, "utf8");
-    const args = this.buildCliArgs(ctx, patchPath);
-    const spec = resolvePortableSpawn(this.slot.command, args);
-    const child = spawn2(spec.command, [...spec.args], {
-      cwd: worktree,
-      env: { ...env, ...spec.envOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    this.activeProcs.set(ctx.turnToken, child);
-    const stderrChunks = [];
-    child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
-    let sawTerminal = false;
-    try {
-      if (child.stdout) {
-        const rl = readline2.createInterface({ input: child.stdout, crlfDelay: Infinity });
-        for await (const rawLine of rl) {
-          const trimmed = rawLine.trim();
-          if (!trimmed) continue;
-          let parsed;
-          try {
-            parsed = JSON.parse(trimmed);
-          } catch {
-            continue;
-          }
-          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-            const ev = normalizeDshJsonEvent(parsed);
-            if (ev) {
-              if (ev.kind === "done" || ev.kind === "error") {
-                sawTerminal = true;
-              }
-              yield ev;
-            }
-          }
-        }
-      }
-      const exitCode = await new Promise((resolve) => {
-        if (child.exitCode !== null) {
-          resolve(child.exitCode);
-          return;
-        }
-        child.once("close", (code) => resolve(code ?? -1));
-        child.once("error", () => resolve(-1));
-      });
-      if (!sawTerminal) {
-        if (exitCode === 0) {
-          yield { kind: "done", summary: "dsh exited cleanly", data: {}, tokens: 0, costUsd: 0 };
-        } else {
-          const errTxt = redactText(Buffer.concat(stderrChunks).toString("utf8").trim());
-          yield {
-            kind: "error",
-            summary: `dsh exited with code ${exitCode}: ${errTxt.slice(0, 240)}`,
-            data: {},
-            tokens: 0,
-            costUsd: 0
-          };
-        }
-      }
-    } finally {
-      this.activeProcs.delete(ctx.turnToken);
-      if (child.exitCode === null) {
-        child.kill();
-      }
-      try {
-        fs2.unlinkSync(patchPath);
-      } catch {
-      }
-    }
-  }
-  async cancel(runToken) {
-    const proc = this.activeProcs.get(runToken);
-    if (proc && proc.exitCode === null) {
-      proc.kill();
-    }
-  }
-  async healthcheck() {
-    const spec = resolvePortableSpawn(this.slot.command, ["--version"]);
-    return new Promise((resolve) => {
-      const child = spawn2(spec.command, [...spec.args], {
-        env: { ...process.env, ...spec.envOverlay },
-        shell: false,
-        windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: "ignore"
-      });
-      const timer = setTimeout(() => {
-        child.kill();
-        resolve(false);
-      }, 1e4);
-      child.once("error", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-      child.once("close", (code) => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
-    });
-  }
-};
-
-// ts/src/adapters/codex-approval-guard.ts
+import path7 from "node:path";
 var FORBIDDEN_COMMAND_PATTERNS = [
   { pattern: /\bgit\s+(?:-[a-zA-Z0-9]+\s+\S+\s+)*(?:push|checkout|switch|merge|rebase|reset|worktree|update-ref|clean|sparse-checkout|commit)\b/i, reason: "Git write/branch command forbidden for isolated worker" },
   { pattern: /\bgit\s+branch\s+-[dDmM]\b/i, reason: "Git branch mutation forbidden for isolated worker" },
@@ -5304,9 +6545,9 @@ var FORBIDDEN_COMMAND_PATTERNS = [
 function toWorktreeRelPath(rawPath, worktreeRoot) {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
-  if (path3.isAbsolute(trimmed)) {
-    const rel = path3.relative(path3.resolve(worktreeRoot), path3.resolve(trimmed));
-    if (!rel || rel.startsWith("..") || path3.isAbsolute(rel)) {
+  if (path7.isAbsolute(trimmed)) {
+    const rel = path7.relative(path7.resolve(worktreeRoot), path7.resolve(trimmed));
+    if (!rel || rel.startsWith("..") || path7.isAbsolute(rel)) {
       return null;
     }
     try {
@@ -5374,31 +6615,21 @@ function evaluateCommandApproval(command) {
   return { decision: "accept", reason: "Command allowed within worktree sandbox" };
 }
 function buildCodexAppServerConfigOverlay(options) {
-  const sourceEnv = options.sourceEnv ?? process.env;
   const mcpServers = {};
-  if (options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://")) {
-    mcpServers.ai_team = {
-      url: options.mcpEndpoint,
-      http_headers: { Authorization: `Bearer ${options.turnToken}` },
-      enabled: true
-    };
-  }
-  for (const srv of options.extraMcpServers ?? []) {
-    if (srv.transport === "streamable_http" && srv.url) {
-      const headers = resolveSecretEnvRefs(srv.header_refs ?? {}, sourceEnv);
-      mcpServers[srv.server_id] = {
-        url: srv.url,
+  for (const entry of resolveMcpServerEntries(options)) {
+    if (entry.transport === "streamable_http") {
+      mcpServers[entry.serverId] = {
+        url: entry.url,
         enabled: true,
-        ...Object.keys(headers).length > 0 ? { http_headers: headers } : {}
+        ...Object.keys(entry.headers).length > 0 ? { http_headers: entry.headers } : {}
       };
-    } else if (srv.transport === "stdio" && srv.command) {
-      const envMap = resolveSecretEnvRefs(srv.env_refs ?? {}, sourceEnv);
-      mcpServers[srv.server_id] = {
-        command: srv.command,
-        args: [...srv.args],
+    } else {
+      mcpServers[entry.serverId] = {
+        command: entry.command,
+        args: [...entry.args],
         enabled: true,
-        ...srv.cwd ? { cwd: srv.cwd } : {},
-        ...Object.keys(envMap).length > 0 ? { env: envMap } : {}
+        ...entry.cwd ? { cwd: entry.cwd } : {},
+        ...Object.keys(entry.env).length > 0 ? { env: entry.env } : {}
       };
     }
   }
@@ -5631,27 +6862,24 @@ var CodexAppServerAdapter = class {
       enabledHostPlugins: policy.enabledHostPlugins,
       disabledHostPlugins: policy.disabledHostPlugins
     });
+    const baseThreadParams = {
+      cwd: worktree,
+      model: this.slot.model,
+      sandbox,
+      approvalPolicy: "on-request",
+      config: configOverlay
+    };
     let threadId = existingThreadId;
     try {
       if (isResume && existingThreadId) {
         const res = await this.client.request("thread/resume", {
-          threadId: existingThreadId,
-          cwd: worktree,
-          model: this.slot.model,
-          sandbox,
-          approvalPolicy: "on-request",
-          config: configOverlay
+          ...baseThreadParams,
+          threadId: existingThreadId
         });
         const t = res.thread;
         threadId = typeof t?.id === "string" ? t.id : existingThreadId;
       } else {
-        const res = await this.client.request("thread/start", {
-          cwd: worktree,
-          model: this.slot.model,
-          sandbox,
-          approvalPolicy: "on-request",
-          config: configOverlay
-        });
+        const res = await this.client.request("thread/start", baseThreadParams);
         const t = res.thread;
         if (!t || typeof t.id !== "string") {
           throw new Error("thread/start returned no thread.id");
@@ -5771,58 +6999,37 @@ var CodexAppServerAdapter = class {
 };
 
 // ts/src/adapters/codex-cli.ts
-import { spawn as spawn3 } from "node:child_process";
-import readline3 from "node:readline";
+import readline2 from "node:readline";
 
 // ts/src/adapters/codex-cli-args.ts
 function tomlStr(value) {
   return JSON.stringify(value);
 }
-function resolveEnvValue(ref, sourceEnv) {
-  if (!ref.startsWith("env:")) return null;
-  const val = sourceEnv[ref.slice("env:".length)];
-  return val && val.length > 0 ? val : null;
+function tomlInlineMap(entries) {
+  return `{${Object.entries(entries).map(([k, v]) => `${JSON.stringify(k)}=${tomlStr(v)}`).join(",")}}`;
 }
 function appendMcpConfigFlags(args, options) {
-  const sourceEnv = options.sourceEnv ?? process.env;
-  const hasBusMcp = options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://");
-  if (hasBusMcp) {
-    args.push(
-      "-c",
-      `mcp_servers.ai_team.url=${tomlStr(options.mcpEndpoint)}`,
-      "-c",
-      `mcp_servers.ai_team.http_headers={Authorization=${tomlStr(`Bearer ${options.turnToken}`)}}`,
-      "-c",
-      "mcp_servers.ai_team.enabled=true"
-    );
-  }
-  for (const srv of options.extraMcpServers ?? []) {
-    const prefix = `mcp_servers.${srv.server_id}`;
-    if (srv.transport === "streamable_http" && srv.url) {
-      args.push("-c", `${prefix}.url=${tomlStr(srv.url)}`, "-c", `${prefix}.enabled=true`);
-      const hdrPairs = [];
-      for (const [k, ref] of Object.entries(srv.header_refs ?? {})) {
-        const val = resolveEnvValue(ref, sourceEnv);
-        if (val) hdrPairs.push(`${JSON.stringify(k)}=${tomlStr(val)}`);
+  const entries = resolveMcpServerEntries({
+    mcpEndpoint: options.mcpEndpoint,
+    turnToken: options.turnToken,
+    extraMcpServers: options.extraMcpServers,
+    sourceEnv: options.sourceEnv
+  });
+  for (const entry of entries) {
+    const prefix = `mcp_servers.${entry.serverId}`;
+    if (entry.transport === "streamable_http") {
+      args.push("-c", `${prefix}.url=${tomlStr(entry.url)}`, "-c", `${prefix}.enabled=true`);
+      if (Object.keys(entry.headers).length > 0) {
+        args.push("-c", `${prefix}.http_headers=${tomlInlineMap(entry.headers)}`);
       }
-      if (hdrPairs.length > 0) {
-        args.push("-c", `${prefix}.http_headers={${hdrPairs.join(",")}}`);
+    } else {
+      args.push("-c", `${prefix}.command=${tomlStr(entry.command)}`, "-c", `${prefix}.enabled=true`);
+      if (entry.args.length > 0) {
+        args.push("-c", `${prefix}.args=[${entry.args.map(tomlStr).join(",")}]`);
       }
-    } else if (srv.transport === "stdio" && srv.command) {
-      args.push("-c", `${prefix}.command=${tomlStr(srv.command)}`, "-c", `${prefix}.enabled=true`);
-      if (srv.args.length > 0) {
-        args.push("-c", `${prefix}.args=[${srv.args.map(tomlStr).join(",")}]`);
-      }
-      if (srv.cwd) {
-        args.push("-c", `${prefix}.cwd=${tomlStr(srv.cwd)}`);
-      }
-      const envPairs = [];
-      for (const [k, ref] of Object.entries(srv.env_refs ?? {})) {
-        const val = resolveEnvValue(ref, sourceEnv);
-        if (val) envPairs.push(`${JSON.stringify(k)}=${tomlStr(val)}`);
-      }
-      if (envPairs.length > 0) {
-        args.push("-c", `${prefix}.env={${envPairs.join(",")}}`);
+      if (entry.cwd) args.push("-c", `${prefix}.cwd=${tomlStr(entry.cwd)}`);
+      if (Object.keys(entry.env).length > 0) {
+        args.push("-c", `${prefix}.env=${tomlInlineMap(entry.env)}`);
       }
     }
   }
@@ -5957,15 +7164,9 @@ var CodexCliAdapter = class {
       extraMcpServers: policy.extraMcpServers,
       extraArgs: this.slot.extra_args
     });
-    const spawnSpec = resolvePortableSpawn(this.slot.command, codexArgs);
-    const secretOverlay = resolveSecretEnvRefs(this.slot.env_refs);
-    const child = spawn3(spawnSpec.command, [...spawnSpec.args], {
+    const child = spawnPortable(this.slot.command, codexArgs, {
       cwd: worktree,
-      env: { ...process.env, ...spawnSpec.envOverlay, ...secretOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
-      stdio: ["pipe", "pipe", "pipe"]
+      envOverlay: resolveSecretEnvRefs(this.slot.env_refs)
     });
     this.activeProcesses.set(ctx.turnToken, child);
     const stderrChunks = [];
@@ -5999,7 +7200,7 @@ var CodexCliAdapter = class {
       }
       let currentSessionId = existingSessionId ?? `${ctx.runId}:${ctx.agentId}`;
       if (child.stdout) {
-        const rl = readline3.createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const rl = readline2.createInterface({ input: child.stdout, crlfDelay: Infinity });
         for await (const line of rl) {
           const trimmed = line.trim();
           if (!trimmed) continue;
@@ -6054,34 +7255,309 @@ var CodexCliAdapter = class {
     this.activeProcesses.delete(runToken);
   }
   async healthcheck() {
-    const spec = resolvePortableSpawn(this.slot.command, ["--version"]);
-    return new Promise((resolve) => {
-      const child = spawn3(spec.command, [...spec.args], {
-        env: { ...process.env, ...spec.envOverlay },
-        shell: false,
-        windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: "ignore"
-      });
-      const timer = setTimeout(() => {
-        child.kill();
-        resolve(false);
-      }, 5e3);
-      child.once("error", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-      child.once("close", (code) => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
+    return probeCliHealthcheck(this.slot.command, 5e3);
+  }
+};
+
+// ts/src/adapters/deepseek-harness.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import fs7 from "node:fs";
+import path8 from "node:path";
+import readline3 from "node:readline";
+var DISABLED_NATIVE_SUBAGENT_IDS = [
+  "subagent",
+  "subagent-spawn-in-process",
+  "subagent-fork-in-process",
+  "tool-subagent-control",
+  "agent-team",
+  "tool-agent-team",
+  "tool-subagent",
+  "tool-subagent-fork",
+  "workflow-ptc",
+  "tool-workflow"
+];
+function buildDshPatchYaml(options) {
+  const resolvedProvider = options.provider?.trim() ? options.provider.trim() : options.useApiKeyProvider ? "deepseek-official" : "deepseek-account";
+  const lines = [
+    "- id: authorization",
+    "  disabled: false",
+    "- id: credentials",
+    "  disabled: false",
+    "- id: deepseek-account",
+    "  disabled: false",
+    "- id: agent-default-model",
+    "  config:",
+    `    provider: ${resolvedProvider}`,
+    `    model: ${options.model}`
+  ];
+  const blockedIds = new Set(DISABLED_NATIVE_SUBAGENT_IDS);
+  if (options.disableNativeSubagents ?? true) {
+    for (const pluginId of DISABLED_NATIVE_SUBAGENT_IDS) {
+      lines.push(`- id: ${pluginId}`, "  disabled: true");
+    }
+  }
+  for (const pid of options.enabledHostPlugins ?? []) {
+    const cleaned = pid.trim();
+    if (cleaned && !blockedIds.has(cleaned)) {
+      lines.push(`- id: ${cleaned}`, "  disabled: false");
+    }
+  }
+  for (const pid of options.disabledHostPlugins ?? []) {
+    const cleaned = pid.trim();
+    if (cleaned && !blockedIds.has(cleaned)) {
+      lines.push(`- id: ${cleaned}`, "  disabled: true");
+    }
+  }
+  const mcpEntries = resolveMcpServerEntries({
+    mcpEndpoint: options.mcpEndpoint,
+    turnToken: options.turnToken,
+    extraMcpServers: options.extraMcpServers,
+    sourceEnv: options.sourceEnv
+  });
+  if (mcpEntries.length > 0) {
+    lines.push(
+      "- insert:",
+      "    - id: mcp-manager",
+      "      name: '@deepseek-ai/dsh-mcp-manager'",
+      "      inject:",
+      "        - credentials",
+      "      config:",
+      "        servers:"
+    );
+    for (const entry of mcpEntries) {
+      lines.push(`          ${entry.serverId}:`);
+      if (entry.transport === "stdio") {
+        lines.push("            transport: stdio", `            command: ${JSON.stringify(entry.command)}`);
+        if (entry.args.length > 0) lines.push(`            args: ${JSON.stringify(entry.args)}`);
+        if (entry.cwd) lines.push(`            cwd: ${JSON.stringify(entry.cwd)}`);
+        if (Object.keys(entry.env).length > 0) {
+          lines.push("            env:");
+          for (const [k, v] of Object.entries(entry.env)) {
+            lines.push(`              ${k}: ${JSON.stringify(v)}`);
+          }
+        }
+      } else {
+        lines.push("            transport: streamable-http", `            url: "${entry.url}"`);
+        if (Object.keys(entry.headers).length > 0) {
+          lines.push("            headers:");
+          for (const [k, v] of Object.entries(entry.headers)) {
+            lines.push(`              ${k}: ${JSON.stringify(v)}`);
+          }
+        }
+      }
+    }
+  }
+  return `${lines.join("\n")}
+`;
+}
+function normalizeDshJsonEvent(raw) {
+  const evType = String(raw.type ?? "");
+  if (evType === "session") {
+    const sid = String(raw.sessionId ?? "");
+    return {
+      kind: "thought",
+      summary: `dsh session started: ${sid}`,
+      data: { native_session_id: sid, cwd: String(raw.cwd ?? "") },
+      tokens: 0,
+      costUsd: 0
+    };
+  }
+  if (evType === "thinking") {
+    const txt = redactText(String(raw.text ?? ""));
+    if (!txt) return null;
+    return { kind: "thought", summary: txt.slice(0, 240), data: {}, tokens: 0, costUsd: 0 };
+  }
+  if (evType === "tool_call") {
+    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? "tool");
+    const kind = ["write", "edit", "patch", "write_file"].includes(name) ? "file_edit" : ["bash", "pwsh", "shell"].includes(name) ? "command" : "tool_call";
+    return {
+      kind,
+      summary: `tool_call: ${name}`,
+      data: { tool: name, call_id: String(raw.callId ?? "") },
+      tokens: 0,
+      costUsd: 0
+    };
+  }
+  if (evType === "tool_result") {
+    const name = String(raw.tool ?? raw.name ?? raw.toolName ?? raw.callId ?? "tool");
+    const isErr = Boolean(raw.isError || raw.status === "error" || raw.status === "failed");
+    return {
+      kind: "tool_call",
+      summary: `tool_result: ${name}${isErr ? " (error)" : ""}`,
+      data: { tool: name, call_id: String(raw.callId ?? ""), is_error: isErr },
+      tokens: 0,
+      costUsd: 0
+    };
+  }
+  if (evType === "status" && raw.phase === "step_end" && typeof raw.usage === "object" && raw.usage !== null) {
+    const usage = raw.usage;
+    const totalTokens = Number(usage.totalTokens ?? 0);
+    return {
+      kind: "usage",
+      summary: `step usage: ${totalTokens} tokens`,
+      tokens: totalTokens,
+      costUsd: 0,
+      data: {
+        input_tokens: Number(usage.inputTokens ?? 0),
+        output_tokens: Number(usage.outputTokens ?? 0)
+      }
+    };
+  }
+  if (evType === "final") {
+    const reason = raw.reason;
+    if (reason && reason.kind === "error") {
+      const errMsg = redactText(JSON.stringify(reason.error ?? {}));
+      return { kind: "error", summary: errMsg.slice(0, 300), data: {}, tokens: 0, costUsd: 0 };
+    }
+    const text = redactText(String(raw.text ?? ""));
+    return {
+      kind: "done",
+      summary: text.slice(0, 300) || "dsh turn completed",
+      data: { native_session_id: String(raw.sessionId ?? "") },
+      tokens: 0,
+      costUsd: 0
+    };
+  }
+  return null;
+}
+var DeepSeekHarnessAdapter = class {
+  slot;
+  activeProcs = /* @__PURE__ */ new Map();
+  constructor(slot) {
+    this.slot = slot;
+  }
+  get capabilities() {
+    return {
+      supportsResume: true,
+      supportsMcpInjection: true,
+      supportsPermissionHook: true,
+      reportsUsage: true,
+      supportsSandbox: true
+    };
+  }
+  /** Build the CLI arguments for a headless turn (exposed for deterministic unit tests). */
+  buildCliArgs(ctx, patchPath) {
+    const isIncremental = Boolean(ctx.nativeSessionId);
+    const args = [
+      "--profile",
+      "headless",
+      "--patch",
+      patchPath,
+      "--json",
+      "--permission-mode",
+      "workspace-write",
+      "--approval-policy",
+      "never",
+      ...this.slot.extra_args
+    ];
+    if (ctx.nativeSessionId) {
+      args.push("--session-id", ctx.nativeSessionId);
+    }
+    args.push(renderWakeupPrompt(ctx, isIncremental));
+    return args;
+  }
+  async *startTurn(ctx, worktree, mcpEndpoint, policy) {
+    const secretOverlay = resolveSecretEnvRefs(this.slot.env_refs);
+    const env = { ...process.env, ...secretOverlay };
+    const useApiKey = Boolean(env.DEEPSEEK_API_KEY);
+    const patchYaml = buildDshPatchYaml({
+      model: this.slot.model,
+      useApiKeyProvider: useApiKey,
+      mcpEndpoint,
+      turnToken: ctx.turnToken,
+      provider: this.slot.provider ?? null,
+      disableNativeSubagents: policy.disableNativeSubagents,
+      extraMcpServers: policy.extraMcpServers,
+      enabledHostPlugins: policy.enabledHostPlugins,
+      disabledHostPlugins: policy.disabledHostPlugins,
+      sourceEnv: env
     });
+    const patchPath = path8.resolve(
+      path8.dirname(worktree),
+      `.dsh_patch_${randomUUID2().replace(/-/g, "").slice(0, 10)}.yml`
+    );
+    fs7.mkdirSync(path8.dirname(patchPath), { recursive: true });
+    fs7.writeFileSync(patchPath, patchYaml, "utf8");
+    const args = this.buildCliArgs(ctx, patchPath);
+    const child = spawnPortable(this.slot.command, args, {
+      cwd: worktree,
+      envOverlay: secretOverlay,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    this.activeProcs.set(ctx.turnToken, child);
+    const stderrChunks = [];
+    child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
+    let sawTerminal = false;
+    try {
+      if (child.stdout) {
+        const rl = readline3.createInterface({ input: child.stdout, crlfDelay: Infinity });
+        for await (const rawLine of rl) {
+          const trimmed = rawLine.trim();
+          if (!trimmed) continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            continue;
+          }
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+            const ev = normalizeDshJsonEvent(parsed);
+            if (ev) {
+              if (ev.kind === "done" || ev.kind === "error") {
+                sawTerminal = true;
+              }
+              yield ev;
+            }
+          }
+        }
+      }
+      const exitCode = await new Promise((resolve) => {
+        if (child.exitCode !== null) {
+          resolve(child.exitCode);
+          return;
+        }
+        child.once("close", (code) => resolve(code ?? -1));
+        child.once("error", () => resolve(-1));
+      });
+      if (!sawTerminal) {
+        if (exitCode === 0) {
+          yield { kind: "done", summary: "dsh exited cleanly", data: {}, tokens: 0, costUsd: 0 };
+        } else {
+          const errTxt = redactText(Buffer.concat(stderrChunks).toString("utf8").trim());
+          yield {
+            kind: "error",
+            summary: `dsh exited with code ${exitCode}: ${errTxt.slice(0, 240)}`,
+            data: {},
+            tokens: 0,
+            costUsd: 0
+          };
+        }
+      }
+    } finally {
+      this.activeProcs.delete(ctx.turnToken);
+      if (child.exitCode === null) {
+        child.kill();
+      }
+      try {
+        fs7.unlinkSync(patchPath);
+      } catch {
+      }
+    }
+  }
+  async cancel(runToken) {
+    const proc = this.activeProcs.get(runToken);
+    if (proc && proc.exitCode === null) {
+      proc.kill();
+    }
+  }
+  async healthcheck() {
+    return probeCliHealthcheck(this.slot.command, 1e4);
   }
 };
 
 // ts/src/adapters/mock-adapter.ts
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 var MockTurnContext = class {
   ctx;
   worktree;
@@ -6113,9 +7589,9 @@ var MockTurnContext = class {
     return resp;
   }
   writeFile(relPath, content) {
-    const target = path4.join(this.worktree, relPath);
-    fs3.mkdirSync(path4.dirname(target), { recursive: true });
-    fs3.writeFileSync(target, content, "utf8");
+    const target = path9.join(this.worktree, relPath);
+    fs8.mkdirSync(path9.dirname(target), { recursive: true });
+    fs8.writeFileSync(target, content, "utf8");
     this.eventsOut.push({
       kind: "file_edit",
       summary: `write ${relPath}`,
@@ -6126,7 +7602,7 @@ var MockTurnContext = class {
     return target;
   }
   readFile(relPath) {
-    return fs3.readFileSync(path4.join(this.worktree, relPath), "utf8");
+    return fs8.readFileSync(path9.join(this.worktree, relPath), "utf8");
   }
 };
 var MockAdapter = class {
@@ -6228,24 +7704,14 @@ var MockAdapter = class {
 };
 
 // ts/src/adapters/model-catalog.ts
-import fs4 from "node:fs";
-import os2 from "node:os";
-import path5 from "node:path";
-function formatDynamicSlotId(platform, providerId, modelId) {
-  const prefixMap = {
-    deepseek_harness: "dsh",
-    claude_code: "claude",
-    codex_cli: "codex",
-    openai_compatible: "openai",
-    mock: "mock"
-  };
-  return `${prefixMap[platform] ?? platform}:${providerId}/${modelId}`;
-}
+import fs9 from "node:fs";
+import os3 from "node:os";
+import path10 from "node:path";
 function scanDshDefaultModel(homeDir) {
-  const patch = path5.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
-  if (!fs4.existsSync(patch)) return [];
+  const patch = path10.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+  if (!fs9.existsSync(patch)) return [];
   try {
-    const text = fs4.readFileSync(patch, "utf8");
+    const text = fs9.readFileSync(patch, "utf8");
     const blockMatch = /id:\s*agent-default-model\b[\s\S]*?(?=\r?\n-\s+id:|$)/.exec(text);
     const segment = blockMatch ? blockMatch[0] : text;
     const provMatch = /provider:\s*([^\s#]+)/.exec(segment);
@@ -6270,10 +7736,10 @@ function scanDshDefaultModel(homeDir) {
   }
 }
 function scanClaudeSettings(homeDir) {
-  const settingsPath = path5.join(homeDir, ".claude", "settings.json");
-  if (!fs4.existsSync(settingsPath)) return [];
+  const settingsPath = path10.join(homeDir, ".claude", "settings.json");
+  if (!fs9.existsSync(settingsPath)) return [];
   try {
-    const raw = JSON.parse(fs4.readFileSync(settingsPath, "utf8"));
+    const raw = JSON.parse(fs9.readFileSync(settingsPath, "utf8"));
     const envMap = typeof raw.env === "object" && raw.env !== null ? raw.env : {};
     let providerId = "anthropic";
     if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
@@ -6309,15 +7775,15 @@ function scanClaudeSettings(homeDir) {
     return [];
   }
 }
-function scanCodexConfig(homeDir) {
+function scanCodexConfig(homeDir, sourceEnv = process.env) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const codexDir = path5.join(homeDir, ".codex");
-  const cfgPath = path5.join(codexDir, "config.toml");
+  const codexDir = sourceEnv.CODEX_HOME?.trim() || path10.join(homeDir, ".codex");
+  const cfgPath = path10.join(codexDir, "config.toml");
   let prov = "openai";
-  if (fs4.existsSync(cfgPath)) {
+  if (fs9.existsSync(cfgPath)) {
     try {
-      const text = fs4.readFileSync(cfgPath, "utf8");
+      const text = fs9.readFileSync(cfgPath, "utf8");
       const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
       const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
       if (provMatch?.[1]) prov = provMatch[1];
@@ -6339,10 +7805,10 @@ function scanCodexConfig(homeDir) {
     } catch {
     }
   }
-  const cachePath = path5.join(codexDir, "models_cache.json");
-  if (fs4.existsSync(cachePath)) {
+  const cachePath = path10.join(codexDir, "models_cache.json");
+  if (fs9.existsSync(cachePath)) {
     try {
-      const parsed = JSON.parse(fs4.readFileSync(cachePath, "utf8"));
+      const parsed = JSON.parse(fs9.readFileSync(cachePath, "utf8"));
       for (const item of parsed.models ?? []) {
         if (item.visibility === "hide") continue;
         const slug = String(item.slug ?? "").trim();
@@ -6414,30 +7880,27 @@ async function collectModelCatalog(options) {
       });
     }
   }
-  const homeDir = options.homeDir ?? os2.homedir();
+  const homeDir = options.homeDir ?? os3.homedir();
+  const env = options.sourceEnv ?? process.env;
   for (const e of [
     ...scanDshDefaultModel(homeDir),
     ...scanClaudeSettings(homeDir),
-    ...scanCodexConfig(homeDir)
+    ...scanCodexConfig(homeDir, env)
   ]) {
     add(e);
   }
   if (options.probeHttp) {
     const fetchFn = options.fetchImpl ?? fetch;
-    const env = options.sourceEnv ?? process.env;
     for (const slot of options.slots) {
       if (slot.kind !== "openai_compatible") continue;
       const base = slot.base_url.replace(/\/+$/, "");
       const headers = {};
-      const host = new URL(base).hostname.toLowerCase();
-      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
       if (slot.api_key_ref.startsWith("env:")) {
-        const envVar = slot.api_key_ref.slice("env:".length);
-        const secret = env[envVar];
+        const secret = resolveSecretEnvRef(slot.api_key_ref, env);
         if (secret) {
           headers.Authorization = `Bearer ${secret}`;
-        } else if (!isLoopback) {
-          warnings.push(`Skipped /models probe for ${slot.slot_id}: env ${envVar} unset`);
+        } else if (!isLoopbackUrl(base)) {
+          warnings.push(`Skipped /models probe for ${slot.slot_id}: env ${slot.api_key_ref.slice("env:".length)} unset`);
           continue;
         }
       }
@@ -6471,23 +7934,9 @@ async function collectModelCatalog(options) {
 }
 
 // ts/src/adapters/openai-compatible.ts
-import fs5 from "node:fs";
-import path6 from "node:path";
-var MCP_TOOL_NAMES = /* @__PURE__ */ new Set([
-  "propose_plan",
-  "delegate",
-  "ask",
-  "reply",
-  "submit_work",
-  "request_review",
-  "submit_review",
-  "report_bug",
-  "propose_contract_change",
-  "run_verification",
-  "signoff_qa",
-  "write_handoff",
-  "escalate_to_human"
-]);
+import fs10 from "node:fs";
+import path11 from "node:path";
+var MCP_TOOL_NAMES2 = new Set(COLLABORATION_MCP_TOOL_NAMES);
 function buildToolSpecs() {
   const specs = [
     {
@@ -6515,7 +7964,7 @@ function buildToolSpecs() {
       }
     }
   ];
-  for (const name of [...MCP_TOOL_NAMES].sort()) {
+  for (const name of [...MCP_TOOL_NAMES2].sort()) {
     specs.push({
       type: "function",
       function: {
@@ -6552,39 +8001,34 @@ var OpenAICompatibleAdapter = class {
   }
   resolveApiKey() {
     const ref = this.slot.api_key_ref;
-    if (ref.startsWith("env:")) {
-      const varName = ref.slice("env:".length);
-      const val = this.sourceEnv[varName];
-      if (val) return val;
-      const host = new URL(this.slot.base_url).hostname.toLowerCase();
-      if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
-        return "local-no-key";
-      }
-      throw new Error(`Env var "${varName}" is not set for slot "${this.slot.slot_id}"`);
+    if (!ref.startsWith("env:")) {
+      throw new Error(`Unsupported SecretRef scheme for runtime resolution: "${ref}"`);
     }
-    throw new Error(`Unsupported SecretRef scheme for runtime resolution: "${ref}"`);
+    const val = resolveSecretEnvRef(ref, this.sourceEnv);
+    if (val) return val;
+    if (isLoopbackUrl(this.slot.base_url)) return "local-no-key";
+    throw new Error(`Env var "${ref.slice("env:".length)}" is not set for slot "${this.slot.slot_id}"`);
   }
   execWorkspaceTool(name, args, worktree, policy) {
     const rel = normalizePosixRelpath(String(args.path ?? ""));
-    const wtResolved = path6.resolve(worktree);
-    const target = path6.resolve(wtResolved, rel);
-    if (!target.startsWith(wtResolved + path6.sep) && target !== wtResolved) {
+    const wtResolved = path11.resolve(worktree);
+    const target = path11.resolve(wtResolved, rel);
+    if (!target.startsWith(wtResolved + path11.sep) && target !== wtResolved) {
       throw new Error(`Path escapes worktree: ${rel}`);
     }
     if (name === "read_workspace_file") {
-      const content = fs5.readFileSync(target, "utf8");
+      const content = fs10.readFileSync(target, "utf8");
       return {
         resultText: content,
         event: { kind: "tool_call", summary: `read ${rel}`, data: { tool: name, path: rel }, tokens: 0, costUsd: 0 }
       };
     }
-    const inScope = policy.writeScope.some((pat) => matchesScopePattern(rel, pat));
-    const isFrozen = policy.frozenPaths.some((pat) => matchesScopePattern(rel, pat));
-    if (!inScope || isFrozen) {
+    const verdict = evaluateFileChangeApproval([rel], { ...policy, worktreeRoot: wtResolved });
+    if (verdict.decision === "decline") {
       throw new Error(`Write denied outside write_scope or frozen path: ${rel}`);
     }
-    fs5.mkdirSync(path6.dirname(target), { recursive: true });
-    fs5.writeFileSync(target, String(args.content ?? ""), "utf8");
+    fs10.mkdirSync(path11.dirname(target), { recursive: true });
+    fs10.writeFileSync(target, String(args.content ?? ""), "utf8");
     return {
       resultText: JSON.stringify({ ok: true, path: rel }),
       event: { kind: "file_edit", summary: `write ${rel}`, data: { path: rel }, tokens: 0, costUsd: 0 }
@@ -6681,7 +8125,7 @@ var OpenAICompatibleAdapter = class {
               resultText = JSON.stringify({ ok: false, error: String(err) });
               yield { kind: "tool_call", summary: `${fnName} denied`, data: { tool: fnName }, tokens: 0, costUsd: 0 };
             }
-          } else if (MCP_TOOL_NAMES.has(fnName)) {
+          } else if (MCP_TOOL_NAMES2.has(fnName)) {
             const mcpResp = await this.mcpCaller.callTool(ctx.turnToken, fnName, parsedArgs);
             resultText = JSON.stringify(mcpResp);
             yield {
@@ -6724,30 +8168,6 @@ var OpenAICompatibleAdapter = class {
 };
 
 // ts/src/adapters/router.ts
-function parseDynamicSlotId(slotId) {
-  const colonIdx = slotId.indexOf(":");
-  if (colonIdx <= 0) return null;
-  const rawPrefix = slotId.slice(0, colonIdx).trim();
-  const rest = slotId.slice(colonIdx + 1).trim();
-  const slashIdx = rest.indexOf("/");
-  if (slashIdx <= 0) return null;
-  const providerId = rest.slice(0, slashIdx).trim();
-  const modelId = rest.slice(slashIdx + 1).trim();
-  if (!rawPrefix || !providerId || !modelId) return null;
-  const prefixMap = {
-    dsh: "deepseek_harness",
-    deepseek_harness: "deepseek_harness",
-    openai: "openai_compatible",
-    openai_compatible: "openai_compatible",
-    claude: "claude_code",
-    claude_code: "claude_code",
-    codex: "codex_cli",
-    codex_cli: "codex_cli"
-  };
-  const platform = prefixMap[rawPrefix];
-  if (!platform) return null;
-  return { platform, providerId, modelId };
-}
 function buildAdapterForSlot(slot, mcpCaller) {
   if (slot.kind === "mock") {
     return new MockAdapter({ mcpCaller });
@@ -6843,973 +8263,6 @@ var AdapterRouter = class {
   }
 };
 
-// ts/src/runtime/config-store.ts
-import fs10 from "node:fs";
-import os3 from "node:os";
-import path11 from "node:path";
-
-// ts/src/git-plane/recovery.ts
-import fs9 from "node:fs";
-import path10 from "node:path";
-
-// ts/src/git-plane/repo-hygiene.ts
-import fs6 from "node:fs";
-import path7 from "node:path";
-
-// ts/src/git-plane/runner.ts
-import { spawn as spawn4 } from "node:child_process";
-var GitRunner = class {
-  defaultTimeoutSeconds;
-  gitExecutable;
-  committerName;
-  committerEmail;
-  constructor(config = {}) {
-    this.defaultTimeoutSeconds = config.defaultTimeoutSeconds ?? 60;
-    this.gitExecutable = config.gitExecutable ?? "git";
-    this.committerName = config.committerName ?? "AI Team Runtime";
-    this.committerEmail = config.committerEmail ?? "ai-team@local.invalid";
-  }
-  /** Run `git` with argument array (`shell: false`), explicit `cwd`, and `timeout`. */
-  async run(args, options) {
-    const prefix = ["-c", "core.quotepath=false", "-c", "safe.directory=*"];
-    if (options.withIdentity) {
-      prefix.push(
-        "-c",
-        `user.name=${this.committerName}`,
-        "-c",
-        `user.email=${this.committerEmail}`
-      );
-    }
-    const fullArgs = [...prefix, ...args];
-    const timeoutMs = (options.timeoutSeconds ?? this.defaultTimeoutSeconds) * 1e3;
-    const check = options.check ?? true;
-    return new Promise((resolve, reject) => {
-      const child = spawn4(this.gitExecutable, fullArgs, {
-        cwd: options.cwd,
-        shell: false,
-        windowsHide: true,
-        stdio: [options.stdinBytes ? "pipe" : "ignore", "pipe", "pipe"]
-      });
-      const stdoutChunks = [];
-      const stderrChunks = [];
-      let timedOut = false;
-      let settled = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, timeoutMs);
-      child.stdout?.on("data", (chunk) => stdoutChunks.push(chunk));
-      child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
-      child.on("error", (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new GitCommandError(`Failed to spawn git: ${err.message}`, -1, err.message));
-      });
-      child.on("close", (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-        const stderr = Buffer.concat(stderrChunks).toString("utf8");
-        const exitCode = code ?? -1;
-        if (timedOut) {
-          reject(
-            new GitCommandError(
-              `git ${args.join(" ")} timed out after ${timeoutMs / 1e3}s`,
-              -1,
-              stderr
-            )
-          );
-          return;
-        }
-        if (check && exitCode !== 0) {
-          reject(
-            new GitCommandError(
-              `git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim() || stdout.trim()}`,
-              exitCode,
-              stderr
-            )
-          );
-          return;
-        }
-        resolve({ exitCode, stdout, stderr });
-      });
-      if (options.stdinBytes && child.stdin) {
-        child.stdin.on("error", () => {
-        });
-        child.stdin.end(options.stdinBytes);
-      }
-    });
-  }
-  async revParse(cwd, rev) {
-    const res = await this.run(["rev-parse", "--verify", rev], { cwd });
-    return res.stdout.trim();
-  }
-  async isAncestor(cwd, ancestor, descendant) {
-    const res = await this.run(["merge-base", "--is-ancestor", ancestor, descendant], {
-      cwd,
-      check: false
-    });
-    return res.exitCode === 0;
-  }
-};
-
-// ts/src/git-plane/repo-hygiene.ts
-var RUNTIME_DIR_NAME = ".ai_team";
-var EXCLUDE_ENTRY = ".ai_team/";
-async function ensureRuntimeExcluded(repoRoot, runner = new GitRunner()) {
-  const res = await runner.run(["rev-parse", "--git-common-dir"], { cwd: repoRoot });
-  const rawGitDir = res.stdout.trim();
-  const gitDir = path7.isAbsolute(rawGitDir) ? rawGitDir : path7.resolve(repoRoot, rawGitDir);
-  const excludePath = path7.join(gitDir, "info", "exclude");
-  fs6.mkdirSync(path7.dirname(excludePath), { recursive: true });
-  const existing = fs6.existsSync(excludePath) ? fs6.readFileSync(excludePath, "utf8") : "";
-  const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  if (!lines.includes(EXCLUDE_ENTRY) && !lines.includes(RUNTIME_DIR_NAME)) {
-    const prefix = !existing || existing.endsWith("\n") ? "" : "\n";
-    fs6.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
-`, "utf8");
-  }
-  return excludePath;
-}
-async function ensureIntegrationBranch(repoRoot, integrationBranch = "team/integration", runner = new GitRunner()) {
-  const branchRes = await runner.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
-  const sourceBranch = branchRes.stdout.trim();
-  const sourceHeadSha = await runner.revParse(repoRoot, "HEAD");
-  const refName = `refs/heads/${integrationBranch}`;
-  const existing = await runner.run(["rev-parse", "--verify", refName], {
-    cwd: repoRoot,
-    check: false
-  });
-  let integrationSha;
-  if (existing.exitCode === 0) {
-    integrationSha = existing.stdout.trim();
-  } else {
-    await runner.run(["branch", integrationBranch, sourceHeadSha], { cwd: repoRoot });
-    integrationSha = sourceHeadSha;
-  }
-  return { sourceBranch, sourceHeadSha, integrationSha };
-}
-
-// ts/src/git-plane/scope-guard.ts
-import fs7 from "node:fs";
-import path8 from "node:path";
-var ScopeGuard = class {
-  runner;
-  constructor(runner = new GitRunner()) {
-    this.runner = runner;
-  }
-  /** Collect union of tracked diffs and untracked files, normalized & cache-filtered. */
-  async collectChangedFiles(wtPath, baseSha) {
-    const diffRes = await this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath });
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: wtPath
-    });
-    const found = /* @__PURE__ */ new Set();
-    for (const output of [diffRes.stdout, untrackedRes.stdout]) {
-      for (const line of output.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const norm = normalizePosixRelpath(line);
-        if (!isIgnoredControlPath(norm)) {
-          found.add(norm);
-        }
-      }
-    }
-    return [...found].sort();
-  }
-  /** Write a redacted diff + untracked summary under `.ai_team/recovery_snapshots/`. */
-  async exportSnapshot(input) {
-    const diffRes = await this.runner.run(["diff", input.baseSha], {
-      cwd: input.wtPath,
-      check: false
-    });
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: input.wtPath,
-      check: false
-    });
-    const untrackedFiles = untrackedRes.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0 && !isIgnoredControlPath(line)).map((line) => normalizePosixRelpath(line));
-    const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:.]/g, "");
-    const snapDir = path8.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
-    const snapPath = path8.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
-    const headerLines = [
-      `# Recovery Snapshot (${input.reason})`,
-      `# agent_id: ${input.agentId}`,
-      `# base_sha: ${input.baseSha}`,
-      `# out_of_scope: ${(input.outOfScope ?? []).join(", ")}`,
-      `# untracked_files: ${untrackedFiles.join(", ")}`,
-      ""
-    ];
-    const body = redactText(`${headerLines.join("\n")}${diffRes.stdout}`);
-    fs7.mkdirSync(snapDir, { recursive: true });
-    fs7.writeFileSync(snapPath, body, "utf8");
-    return snapPath;
-  }
-  /** Hard-reset and clean an agent worktree back to `targetSha`. */
-  async rollbackWorktree(wtPath, targetSha) {
-    await this.runner.run(["reset", "--hard", targetSha], { cwd: wtPath });
-    await this.runner.run(["clean", "-fd"], { cwd: wtPath });
-  }
-  /** Physically audit worktree modifications against scope; snapshot and rollback on violation. */
-  async auditAndEnforce(input) {
-    const changed = await this.collectChangedFiles(input.wtPath, input.baseSha);
-    const frozenPaths = input.frozenPaths ?? [];
-    const violations = [];
-    for (const relPath of changed) {
-      const inScope = input.writeScope.some((pat) => matchesScopePattern(relPath, pat));
-      const isFrozen = frozenPaths.some((pat) => matchesScopePattern(relPath, pat));
-      if (!inScope || isFrozen) {
-        violations.push(relPath);
-      }
-    }
-    if (violations.length === 0) {
-      return {
-        ok: true,
-        changedFiles: changed,
-        outOfScope: [],
-        snapshotPath: null,
-        resetToSha: null
-      };
-    }
-    const snapPath = await this.exportSnapshot({
-      repoRoot: input.repoRoot,
-      wtPath: input.wtPath,
-      agentId: input.agentId,
-      baseSha: input.baseSha,
-      reason: "scope_violation",
-      outOfScope: violations
-    });
-    await this.rollbackWorktree(input.wtPath, input.lastGreenSha);
-    return {
-      ok: false,
-      changedFiles: changed,
-      outOfScope: violations,
-      snapshotPath: snapPath,
-      resetToSha: input.lastGreenSha
-    };
-  }
-  /** Audit changes physically, then commit in-scope changes and return new HEAD SHA. */
-  async commitVerifiedChanges(input) {
-    const check = await this.auditAndEnforce(input);
-    if (!check.ok) {
-      return { check, newSha: null };
-    }
-    if (check.changedFiles.length === 0) {
-      const headSha = await this.runner.revParse(input.wtPath, "HEAD");
-      return { check, newSha: headSha };
-    }
-    await this.runner.run(["add", "--", ...check.changedFiles], { cwd: input.wtPath });
-    const status = await this.runner.run(["status", "--porcelain"], { cwd: input.wtPath });
-    if (status.stdout.trim().length > 0) {
-      await this.runner.run(["commit", "-m", input.commitMessage], {
-        cwd: input.wtPath,
-        withIdentity: true
-      });
-    }
-    const newSha = await this.runner.revParse(input.wtPath, "HEAD");
-    return { check, newSha };
-  }
-};
-
-// ts/src/git-plane/worktree.ts
-import fs8 from "node:fs";
-import path9 from "node:path";
-var DEFAULT_SHARED_READONLY = [
-  "AGENTS.md",
-  "pyproject.toml",
-  "package.json",
-  "tsconfig.json",
-  ".ai_team/plan.md"
-];
-var DEFAULT_HIDDEN_TEST_DIRS = ["tests", "__tests__"];
-function normalizeFsPath(p) {
-  const resolved = path9.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-function removeDirRecursive(targetDir) {
-  if (!fs8.existsSync(targetDir)) {
-    return;
-  }
-  fs8.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-}
-var WorktreeManager = class {
-  runner;
-  constructor(runner = new GitRunner()) {
-    this.runner = runner;
-  }
-  buildSparsePatterns(writeScope, contractPaths, sharedReadonly = DEFAULT_SHARED_READONLY) {
-    const seen = /* @__PURE__ */ new Set();
-    const patterns = [];
-    for (const raw of [...writeScope, ...contractPaths, ...sharedReadonly]) {
-      const pat = toSparsePattern(raw);
-      if (!seen.has(pat)) {
-        seen.add(pat);
-        patterns.push(pat);
-      }
-    }
-    if (patterns.length === 0) {
-      throw new GitPlaneError("Sparse-checkout pattern list cannot be empty");
-    }
-    return patterns;
-  }
-  /**
-   * Create an isolated agent worktree:
-   * - `write_guard` (default): full source tree visible for seamless compilation/LSP;
-   *   optionally hides `tests/` directories via non-cone sparse negation so devs cannot overfit tests.
-   * - `strict_sparse`: mandatory 4-step sparse-checkout exposing only writeScope + contracts + sharedReadonly.
-   */
-  async createAgentWorktree(repoRoot, options) {
-    const wtPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
-    const branchName = `team/agent-${options.agentId}`;
-    fs8.mkdirSync(path9.dirname(wtPath), { recursive: true });
-    const mode = options.isolationMode ?? "write_guard";
-    const hideTests = options.hideTests ?? false;
-    if (mode === "strict_sparse") {
-      const patterns = this.buildSparsePatterns(
-        options.writeScope,
-        options.contractPaths ?? [],
-        options.sharedReadonly ?? DEFAULT_SHARED_READONLY
-      );
-      await this.runner.run(
-        ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, options.integrationSha],
-        { cwd: repoRoot }
-      );
-      await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
-      await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
-      await this.runner.run(["checkout"], { cwd: wtPath });
-      return { worktreePath: wtPath, branchName };
-    }
-    if (hideTests) {
-      const hiddenDirs = options.hiddenTestDirs ?? DEFAULT_HIDDEN_TEST_DIRS;
-      const patterns = ["/*", ...hiddenDirs.map((dir) => `!/${dir.replace(/^\/+|\/+$/g, "")}/`)];
-      await this.runner.run(
-        ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, options.integrationSha],
-        { cwd: repoRoot }
-      );
-      await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
-      await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
-      await this.runner.run(["checkout"], { cwd: wtPath });
-      return { worktreePath: wtPath, branchName };
-    }
-    await this.runner.run(
-      ["worktree", "add", "-b", branchName, wtPath, options.integrationSha],
-      { cwd: repoRoot }
-    );
-    return { worktreePath: wtPath, branchName };
-  }
-  async syncWorktreeToIntegration(wtPath, integrationSha) {
-    const mergeRes = await this.runner.run(["merge", "--no-edit", integrationSha], {
-      cwd: wtPath,
-      check: false,
-      withIdentity: true
-    });
-    if (mergeRes.exitCode === 0) {
-      return { syncedCleanly: true, conflictFiles: [] };
-    }
-    const conflictRes = await this.runner.run(["diff", "--name-only", "--diff-filter=U"], {
-      cwd: wtPath,
-      check: false
-    });
-    const conflicts = conflictRes.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).map((line) => normalizePosixRelpath(line));
-    return { syncedCleanly: false, conflictFiles: conflicts };
-  }
-  /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
-  async createShadowWorktree(repoRoot, shadowId, targetSha) {
-    const shadowPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
-    fs8.mkdirSync(path9.dirname(shadowPath), { recursive: true });
-    await this.runner.run(["worktree", "add", "--detach", shadowPath, targetSha], {
-      cwd: repoRoot
-    });
-    return shadowPath;
-  }
-  async removeWorktree(repoRoot, wtPath) {
-    const res = await this.runner.run(["worktree", "remove", "--force", wtPath], {
-      cwd: repoRoot,
-      check: false
-    });
-    if (res.exitCode !== 0 && fs8.existsSync(wtPath)) {
-      removeDirRecursive(wtPath);
-    }
-    await this.runner.run(["worktree", "prune"], { cwd: repoRoot, check: false });
-  }
-  async listWorktrees(repoRoot) {
-    const res = await this.runner.run(["worktree", "list", "--porcelain"], { cwd: repoRoot });
-    const entries = [];
-    let current = {};
-    const flush = () => {
-      if (current.path !== void 0) {
-        entries.push({
-          path: current.path,
-          headSha: current.headSha ?? null,
-          branch: current.branch ?? null,
-          detached: Boolean(current.detached),
-          prunable: Boolean(current.prunable)
-        });
-      }
-    };
-    for (const rawLine of res.stdout.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) {
-        flush();
-        current = {};
-        continue;
-      }
-      if (line.startsWith("worktree ")) {
-        flush();
-        current = { path: line.slice("worktree ".length).trim() };
-      } else if (line.startsWith("HEAD ")) {
-        current.headSha = line.slice("HEAD ".length).trim();
-      } else if (line.startsWith("branch ")) {
-        current.branch = line.slice("branch ".length).trim();
-      } else if (line === "detached") {
-        current.detached = true;
-      } else if (line.startsWith("prunable")) {
-        current.prunable = true;
-      }
-    }
-    flush();
-    return entries;
-  }
-  /** Project an agent's tracked diff and untracked files onto a full shadow worktree. */
-  async applyWorktreeChanges(agentWtPath, baseSha, shadowWtPath) {
-    const diffRes = await this.runner.run(["diff", "--binary", baseSha], { cwd: agentWtPath });
-    const conflicts = [];
-    if (diffRes.stdout.trim().length > 0) {
-      const applyRes = await this.runner.run(["apply", "--whitespace=nowarn", "-"], {
-        cwd: shadowWtPath,
-        stdinBytes: Buffer.from(diffRes.stdout, "utf8"),
-        check: false
-      });
-      if (applyRes.exitCode !== 0) {
-        const namesRes = await this.runner.run(["diff", "--name-only", baseSha], {
-          cwd: agentWtPath,
-          check: false
-        });
-        for (const line of namesRes.stdout.split(/\r?\n/)) {
-          if (line.trim()) {
-            conflicts.push(normalizePosixRelpath(line));
-          }
-        }
-        return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
-      }
-    }
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: agentWtPath
-    });
-    for (const raw of untrackedRes.stdout.split(/\r?\n/)) {
-      if (!raw.trim()) continue;
-      const rel = normalizePosixRelpath(raw);
-      if (isIgnoredControlPath(rel)) continue;
-      const src = path9.join(agentWtPath, rel);
-      const dst = path9.join(shadowWtPath, rel);
-      if (fs8.existsSync(dst)) {
-        conflicts.push(rel);
-        continue;
-      }
-      fs8.mkdirSync(path9.dirname(dst), { recursive: true });
-      fs8.copyFileSync(src, dst);
-    }
-    if (conflicts.length > 0) {
-      return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
-    }
-    return { applied: true, conflictFiles: [] };
-  }
-};
-
-// ts/src/git-plane/recovery.ts
-var CrashRecovery = class {
-  repoRoot;
-  store;
-  lock;
-  runner;
-  worktrees;
-  scopeGuard;
-  constructor(options) {
-    this.repoRoot = path10.resolve(options.repoRoot);
-    this.store = options.store;
-    this.lock = options.lock;
-    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
-    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
-    this.scopeGuard = options.scopeGuard ?? new ScopeGuard(this.runner);
-  }
-  /** Execute all 6 deterministic crash recovery steps before serving traffic. */
-  async reconcile(runId) {
-    if (this.lock && !this.lock.isLocked) {
-      this.lock.acquire();
-    }
-    const run = this.store.getRun(runId);
-    const agents = this.store.listAgents(runId);
-    const registeredWts = await this.worktrees.listWorktrees(this.repoRoot);
-    const knownAgentPaths = new Set(
-      agents.filter((a) => a.worktreePath !== null).map((a) => normalizeFsPath(a.worktreePath))
-    );
-    const shadowRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
-    const worktreesRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
-    const shadowRootNorm = normalizeFsPath(shadowRoot);
-    const worktreesRootNorm = normalizeFsPath(worktreesRoot);
-    const cleanedShadows = [];
-    const cleanedOrphans = [];
-    for (const wt of registeredWts) {
-      const wtPath = path10.resolve(wt.path);
-      const wtNorm = normalizeFsPath(wtPath);
-      if (wtNorm.startsWith(`${shadowRootNorm}${path10.sep}`)) {
-        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
-        cleanedShadows.push(wtPath);
-      } else if (wtNorm.startsWith(`${worktreesRootNorm}${path10.sep}`) && !knownAgentPaths.has(wtNorm)) {
-        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
-        cleanedOrphans.push(wtPath);
-      }
-    }
-    if (fs9.existsSync(shadowRoot)) {
-      for (const entry of fs9.readdirSync(shadowRoot, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          const child = path10.resolve(shadowRoot, entry.name);
-          removeDirRecursive(child);
-          cleanedShadows.push(child);
-        }
-      }
-    }
-    if (fs9.existsSync(worktreesRoot)) {
-      for (const entry of fs9.readdirSync(worktreesRoot, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          const child = path10.resolve(worktreesRoot, entry.name);
-          if (!knownAgentPaths.has(normalizeFsPath(child))) {
-            removeDirRecursive(child);
-            cleanedOrphans.push(child);
-          }
-        }
-      }
-    }
-    await this.runner.run(["worktree", "prune"], { cwd: this.repoRoot, check: false });
-    const integrationRef = `refs/heads/${run.integrationBranch}`;
-    const inFlightMerges = this.store.listInFlightMerges(runId);
-    const backfilledMergeIds = [];
-    const requeuedMergeIds = [];
-    for (const entry of inFlightMerges) {
-      const alreadyMerged = await this.runner.isAncestor(
-        this.repoRoot,
-        entry.candidateSha,
-        integrationRef
-      );
-      if (alreadyMerged) {
-        const ticket = this.store.getTicket(entry.ticketId);
-        const headSha = await this.runner.revParse(this.repoRoot, integrationRef);
-        const parentRes = await this.runner.run(["rev-parse", "--verify", `${headSha}^1`], {
-          cwd: this.repoRoot,
-          check: false
-        });
-        const parentSha = parentRes.exitCode === 0 ? parentRes.stdout.trim() : null;
-        let filesChanged = [];
-        let diffStat = "";
-        if (parentSha) {
-          const fRes = await this.runner.run(["diff", "--name-only", parentSha, headSha], {
-            cwd: this.repoRoot,
-            check: false
-          });
-          filesChanged = [
-            ...new Set(
-              fRes.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).map((line) => normalizePosixRelpath(line))
-            )
-          ].sort();
-          const sRes = await this.runner.run(["diff", "--stat", parentSha, headSha], {
-            cwd: this.repoRoot,
-            check: false
-          });
-          diffStat = sRes.stdout.trim();
-        }
-        this.store.completeMergeSuccess({
-          queueId: entry.queueId,
-          mergedSha: headSha,
-          parentSha,
-          summary: ticket.title,
-          rationale: ticket.objective,
-          moduleId: ticket.moduleId,
-          filesChanged,
-          diffStat,
-          actor: "recovery"
-        });
-        backfilledMergeIds.push(entry.queueId);
-      } else {
-        this.store.requeueMerge(
-          entry.queueId,
-          "Recovered in-flight merge entry after crash",
-          "recovery"
-        );
-        requeuedMergeIds.push(entry.queueId);
-      }
-    }
-    const activeAgents = this.store.listAgentsWithActiveTurn(runId);
-    const recoveredAgentIds = [];
-    const snapshotPaths = [];
-    for (const agent of activeAgents) {
-      let snapStr = null;
-      let resetSha = agent.lastGreenSha;
-      if (agent.worktreePath !== null && fs9.existsSync(agent.worktreePath)) {
-        const targetSha = resetSha ?? await this.runner.revParse(agent.worktreePath, "HEAD");
-        resetSha = targetSha;
-        const statusRes = await this.runner.run(["status", "--porcelain"], {
-          cwd: agent.worktreePath,
-          check: false
-        });
-        const headNow = await this.runner.revParse(agent.worktreePath, "HEAD");
-        if (statusRes.stdout.trim().length > 0 || headNow !== targetSha) {
-          snapStr = await this.scopeGuard.exportSnapshot({
-            repoRoot: this.repoRoot,
-            wtPath: agent.worktreePath,
-            agentId: agent.agentId,
-            baseSha: targetSha,
-            reason: "crash_recovery"
-          });
-          snapshotPaths.push(snapStr);
-          await this.scopeGuard.rollbackWorktree(agent.worktreePath, targetSha);
-        }
-      }
-      this.store.reconcileAgentAfterCrash(agent.agentId, snapStr, resetSha, "recovery");
-      recoveredAgentIds.push(agent.agentId);
-    }
-    const report = {
-      runId,
-      cleanedShadows: [...new Set(cleanedShadows)].sort(),
-      cleanedOrphans: [...new Set(cleanedOrphans)].sort(),
-      backfilledMergeIds,
-      requeuedMergeIds,
-      recoveredAgentIds,
-      snapshotPaths
-    };
-    this.store.recordRecoveryCompleted(
-      runId,
-      {
-        runId: report.runId,
-        cleanedShadows: report.cleanedShadows,
-        cleanedOrphans: report.cleanedOrphans,
-        backfilledMergeIds: report.backfilledMergeIds,
-        requeuedMergeIds: report.requeuedMergeIds,
-        recoveredAgentIds: report.recoveredAgentIds,
-        snapshotPaths: report.snapshotPaths
-      },
-      "recovery"
-    );
-    return report;
-  }
-};
-
-// ts/src/git-plane/delivery.ts
-async function isWorkingTreeClean(repoRoot, runner = new GitRunner()) {
-  const res = await runner.run(["status", "--porcelain"], { cwd: repoRoot });
-  return res.stdout.trim() === "";
-}
-async function getRevisionDiff(repoRoot, options) {
-  const runner = options.runner ?? new GitRunner();
-  const maxChars = options.maxChars ?? 12e3;
-  const res = options.parentSha ? await runner.run(["diff", options.parentSha, options.gitSha], { cwd: repoRoot, check: false }) : await runner.run(["show", "--format=", "--stat", options.gitSha], {
-    cwd: repoRoot,
-    check: false
-  });
-  let text = redactText(res.stdout.trim());
-  if (text.length > maxChars) {
-    text = `${text.slice(0, maxChars)}
-... (diff truncated)`;
-  }
-  return text;
-}
-async function deliverToTargetBranch(repoRoot, options) {
-  const runner = options.runner ?? new GitRunner();
-  const integrationBranch = options.integrationBranch ?? "team/integration";
-  if (!await isWorkingTreeClean(repoRoot, runner)) {
-    throw new GitPlaneError(
-      "Target repository working tree is not clean; commit or stash changes before delivery."
-    );
-  }
-  const branchRes = await runner.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
-  const currentBranch = branchRes.stdout.trim();
-  if (currentBranch !== options.targetBranch) {
-    throw new GitPlaneError(
-      `Current branch is "${currentBranch}", expected "${options.targetBranch}" for delivery.`
-    );
-  }
-  const integrationRef = `refs/heads/${integrationBranch}`;
-  await runner.run(
-    [
-      "merge",
-      "--no-ff",
-      integrationRef,
-      "-m",
-      `Deliver ${integrationBranch} into ${options.targetBranch}`
-    ],
-    { cwd: repoRoot, withIdentity: true }
-  );
-  return runner.revParse(repoRoot, "HEAD");
-}
-
-// ts/src/git-plane/merge-gate.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-var MergeGate = class {
-  repoRoot;
-  store;
-  verifier;
-  runner;
-  worktrees;
-  constructor(options) {
-    this.repoRoot = options.repoRoot;
-    this.store = options.store;
-    this.verifier = options.verifier;
-    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
-    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
-  }
-  /** Claim and process the head queued merge entry, or return null if queue/lock idle. */
-  async processNext(runId, options) {
-    const entry = this.store.claimNextMerge(runId);
-    if (entry === null) {
-      return null;
-    }
-    const run = this.store.getRun(runId);
-    if (entry.contractEpoch !== run.contractEpoch) {
-      const reason = `Contract epoch stale: entry=${entry.contractEpoch}, run=${run.contractEpoch}`;
-      this.store.markMergeStale(entry.queueId, reason);
-      return {
-        queueId: entry.queueId,
-        ticketId: entry.ticketId,
-        status: "stale",
-        reason
-      };
-    }
-    const ticket = this.store.getTicket(entry.ticketId);
-    const integrationRef = `refs/heads/${run.integrationBranch}`;
-    const expectedHead = await this.runner.revParse(this.repoRoot, integrationRef);
-    const shadowId = `merge-${randomUUID2().replace(/-/g, "").slice(0, 12)}`;
-    const mergeWt = await this.worktrees.createShadowWorktree(
-      this.repoRoot,
-      shadowId,
-      expectedHead
-    );
-    try {
-      const mergeRes = await this.runner.run(
-        ["merge", "--no-ff", "--no-commit", entry.candidateSha],
-        { cwd: mergeWt, check: false, withIdentity: true }
-      );
-      if (mergeRes.exitCode !== 0) {
-        const errMsg = (mergeRes.stderr || mergeRes.stdout || "merge conflict").trim();
-        this.store.markMergeRejected(entry.queueId, errMsg);
-        return {
-          queueId: entry.queueId,
-          ticketId: entry.ticketId,
-          status: "rejected",
-          reason: "merge_conflict",
-          logTail: errMsg
-        };
-      }
-      const ver = await this.verifier.verifyInDirectory(mergeWt, options.verificationCommand, {
-        testedAgainstRev: entry.basedOnRevId,
-        testedAgainstSha: expectedHead,
-        timeoutSeconds: options.timeoutSeconds ?? 120
-      });
-      if (!ver.passed) {
-        const errMsg = ver.logTail || `Verification failed with exit code ${ver.exitCode}`;
-        this.store.markMergeRejected(entry.queueId, errMsg);
-        return {
-          queueId: entry.queueId,
-          ticketId: entry.ticketId,
-          status: "rejected",
-          reason: "verification_failed",
-          logTail: ver.logTail
-        };
-      }
-      this.store.markMergeMerging(entry.queueId);
-      const mergeHeadCheck = await this.runner.run(["rev-parse", "--verify", "MERGE_HEAD"], {
-        cwd: mergeWt,
-        check: false
-      });
-      if (mergeHeadCheck.exitCode !== 0) {
-        const reason = "Candidate commit contains no new changes relative to integration HEAD";
-        this.store.markMergeRejected(entry.queueId, reason);
-        return {
-          queueId: entry.queueId,
-          ticketId: entry.ticketId,
-          status: "rejected",
-          reason: "already_up_to_date",
-          logTail: reason
-        };
-      }
-      const commitMsg = `Merge ${entry.branchName} (${entry.ticketId}): ${ticket.title}`;
-      await this.runner.run(["commit", "-m", commitMsg], {
-        cwd: mergeWt,
-        withIdentity: true
-      });
-      const mergedSha = await this.runner.revParse(mergeWt, "HEAD");
-      if (options.beforeCasHook) {
-        await options.beforeCasHook();
-      }
-      const casRes = await this.runner.run(
-        ["update-ref", integrationRef, mergedSha, expectedHead],
-        { cwd: this.repoRoot, check: false }
-      );
-      if (casRes.exitCode !== 0) {
-        const reason = `CAS mismatch on ${integrationRef}: expected ${expectedHead}`;
-        this.store.requeueMerge(entry.queueId, reason);
-        return {
-          queueId: entry.queueId,
-          ticketId: entry.ticketId,
-          status: "cas_conflict",
-          reason
-        };
-      }
-      const filesRes = await this.runner.run(["diff", "--name-only", expectedHead, mergedSha], {
-        cwd: this.repoRoot
-      });
-      const filesChanged = [
-        ...new Set(
-          filesRes.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).map((line) => normalizePosixRelpath(line))
-        )
-      ].sort();
-      const statRes = await this.runner.run(["diff", "--stat", expectedHead, mergedSha], {
-        cwd: this.repoRoot
-      });
-      const fixedBugIds = ticket.kind === "bug" ? [ticket.ticketId] : [];
-      const rev = this.store.completeMergeSuccess({
-        queueId: entry.queueId,
-        mergedSha,
-        parentSha: expectedHead,
-        summary: ticket.title,
-        rationale: ticket.objective,
-        moduleId: ticket.moduleId,
-        fixedBugIds,
-        filesChanged,
-        diffStat: statRes.stdout.trim()
-      });
-      return {
-        queueId: entry.queueId,
-        ticketId: entry.ticketId,
-        status: "merged",
-        revId: rev.revId,
-        mergedSha
-      };
-    } finally {
-      await this.worktrees.removeWorktree(this.repoRoot, mergeWt);
-    }
-  }
-};
-
-// ts/src/runtime/config-store.ts
-function deepMergeProfile(base, override) {
-  const merged = { ...base };
-  for (const [key, val] of Object.entries(override)) {
-    if (key === "$schema") continue;
-    if (val !== null && typeof val === "object" && !Array.isArray(val) && merged[key] !== null && typeof merged[key] === "object" && !Array.isArray(merged[key])) {
-      merged[key] = {
-        ...merged[key],
-        ...val
-      };
-    } else {
-      merged[key] = val;
-    }
-  }
-  return merged;
-}
-var LayeredConfigStore = class {
-  userConfigDir;
-  constructor(userConfigDir) {
-    this.userConfigDir = userConfigDir ? path11.resolve(userConfigDir) : path11.resolve(os3.homedir(), RUNTIME_DIR_NAME);
-  }
-  get globalConfigPath() {
-    return path11.join(this.userConfigDir, "config.json");
-  }
-  profilePath(repoRoot) {
-    return path11.join(path11.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
-  }
-  ensureMockSlot(slots) {
-    const validated = slots.map((s) => ExecutorSlotSchema.parse(s));
-    if (!validated.some((s) => s.slot_id === "default-mock")) {
-      return [MockSlotSchema.parse({}), ...validated];
-    }
-    return validated;
-  }
-  loadGlobalConfig() {
-    if (fs10.existsSync(this.globalConfigPath)) {
-      const raw = JSON.parse(fs10.readFileSync(this.globalConfigPath, "utf8"));
-      const parsed = GlobalConfigFileSchema.parse(raw);
-      return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
-    }
-    return GlobalConfigFileSchema.parse({});
-  }
-  saveGlobalConfig(cfg) {
-    const validated = GlobalConfigFileSchema.parse(cfg);
-    const normalized = {
-      ...validated,
-      slots: this.ensureMockSlot(validated.slots)
-    };
-    fs10.mkdirSync(this.userConfigDir, { recursive: true });
-    fs10.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
-`, "utf8");
-    return normalized;
-  }
-  loadProfile(repoRoot) {
-    const globalProfile = this.loadGlobalConfig().profile;
-    if (!repoRoot) return globalProfile;
-    const projPath = this.profilePath(repoRoot);
-    if (!fs10.existsSync(projPath)) return globalProfile;
-    const raw = JSON.parse(fs10.readFileSync(projPath, "utf8"));
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-      throw new Error(`Expected JSON object in ${projPath}`);
-    }
-    const merged = deepMergeProfile(
-      globalProfile,
-      raw
-    );
-    return TeamProfileSchema.parse(merged);
-  }
-  saveProfile(repoRoot, profile) {
-    const validated = TeamProfileSchema.parse(profile);
-    const projPath = this.profilePath(repoRoot);
-    fs10.mkdirSync(path11.dirname(projPath), { recursive: true });
-    fs10.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
-`, "utf8");
-    return validated;
-  }
-  /** Apply a partial profile + optional custom OpenAI-compatible API slots patch to global or project config. */
-  applyPatch(patch, options) {
-    const current = this.loadGlobalConfig();
-    const { custom_api_slots: rawApiSlots, ...profilePatch } = patch;
-    let nextSlots = [...current.slots];
-    if (Array.isArray(rawApiSlots)) {
-      nextSlots = nextSlots.filter((s) => s.kind !== "openai_compatible");
-      for (const item of rawApiSlots) {
-        if (typeof item !== "object" || item === null) continue;
-        const rec = item;
-        nextSlots.push(
-          ExecutorSlotSchema.parse({
-            kind: "openai_compatible",
-            slot_id: rec.slot_id,
-            base_url: rec.base_url,
-            model: rec.model,
-            api_key_ref: rec.api_key_ref
-          })
-        );
-      }
-    }
-    const scope = options?.scope ?? "global";
-    if (scope === "project" && options?.repoRoot) {
-      const mergedProfile = TeamProfileSchema.parse(
-        deepMergeProfile(
-          this.loadProfile(options.repoRoot),
-          profilePatch
-        )
-      );
-      this.saveProfile(options.repoRoot, mergedProfile);
-      return this.saveGlobalConfig({ ...current, slots: nextSlots });
-    }
-    const mergedGlobal = TeamProfileSchema.parse(
-      deepMergeProfile(current.profile, profilePatch)
-    );
-    return this.saveGlobalConfig({ ...current, profile: mergedGlobal, slots: nextSlots });
-  }
-  buildFrozenSnapshot(repoRoot) {
-    const profile = this.loadProfile(repoRoot);
-    const slots = this.loadGlobalConfig().slots;
-    const snapshotJson = redactText(JSON.stringify({ profile, slots }));
-    return { profile, slots, snapshotJson };
-  }
-};
-
 // ts/src/runtime/host-inventory.ts
 import fs11 from "node:fs";
 import os4 from "node:os";
@@ -7864,6 +8317,31 @@ function scanSkillsDir(dir, source, out) {
     }
   }
 }
+var IGNORED_MCP_IDS = /* @__PURE__ */ new Set(["ai_team", "ai-team"]);
+function parseDshYamlMcpBlock(sid, seg) {
+  const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
+  const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
+  const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
+  const argsJsonMatch = /args:\s*(\[[^\r\n]+\])/.exec(seg);
+  let args;
+  if (argsJsonMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(argsJsonMatch[1]);
+      if (Array.isArray(parsed)) args = parsed.map(String);
+    } catch {
+    }
+  }
+  const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
+  return {
+    serverId: sid,
+    transport: isHttp ? "streamable_http" : "stdio",
+    command: cmdMatch?.[1]?.trim(),
+    args,
+    url: urlMatch?.[1]?.trim(),
+    description: "DeepSeek Harness \u5DF2\u5B89\u88C5 MCP",
+    source: "dsh"
+  };
+}
 function scanDshCordisPatchMcps(patchPath, out) {
   if (!fs11.existsSync(patchPath)) return;
   let text;
@@ -7875,64 +8353,26 @@ function scanDshCordisPatchMcps(patchPath, out) {
   const clientRegex = /dsh-mcp-client[\s\S]*?(?=\r?\n-\s+(?:id:|insert:)|$)/g;
   for (const m of text.matchAll(clientRegex)) {
     const seg = m[0];
-    const nameMatch = /serverName:\s*["']?([a-zA-Z0-9_.-]+)["']?/.exec(seg);
-    const sid = nameMatch?.[1]?.trim();
-    if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;
-    const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
-    const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
-    const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
-    const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
-    out.set(sid, {
-      serverId: sid,
-      transport: isHttp ? "streamable_http" : "stdio",
-      command: cmdMatch?.[1]?.trim(),
-      url: urlMatch?.[1]?.trim(),
-      description: "DeepSeek Harness \u5DF2\u5B89\u88C5 MCP",
-      source: "dsh"
-    });
+    const sid = /serverName:\s*["']?([a-zA-Z0-9_.-]+)["']?/.exec(seg)?.[1]?.trim();
+    if (!sid || IGNORED_MCP_IDS.has(sid) || out.has(sid)) continue;
+    out.set(sid, parseDshYamlMcpBlock(sid, seg));
   }
   const mgrMatch = /servers:\s*\r?\n((?:[ \t]+.+\r?\n?)*)/.exec(text);
   if (mgrMatch?.[1]) {
-    const lines = mgrMatch[1].split(/\r?\n/);
     let baseIndent = null;
     let currentId = null;
     let currentBuf = [];
     const flushServer = () => {
-      if (!currentId || currentId === "ai_team" || currentId === "ai-team" || out.has(currentId)) {
-        return;
-      }
-      const seg = currentBuf.join("\n");
-      const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
-      const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
-      const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
-      const argsJsonMatch = /args:\s*(\[[^\r\n]+\])/.exec(seg);
-      let args;
-      if (argsJsonMatch?.[1]) {
-        try {
-          const parsed = JSON.parse(argsJsonMatch[1]);
-          if (Array.isArray(parsed)) args = parsed.map(String);
-        } catch {
-        }
-      }
-      const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
-      out.set(currentId, {
-        serverId: currentId,
-        transport: isHttp ? "streamable_http" : "stdio",
-        command: cmdMatch?.[1]?.trim(),
-        args,
-        url: urlMatch?.[1]?.trim(),
-        description: "DeepSeek Harness \u5DF2\u5B89\u88C5 MCP",
-        source: "dsh"
-      });
+      if (!currentId || IGNORED_MCP_IDS.has(currentId) || out.has(currentId)) return;
+      out.set(currentId, parseDshYamlMcpBlock(currentId, currentBuf.join("\n")));
     };
-    for (const line of lines) {
+    for (const line of mgrMatch[1].split(/\r?\n/)) {
       if (!line.trim() || line.trim().startsWith("#")) continue;
       const indent = line.length - line.trimStart().length;
       if (baseIndent === null) baseIndent = indent;
       if (indent === baseIndent) {
         flushServer();
-        const keyMatch = /^([a-zA-Z0-9_.-]+):\s*$/.exec(line.trim());
-        currentId = keyMatch?.[1] ?? null;
+        currentId = /^([a-zA-Z0-9_.-]+):\s*$/.exec(line.trim())?.[1] ?? null;
         currentBuf = [];
       } else if (currentId) {
         currentBuf.push(line);
@@ -7948,7 +8388,7 @@ function scanClaudeJsonMcps(jsonPath, out) {
     const servers = raw.mcpServers;
     if (!servers || typeof servers !== "object") return;
     for (const [sid, cfg] of Object.entries(servers)) {
-      if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;
+      if (!sid || IGNORED_MCP_IDS.has(sid) || out.has(sid)) continue;
       const rec = typeof cfg === "object" && cfg !== null ? cfg : {};
       const url = typeof rec.url === "string" ? rec.url : void 0;
       const command = typeof rec.command === "string" ? rec.command : void 0;
@@ -8107,33 +8547,20 @@ function discoverHostInventory(options) {
   };
 }
 function discoveredMcpToConfig(srv) {
-  if (srv.transport === "stdio" && srv.command?.trim()) {
-    return {
-      server_id: srv.serverId,
-      transport: "stdio",
-      command: srv.command.trim(),
-      args: [...srv.args ?? []],
-      url: null,
-      env_refs: {},
-      header_refs: {},
-      cwd: null,
-      description: srv.description
-    };
-  }
-  if (srv.transport === "streamable_http" && srv.url?.trim()) {
-    return {
-      server_id: srv.serverId,
-      transport: "streamable_http",
-      command: null,
-      args: [],
-      url: srv.url.trim(),
-      env_refs: {},
-      header_refs: {},
-      cwd: null,
-      description: srv.description
-    };
-  }
-  return null;
+  const isStdio = srv.transport === "stdio" && Boolean(srv.command?.trim());
+  const isHttp = srv.transport === "streamable_http" && Boolean(srv.url?.trim());
+  if (!isStdio && !isHttp) return null;
+  return {
+    server_id: srv.serverId,
+    transport: srv.transport,
+    command: isStdio ? srv.command.trim() : null,
+    args: isStdio ? [...srv.args ?? []] : [],
+    url: isHttp ? srv.url.trim() : null,
+    env_refs: {},
+    header_refs: {},
+    cwd: null,
+    description: srv.description
+  };
 }
 function resolveHostAndRegistryMcps(requestedIds, registeredMcps, options) {
   const byId = new Map(
@@ -8156,20 +8583,249 @@ function resolveHostAndRegistryMcps(requestedIds, registeredMcps, options) {
   return requestedIds.map((id) => byId.get(id)).filter((m) => m !== void 0);
 }
 
+// ts/src/runtime/control-tools.ts
+var CONFIG_PATCH_KEYS = [
+  "roles",
+  "models",
+  "policy",
+  "custom_roles",
+  "mcp_registry",
+  "role_loadouts",
+  "custom_api_slots"
+];
+function extractConfigPatch(args) {
+  const patch = {};
+  for (const key of CONFIG_PATCH_KEYS) {
+    if (args[key] !== void 0) patch[key] = args[key];
+  }
+  return patch;
+}
+var ControlToolService = class {
+  orchestrator;
+  configStore;
+  constructor(orchestrator, configStore) {
+    this.orchestrator = orchestrator;
+    this.configStore = configStore ?? orchestrator.configStore;
+  }
+  async listModels(args = {}) {
+    const cfg = this.configStore.loadGlobalConfig();
+    const cat = await collectModelCatalog({
+      slots: cfg.slots,
+      probeHttp: Boolean(args.probe_http ?? false)
+    });
+    return {
+      ok: true,
+      default_slot_id: cfg.profile.models.default_slot_id,
+      role_overrides: cfg.profile.models.role_overrides,
+      entries: cat.entries,
+      warnings: cat.warnings
+    };
+  }
+  getConfig(args = {}) {
+    const repoRoot = typeof args.repo_root === "string" ? args.repo_root : void 0;
+    const globalCfg = this.configStore.loadGlobalConfig();
+    return {
+      ok: true,
+      config_path: this.configStore.globalConfigPath,
+      profile: this.configStore.loadProfile(repoRoot),
+      slots: globalCfg.slots
+    };
+  }
+  configure(args) {
+    const scope = args.scope === "project" ? "project" : "global";
+    const repoRoot = typeof args.repo_root === "string" ? args.repo_root : void 0;
+    const saved = this.configStore.applyPatch(extractConfigPatch(args), { scope, repoRoot });
+    return {
+      ok: true,
+      scope,
+      config_path: this.configStore.globalConfigPath,
+      profile: saved.profile,
+      slots: saved.slots
+    };
+  }
+  getInventory(args = {}) {
+    const repoRoot = typeof args.repo_root === "string" ? args.repo_root : void 0;
+    const profile = this.configStore.loadProfile(repoRoot);
+    const inv = discoverHostInventory({ repoRoot, registeredMcps: profile.mcp_registry });
+    return { ok: true, ...inv };
+  }
+  async startRun(args, options) {
+    const goal = String(args.goal ?? "").trim();
+    if (!goal) throw new Error("goal is required");
+    const repoRoot = path13.resolve(String(args.repo_root ?? process.cwd()));
+    return this.orchestrator.startRun({
+      goal,
+      repoRoot,
+      verificationCommand: typeof args.verification_command === "string" && args.verification_command.trim() ? args.verification_command.trim() : void 0,
+      autoDrain: Boolean(args.auto_drain ?? options?.defaultAutoDrain ?? true),
+      startHttpMcp: options?.defaultStartHttpMcp ?? true
+    });
+  }
+  getStatus(args = {}) {
+    const runId = typeof args.run_id === "string" ? args.run_id : void 0;
+    if (!runId && !this.orchestrator.getLatestRunId()) return null;
+    return this.orchestrator.getSnapshot(runId);
+  }
+  async decide(args) {
+    const decisionId = String(args.decision_id ?? "").trim();
+    const chosenOption = String(args.chosen_option ?? "").trim();
+    if (!decisionId || !chosenOption) {
+      throw new Error("decision_id and chosen_option are required");
+    }
+    return this.orchestrator.resolveDecision({
+      runId: typeof args.run_id === "string" ? args.run_id : void 0,
+      decisionId,
+      chosenOption,
+      humanGuidance: typeof args.human_guidance === "string" ? args.human_guidance : null,
+      autoDrain: args.auto_drain !== false
+    });
+  }
+  async interject(args) {
+    const threadId = String(args.thread_id ?? "").trim();
+    const content = String(args.content ?? "").trim();
+    if (!threadId || !content) throw new Error("thread_id and content are required");
+    return this.orchestrator.interjectHuman({
+      runId: typeof args.run_id === "string" ? args.run_id : void 0,
+      threadId,
+      content,
+      autoDrain: args.auto_drain === true
+    });
+  }
+  async deliver(args = {}) {
+    return this.orchestrator.deliverToMain(
+      typeof args.run_id === "string" ? args.run_id : void 0
+    );
+  }
+  async getDiff(args) {
+    const runId = typeof args.run_id === "string" ? args.run_id : this.orchestrator.getLatestRunId();
+    const revId = Number(args.rev_id);
+    if (!runId || !Number.isFinite(revId)) throw new Error("run_id and numeric rev_id are required");
+    const diff = await this.orchestrator.getRevisionDiff(runId, revId);
+    return { ok: true, run_id: runId, rev_id: revId, diff };
+  }
+  async controlRun(args) {
+    const action = String(args.action ?? "");
+    const runId = typeof args.run_id === "string" ? args.run_id : void 0;
+    if (action === "pause") return { action, snapshot: await this.orchestrator.pauseRun(runId) };
+    if (action === "resume") {
+      return {
+        action,
+        snapshot: await this.orchestrator.resumeRun(runId, args.auto_drain !== false)
+      };
+    }
+    if (action === "stop") return { action, snapshot: await this.orchestrator.stopRun(runId) };
+    throw new Error(`Unsupported action: ${action} (expected pause | resume | stop)`);
+  }
+};
+
+// ts/src/runtime/loopback-http.ts
+import http2 from "node:http";
+var DEFAULT_MAX_JSON_BODY_BYTES = 1048576;
+var PayloadTooLargeError = class extends Error {
+  constructor(maxBytes) {
+    super(`Payload too large (max ${maxBytes} bytes)`);
+    this.name = "PayloadTooLargeError";
+  }
+};
+function isAllowedLoopbackOrigin(origin) {
+  if (!origin || origin === "null") return true;
+  if (origin.startsWith("file://") || origin.startsWith("app://") || origin.startsWith("dsh://") || origin.startsWith("dsh-app://")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+function sendJson2(res, statusCode, data) {
+  const payload = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload),
+    "Cache-Control": "no-store"
+  });
+  res.end(payload);
+}
+function readJsonBody(req, maxBytes = DEFAULT_MAX_JSON_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        reject(new PayloadTooLargeError(maxBytes));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (aborted) return;
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        resolve(typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+async function bindLoopbackServer(handler, preferredPort) {
+  const tryListen = (port) => new Promise((resolve, reject) => {
+    const server2 = http2.createServer(handler);
+    server2.once("error", reject);
+    server2.listen(port, "127.0.0.1", () => {
+      server2.off("error", reject);
+      resolve(server2);
+    });
+  });
+  let server;
+  try {
+    server = await tryListen(preferredPort);
+  } catch {
+    server = await tryListen(0);
+  }
+  const addr = server.address();
+  if (!addr) {
+    server.close();
+    throw new Error("Failed to bind loopback HTTP server port");
+  }
+  return { server, port: addr.port };
+}
+function closeHttpServer(server) {
+  if (!server) return Promise.resolve();
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+  });
+}
+
 // ts/src/runtime/orchestrator.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
 import fs17 from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
+
+// ts/src/scheduler/context-pack.ts
+import fs13 from "node:fs";
+import os5 from "node:os";
+import path16 from "node:path";
 
 // ts/src/bus/bus-base.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
 import fs12 from "node:fs";
-import path14 from "node:path";
+import path15 from "node:path";
 
 // ts/src/verifier/shadow-verifier.ts
-import { spawn as spawn5 } from "node:child_process";
-import { randomUUID as randomUUID3 } from "node:crypto";
-import path13 from "node:path";
+import { spawn as spawn3 } from "node:child_process";
+import path14 from "node:path";
 var MAX_LOG_TAIL_LINES = 40;
 function parseCommand(command) {
   if (Array.isArray(command)) {
@@ -8231,7 +8887,7 @@ function parseCommand(command) {
   return tokens;
 }
 function sanitizeLog(rawOutput, shadowPath, maxLines = MAX_LOG_TAIL_LINES) {
-  const resolved = path13.resolve(shadowPath);
+  const resolved = path14.resolve(shadowPath);
   const posixResolved = resolved.replace(/\\/g, "/");
   let sanitized = rawOutput.split(resolved).join("<shadow>");
   sanitized = sanitized.split(posixResolved).join("<shadow>");
@@ -8252,7 +8908,7 @@ var ShadowVerifier = class {
     }
     const spec = resolvePortableSpawn(exe, args);
     return new Promise((resolve, reject) => {
-      const child = spawn5(spec.command, [...spec.args], {
+      const child = spawn3(spec.command, [...spec.args], {
         cwd,
         env: { ...process.env, ...spec.envOverlay },
         shell: false,
@@ -8309,7 +8965,7 @@ var ShadowVerifier = class {
       options.timeoutSeconds ?? 120
     );
     return {
-      verificationRef: `V-${randomUUID3().replace(/-/g, "").slice(0, 10)}`,
+      verificationRef: shortId("V", 10),
       testedAgainstRev: options.testedAgainstRev,
       testedAgainstSha: options.testedAgainstSha,
       passed: exitCode === 0 && !timedOut,
@@ -8322,13 +8978,7 @@ var ShadowVerifier = class {
   /** Apply agent changes onto a hidden full shadow worktree and run verification. */
   async verifyAgentChanges(repoRoot, options) {
     const argv = parseCommand(options.command);
-    const shadowId = `verify-${randomUUID3().replace(/-/g, "").slice(0, 12)}`;
-    const shadowPath = await this.worktrees.createShadowWorktree(
-      repoRoot,
-      shadowId,
-      options.integrationSha
-    );
-    try {
+    return this.worktrees.withShadowWorktree(repoRoot, "verify", options.integrationSha, async (shadowPath) => {
       const { applied, conflictFiles } = await this.worktrees.applyWorktreeChanges(
         options.agentWtPath,
         options.agentBaseSha,
@@ -8336,7 +8986,7 @@ var ShadowVerifier = class {
       );
       if (!applied) {
         return {
-          verificationRef: `V-${randomUUID3().replace(/-/g, "").slice(0, 10)}`,
+          verificationRef: shortId("V", 10),
           testedAgainstRev: options.integrationRevId,
           testedAgainstSha: options.integrationSha,
           passed: false,
@@ -8346,25 +8996,17 @@ var ShadowVerifier = class {
           conflictFiles
         };
       }
-      return await this.verifyInDirectory(shadowPath, argv, {
+      return this.verifyInDirectory(shadowPath, argv, {
         testedAgainstRev: options.integrationRevId,
         testedAgainstSha: options.integrationSha,
         timeoutSeconds: options.timeoutSeconds ?? 120
       });
-    } finally {
-      await this.worktrees.removeWorktree(repoRoot, shadowPath);
-    }
+    });
   }
   /** Re-run a bug repro command against latest integration; exit 0 => Auto_Closed_Stale. */
   async checkBugFreshness(repoRoot, options) {
     const argv = parseCommand(options.reproCommand);
-    const shadowId = `freshness-${randomUUID3().replace(/-/g, "").slice(0, 12)}`;
-    const shadowPath = await this.worktrees.createShadowWorktree(
-      repoRoot,
-      shadowId,
-      options.latestIntegrationSha
-    );
-    try {
+    return this.worktrees.withShadowWorktree(repoRoot, "freshness", options.latestIntegrationSha, async (shadowPath) => {
       const { exitCode, output, timedOut } = await this.execCommand(
         argv,
         shadowPath,
@@ -8380,9 +9022,7 @@ var ShadowVerifier = class {
         logTail: sanitizeLog(output, shadowPath),
         timedOut
       };
-    } finally {
-      await this.worktrees.removeWorktree(repoRoot, shadowPath);
-    }
+    });
   }
 };
 
@@ -8399,14 +9039,14 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
     adj.set(edge.waiterAgentId, list);
   }
   const visited = /* @__PURE__ */ new Set();
-  const path22 = [waiterAgentId];
+  const path23 = [waiterAgentId];
   function dfs(node) {
-    path22.push(node);
+    path23.push(node);
     if (node === waiterAgentId) {
-      return [...path22];
+      return [...path23];
     }
     if (visited.has(node)) {
-      path22.pop();
+      path23.pop();
       return null;
     }
     visited.add(node);
@@ -8416,7 +9056,7 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
         return found;
       }
     }
-    path22.pop();
+    path23.pop();
     return null;
   }
   return dfs(targetAgentId);
@@ -8530,7 +9170,7 @@ var BusBase = class {
   onMergeEnqueued;
   onPlanApproved;
   constructor(options) {
-    this.repoRoot = path14.resolve(options.repoRoot);
+    this.repoRoot = path15.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.profile = options.profile;
@@ -8560,31 +9200,34 @@ var BusBase = class {
     return this.defaultVerificationCommand;
   }
   async notifyWake(agentId, reason) {
-    if (this.onWakeAgent) {
-      await this.onWakeAgent(agentId, reason);
-    }
+    if (this.onWakeAgent) await this.onWakeAgent(agentId, reason);
   }
   async notifyMergeEnqueued() {
-    if (this.onMergeEnqueued) {
-      await this.onMergeEnqueued();
-    }
+    if (this.onMergeEnqueued) await this.onMergeEnqueued();
   }
   async currentBaseline() {
     const run = this.store.getRun(this.runId);
     const latestRev = this.store.getLatestRevision(this.runId);
-    const integrationRef = `refs/heads/${run.integrationBranch}`;
-    const integrationSha = await this.runner.revParse(this.repoRoot, integrationRef);
-    return {
-      revId: latestRev?.revId ?? 0,
-      integrationSha,
-      contractEpoch: run.contractEpoch
-    };
+    const integrationSha = await this.runner.revParse(
+      this.repoRoot,
+      `refs/heads/${run.integrationBranch}`
+    );
+    return { revId: latestRev?.revId ?? 0, integrationSha, contractEpoch: run.contractEpoch };
+  }
+  checkRateLimit(callerId) {
+    try {
+      this.rateLimiter.checkAndRecord(callerId);
+      return null;
+    } catch (err) {
+      if (err instanceof RateLimitError) {
+        return { ok: false, code: "RATE_LIMITED", data: { error: err.message }, directive: "CONTINUE" };
+      }
+      throw err;
+    }
   }
   transitionAgent(agentId, targetState, options) {
     const agent = this.store.getAgent(agentId);
-    if (agent.state === targetState) {
-      return agent;
-    }
+    if (agent.state === targetState) return agent;
     validateAgentTransition(agent.state, targetState);
     const token = options?.keepToken ? agent.activeRunToken : options?.activeRunToken ?? null;
     return this.store.setAgentTurnState(agentId, {
@@ -8596,9 +9239,7 @@ var BusBase = class {
   }
   transitionTicket(ticketId, targetState, options) {
     const ticket = this.store.getTicket(ticketId);
-    if (ticket.state !== targetState) {
-      validateTicketTransition(ticket.state, targetState);
-    }
+    if (ticket.state !== targetState) validateTicketTransition(ticket.state, targetState);
     return this.store.updateTicketState(ticketId, {
       state: targetState,
       candidateSha: options?.candidateSha,
@@ -8609,12 +9250,112 @@ var BusBase = class {
       actor: options?.actor ?? "bus"
     });
   }
-  newId(prefix) {
-    return `${prefix}-${randomUUID4().replace(/-/g, "").slice(0, 8)}`;
+  ensureTicketInProgress(ticketId, actor) {
+    const ticket = this.store.getTicket(ticketId);
+    return ticket.state === "Open" ? this.transitionTicket(ticketId, "In_Progress", { actor }) : ticket;
+  }
+  findActiveTicketForAgent(agentId, ticketId) {
+    if (ticketId) return ticketId;
+    const tickets = this.store.listTickets(this.runId, agentId);
+    for (let i = tickets.length - 1; i >= 0; i -= 1) {
+      const t = tickets[i];
+      if (t.state === "In_Progress" || t.state === "Open") return t.ticketId;
+    }
+    return null;
+  }
+  newId(prefix, len = 8) {
+    return shortId(prefix, len);
+  }
+  extractAgentParticipants(messages, extra = []) {
+    const set = new Set(
+      messages.map((m) => m.senderId).filter((id) => id !== "human" && id !== "system")
+    );
+    for (const id of extra) set.add(id);
+    return [...set].sort();
+  }
+  async openThreadAndNotify(input) {
+    const threadId = this.newId("TH");
+    this.store.createThread({
+      threadId,
+      runId: this.runId,
+      kind: input.kind,
+      topic: input.topic,
+      relatedTicketId: input.relatedTicketId ?? null,
+      maxRounds: this.profile.policy.max_debate_rounds,
+      requiredVoters: input.requiredVoters,
+      actor: input.actor ?? input.senderId
+    });
+    this.store.appendMessage({
+      threadId,
+      runId: this.runId,
+      senderId: input.senderId,
+      recipientId: input.recipientId,
+      kind: input.messageKind,
+      stance: input.stance ?? "neutral",
+      content: input.content,
+      basedOnRevId: input.basedOnRevId,
+      commitSha: input.commitSha ?? null
+    });
+    for (const target of input.wakeTargets) {
+      await this.notifyWake(target, input.wakeReason.replace("{threadId}", threadId));
+    }
+    return threadId;
+  }
+  async enqueueTicketForMerge(input) {
+    this.transitionTicket(input.ticketId, "Queued_Merge", {
+      ...input.updateCandidateSha ? { candidateSha: input.candidateSha } : {},
+      actor: input.actor
+    });
+    const entry = this.store.enqueueMerge({
+      runId: this.runId,
+      ticketId: input.ticketId,
+      agentId: input.ownerAgentId,
+      branchName: input.branchName,
+      candidateSha: input.candidateSha,
+      basedOnRevId: input.basedOnRevId,
+      contractEpoch: input.contractEpoch,
+      actor: input.actor
+    });
+    await this.notifyMergeEnqueued();
+    return entry;
+  }
+  recordFailureAndMaybeEscalate(input) {
+    const updated = this.transitionTicket(input.ticketId, "In_Progress", {
+      failureLog: input.failureLog,
+      incrementFails: true,
+      actor: input.actor
+    });
+    const maxRetries = this.profile.policy.max_fix_retries;
+    if (!isFixRetryExceeded(updated.consecutiveFails, maxRetries)) {
+      return { ticket: updated, decisionId: null };
+    }
+    this.transitionTicket(input.ticketId, "Blocked_Human", { actor: "bus" });
+    this.transitionAgent(input.agentId, "Blocked_Human", { actor: "bus" });
+    const decisionId = this.newId("D");
+    this.store.createHumanDecision({
+      decisionId,
+      runId: this.runId,
+      triggerReason: input.triggerReason,
+      targetType: "ticket",
+      targetId: input.ticketId,
+      title: input.title(updated.consecutiveFails, maxRetries, updated),
+      summary: input.summary,
+      options: input.options,
+      evidence: input.evidence(updated),
+      actor: "bus"
+    });
+    return { ticket: updated, decisionId };
+  }
+  async unblockAndWakeAgent(agentId, reason) {
+    const agent = this.store.getAgent(agentId);
+    if (agent.state === "Blocked_Human") {
+      this.transitionAgent(agentId, "Idle", { actor: "human" });
+    }
+    await this.notifyWake(agentId, reason);
   }
   async writeHandoff(input) {
     const relPath = `${RUNTIME_DIR_NAME}/handoffs/${input.callerId}.md`;
-    const fullPath = path14.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${input.callerId}.md`);
+    const fullPath = path15.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${input.callerId}.md`);
     const lines = [
       `# Handoff: ${input.callerId}`,
       "",
@@ -8628,28 +9369,22 @@ var BusBase = class {
       ...(input.openQuestions ?? []).map((q) => `- ${redactText(q)}`),
       ""
     ];
-    fs12.mkdirSync(path14.dirname(fullPath), { recursive: true });
+    fs12.mkdirSync(path15.dirname(fullPath), { recursive: true });
     fs12.writeFileSync(fullPath, lines.join("\n"), "utf8");
     this.store.recordEvent(this.runId, "HandoffSaved", input.callerId, {
       agentId: input.callerId,
       payload: { path: relPath }
     });
-    return {
-      ok: true,
-      code: "HANDOFF_SAVED",
-      data: { path: relPath },
-      directive: "EXIT_TURN"
-    };
+    return { ok: true, code: "HANDOFF_SAVED", data: { path: relPath }, directive: "EXIT_TURN" };
   }
   async escalateToHuman(input) {
     const decisionId = this.newId("D");
-    const targetId = input.targetId ?? input.callerId;
     const decision = this.store.createHumanDecision({
       decisionId,
       runId: this.runId,
       triggerReason: "agent_escalated",
       targetType: input.targetType ?? "agent",
-      targetId,
+      targetId: input.targetId ?? input.callerId,
       title: `Agent ${input.callerId} escalation: ${input.reason}`,
       summary: input.summary,
       options: input.options.length > 0 ? input.options : ["Proceed", "Cancel"],
@@ -8670,1015 +9405,865 @@ var BusBase = class {
   }
 };
 
-// ts/src/bus/work-ops.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
-
 // ts/src/bus/messaging-ops.ts
-var MessagingOpsBus = class extends BusBase {
-  /** Async delegation: create provenance-stamped ticket, wake callee, caller continues. */
-  async delegate(input) {
-    try {
-      this.rateLimiter.checkAndRecord(input.callerId);
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        return { ok: false, code: "RATE_LIMITED", data: { error: err.message }, directive: "CONTINUE" };
-      }
-      throw err;
-    }
-    const targetAgent = this.store.getAgent(input.toAgent);
-    const { revId, integrationSha, contractEpoch } = await this.currentBaseline();
-    const ticketId = this.newId("T");
-    const threadId = this.newId("TH");
-    const fullObjective = input.expectedArtifact ? `${input.objective}
+async function handleDelegate(bus, input) {
+  const limited = bus.checkRateLimit(input.callerId);
+  if (limited) return limited;
+  const targetAgent = bus.store.getAgent(input.toAgent);
+  const { revId, integrationSha, contractEpoch } = await bus.currentBaseline();
+  const ticketId = bus.newId("T");
+  const fullObjective = input.expectedArtifact ? `${input.objective}
 Expected artifact: ${input.expectedArtifact}` : input.objective;
-    this.store.createTicket({
-      ticketId,
-      runId: this.runId,
-      kind: "feature",
-      title: input.title,
-      objective: fullObjective,
-      moduleId: input.moduleId ?? targetAgent.moduleId,
-      creatorAgentId: input.callerId,
-      assigneeAgentId: input.toAgent,
-      basedOnRevId: revId,
-      basedOnSha: integrationSha,
-      contractEpoch,
-      state: "Open",
-      actor: input.callerId
-    });
-    this.transitionTicket(ticketId, "In_Progress", { actor: input.callerId });
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
+  bus.store.createTicket({
+    ticketId,
+    runId: bus.runId,
+    kind: "feature",
+    title: input.title,
+    objective: fullObjective,
+    moduleId: input.moduleId ?? targetAgent.moduleId,
+    creatorAgentId: input.callerId,
+    assigneeAgentId: input.toAgent,
+    basedOnRevId: revId,
+    basedOnSha: integrationSha,
+    contractEpoch,
+    state: "Open",
+    actor: input.callerId
+  });
+  bus.transitionTicket(ticketId, "In_Progress", { actor: input.callerId });
+  const threadId = await bus.openThreadAndNotify({
+    kind: "question",
+    topic: `Delegated: ${input.title}`,
+    relatedTicketId: ticketId,
+    senderId: input.callerId,
+    recipientId: input.toAgent,
+    messageKind: "delegate",
+    stance: "proposal",
+    content: `[${ticketId}] ${input.title}: ${fullObjective}`,
+    basedOnRevId: revId,
+    wakeTargets: [input.toAgent],
+    wakeReason: `delegated:${ticketId}`
+  });
+  return {
+    ok: true,
+    code: "DELEGATED",
+    data: { ticket_id: ticketId, thread_id: threadId, based_on_rev: revId },
+    directive: "CONTINUE"
+  };
+}
+async function handleAsk(bus, input) {
+  const limited = bus.checkRateLimit(input.callerId);
+  if (limited) return limited;
+  bus.store.getAgent(input.toAgent);
+  const { revId } = await bus.currentBaseline();
+  let tid;
+  if (!input.threadId) {
+    tid = bus.newId("TH");
+    bus.store.createThread({
+      threadId: tid,
+      runId: bus.runId,
       kind: "question",
-      topic: `Delegated: ${input.title}`,
-      relatedTicketId: ticketId,
-      maxRounds: this.profile.policy.max_debate_rounds,
+      topic: input.question.slice(0, 120),
+      maxRounds: bus.profile.policy.max_debate_rounds,
       actor: input.callerId
     });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: input.toAgent,
-      kind: "delegate",
-      stance: "proposal",
-      content: `[${ticketId}] ${input.title}: ${fullObjective}`,
-      basedOnRevId: revId
-    });
-    await this.notifyWake(input.toAgent, `delegated:${ticketId}`);
-    return {
-      ok: true,
-      code: "DELEGATED",
-      data: { ticket_id: ticketId, thread_id: threadId, based_on_rev: revId },
-      directive: "CONTINUE"
-    };
+  } else {
+    tid = bus.store.getThread(input.threadId).threadId;
   }
-  /** Sync inquiry: run DFS cycle check, record wait edge, wake callee, return SUSPEND_NOW. */
-  async ask(input) {
-    try {
-      this.rateLimiter.checkAndRecord(input.callerId);
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        return { ok: false, code: "RATE_LIMITED", data: { error: err.message }, directive: "CONTINUE" };
-      }
-      throw err;
+  const activeEdges = bus.store.listActiveWaitEdges(bus.runId);
+  const cycle = detectWaitCycle(activeEdges, input.callerId, input.toAgent);
+  if (cycle !== null) {
+    const cycleSet = new Set(cycle);
+    const deadlockedEdgeIds = activeEdges.filter((e) => cycleSet.has(e.waiterAgentId) && cycleSet.has(e.targetAgentId)).map((e) => e.edgeId);
+    bus.store.markWaitEdgesState(bus.runId, deadlockedEdgeIds, "deadlocked", "bus");
+    for (const member of [...cycleSet].sort()) {
+      bus.transitionAgent(member, "Blocked_Human", { actor: "bus" });
     }
-    this.store.getAgent(input.toAgent);
-    const { revId } = await this.currentBaseline();
-    let tid;
-    if (!input.threadId) {
-      tid = this.newId("TH");
-      this.store.createThread({
-        threadId: tid,
-        runId: this.runId,
-        kind: "question",
-        topic: input.question.slice(0, 120),
-        maxRounds: this.profile.policy.max_debate_rounds,
-        actor: input.callerId
-      });
-    } else {
-      tid = this.store.getThread(input.threadId).threadId;
-    }
-    const activeEdges = this.store.listActiveWaitEdges(this.runId);
-    const cycle = detectWaitCycle(activeEdges, input.callerId, input.toAgent);
-    if (cycle !== null) {
-      const cycleSet = new Set(cycle);
-      const deadlockedEdgeIds = activeEdges.filter((e) => cycleSet.has(e.waiterAgentId) && cycleSet.has(e.targetAgentId)).map((e) => e.edgeId);
-      this.store.markWaitEdgesState(this.runId, deadlockedEdgeIds, "deadlocked", "bus");
-      for (const member of [...cycleSet].sort()) {
-        this.transitionAgent(member, "Blocked_Human", { actor: "bus" });
-      }
-      const decisionId = this.newId("D");
-      this.store.createHumanDecision({
-        decisionId,
-        runId: this.runId,
-        triggerReason: "deadlock_detected",
-        targetType: "thread",
-        targetId: tid,
-        title: `Deadlock detected: ${cycle.join(" -> ")}`,
-        summary: `Synchronous wait cycle detected when ${input.callerId} asked ${input.toAgent}.`,
-        options: ["break_cycle_prioritize_caller", "reply_both_with_guidance"],
-        evidence: { cycle: [...cycle], thread_id: tid, question: input.question },
-        actor: "bus"
-      });
-      return {
-        ok: false,
-        code: "DEADLOCK_ESCALATED",
-        data: { cycle: [...cycle], decision_id: decisionId, thread_id: tid },
-        directive: "SUSPEND_NOW_WRITE_HANDOFF"
-      };
-    }
-    this.store.insertWaitEdge({
-      runId: this.runId,
-      waiterAgentId: input.callerId,
-      targetAgentId: input.toAgent,
-      threadId: tid,
-      actor: input.callerId
+    const decisionId = bus.newId("D");
+    bus.store.createHumanDecision({
+      decisionId,
+      runId: bus.runId,
+      triggerReason: "deadlock_detected",
+      targetType: "thread",
+      targetId: tid,
+      title: `Deadlock detected: ${cycle.join(" -> ")}`,
+      summary: `Synchronous wait cycle detected when ${input.callerId} asked ${input.toAgent}.`,
+      options: ["break_cycle_prioritize_caller", "reply_both_with_guidance"],
+      evidence: { cycle: [...cycle], thread_id: tid, question: input.question },
+      actor: "bus"
     });
-    this.store.appendMessage({
-      threadId: tid,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: input.toAgent,
-      kind: "ask",
-      stance: "neutral",
-      content: input.question,
-      basedOnRevId: revId
-    });
-    this.transitionAgent(input.callerId, "Waiting", { actor: input.callerId });
-    await this.notifyWake(input.toAgent, `asked:${tid}`);
     return {
-      ok: true,
-      code: "WAIT_REGISTERED",
-      data: { thread_id: tid, waiting_on: input.toAgent, based_on_rev: revId },
+      ok: false,
+      code: "DEADLOCK_ESCALATED",
+      data: { cycle: [...cycle], decision_id: decisionId, thread_id: tid },
       directive: "SUSPEND_NOW_WRITE_HANDOFF"
     };
   }
-  /** Post reply, enforce debate round circuit breaker, resolve waits, and wake waiters. */
-  async reply(input) {
-    const stance = input.stance ?? "neutral";
-    const thread = this.store.getThread(input.threadId);
-    const existingMsgs = this.store.listThreadMessages(input.threadId);
-    const { revId } = await this.currentBaseline();
-    const increment = shouldIncrementDebateRound(existingMsgs, input.callerId, stance);
-    const newRound = thread.debateRound + (increment ? 1 : 0);
-    const votes = { ...thread.votes };
-    if (stance === "agree" || stance === "disagree") {
-      votes[input.callerId] = stance;
+  bus.store.insertWaitEdge({
+    runId: bus.runId,
+    waiterAgentId: input.callerId,
+    targetAgentId: input.toAgent,
+    threadId: tid,
+    actor: input.callerId
+  });
+  bus.store.appendMessage({
+    threadId: tid,
+    runId: bus.runId,
+    senderId: input.callerId,
+    recipientId: input.toAgent,
+    kind: "ask",
+    stance: "neutral",
+    content: input.question,
+    basedOnRevId: revId
+  });
+  bus.transitionAgent(input.callerId, "Waiting", { actor: input.callerId });
+  await bus.notifyWake(input.toAgent, `asked:${tid}`);
+  return {
+    ok: true,
+    code: "WAIT_REGISTERED",
+    data: { thread_id: tid, waiting_on: input.toAgent, based_on_rev: revId },
+    directive: "SUSPEND_NOW_WRITE_HANDOFF"
+  };
+}
+async function handleReply(bus, input) {
+  const stance = input.stance ?? "neutral";
+  const thread = bus.store.getThread(input.threadId);
+  const existingMsgs = bus.store.listThreadMessages(input.threadId);
+  const { revId } = await bus.currentBaseline();
+  const newRound = thread.debateRound + (shouldIncrementDebateRound(existingMsgs, input.callerId, stance) ? 1 : 0);
+  const votes = { ...thread.votes };
+  if (stance === "agree" || stance === "disagree") votes[input.callerId] = stance;
+  bus.store.appendMessage({
+    threadId: input.threadId,
+    runId: bus.runId,
+    senderId: input.callerId,
+    recipientId: null,
+    kind: "reply",
+    stance,
+    content: input.content,
+    basedOnRevId: revId,
+    commitSha: input.commitSha ?? null
+  });
+  if (stance === "disagree" && newRound >= thread.maxRounds) {
+    bus.store.updateThread(input.threadId, { state: "Escalated_Human", debateRound: newRound, votes });
+    const participants = bus.extractAgentParticipants(existingMsgs, [input.callerId]);
+    for (const aid of participants) {
+      const ag = bus.store.getAgent(aid);
+      if (ag.state === "Working" || ag.state === "Waiting") {
+        bus.transitionAgent(aid, "Blocked_Human", { actor: "bus" });
+      }
     }
-    this.store.appendMessage({
-      threadId: input.threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: null,
-      kind: "reply",
-      stance,
-      content: input.content,
-      basedOnRevId: revId,
-      commitSha: input.commitSha ?? null
+    const decisionId = bus.newId("D");
+    bus.store.createHumanDecision({
+      decisionId,
+      runId: bus.runId,
+      triggerReason: "debate_exceeded",
+      targetType: "thread",
+      targetId: input.threadId,
+      title: `Debate limit reached (${newRound}/${thread.maxRounds}): ${thread.topic}`,
+      summary: `Thread ${input.threadId} did not converge after ${newRound} disagreement rounds.`,
+      options: ["adopt_option_a", "adopt_option_b", "human_ruling", "grant_two_more_rounds"],
+      evidence: {
+        thread_id: input.threadId,
+        debate_round: newRound,
+        max_rounds: thread.maxRounds,
+        participants
+      },
+      actor: "bus"
     });
-    if (stance === "disagree" && newRound >= thread.maxRounds) {
-      this.store.updateThread(input.threadId, {
-        state: "Escalated_Human",
-        debateRound: newRound,
-        votes
-      });
-      const participants = new Set(
-        existingMsgs.map((m) => m.senderId).filter((id) => id !== "human" && id !== "system")
-      );
-      participants.add(input.callerId);
-      for (const aid of [...participants].sort()) {
-        const ag = this.store.getAgent(aid);
-        if (ag.state === "Working" || ag.state === "Waiting") {
-          this.transitionAgent(aid, "Blocked_Human", { actor: "bus" });
-        }
-      }
-      const decisionId = this.newId("D");
-      this.store.createHumanDecision({
-        decisionId,
-        runId: this.runId,
-        triggerReason: "debate_exceeded",
-        targetType: "thread",
-        targetId: input.threadId,
-        title: `Debate limit reached (${newRound}/${thread.maxRounds}): ${thread.topic}`,
-        summary: `Thread ${input.threadId} did not converge after ${newRound} disagreement rounds.`,
-        options: ["adopt_option_a", "adopt_option_b", "human_ruling", "grant_two_more_rounds"],
-        evidence: {
-          thread_id: input.threadId,
-          debate_round: newRound,
-          max_rounds: thread.maxRounds,
-          participants: [...participants].sort()
-        },
-        actor: "bus"
-      });
-      return {
-        ok: true,
-        code: "DEBATE_ESCALATED",
-        data: {
-          thread_id: input.threadId,
-          debate_round: newRound,
-          max_rounds: thread.maxRounds,
-          decision_id: decisionId
-        },
-        directive: "SUSPEND_NOW_WRITE_HANDOFF"
-      };
-    }
-    let newState = thread.state;
-    if (stance === "agree" && thread.requiredVoters.length > 0 && thread.requiredVoters.every((v) => votes[v] === "agree")) {
-      newState = "Consensus";
-    }
-    this.store.updateThread(input.threadId, { state: newState, debateRound: newRound, votes });
-    const resolvedEdges = this.store.resolveWaitEdgesForThread(
-      this.runId,
-      input.threadId,
-      input.callerId,
-      input.callerId
-    );
-    const woken = [];
-    for (const edge of resolvedEdges) {
-      const remaining = this.store.listAgentActiveWaits(this.runId, edge.waiterAgentId);
-      if (remaining.length === 0) {
-        const waiter = this.store.getAgent(edge.waiterAgentId);
-        if (waiter.state === "Waiting") {
-          this.transitionAgent(edge.waiterAgentId, "Idle", { actor: "bus" });
-        }
-        await this.notifyWake(edge.waiterAgentId, `replied:${input.threadId}`);
-        woken.push(edge.waiterAgentId);
-      }
-    }
     return {
       ok: true,
-      code: "REPLIED",
+      code: "DEBATE_ESCALATED",
       data: {
         thread_id: input.threadId,
         debate_round: newRound,
         max_rounds: thread.maxRounds,
-        thread_state: newState,
-        woken_agents: woken
+        decision_id: decisionId
       },
-      directive: "CONTINUE"
+      directive: "SUSPEND_NOW_WRITE_HANDOFF"
     };
   }
-  /** Open a contract consensus thread requiring architect + affected module owners. */
-  async proposeContractChange(input) {
-    const { revId } = await this.currentBaseline();
-    const agents = this.store.listAgents(this.runId);
-    const affectedSet = new Set(input.affectedModules);
-    const voters = [
-      ...new Set(
-        agents.filter((a) => a.role === "architect" || a.moduleId !== null && affectedSet.has(a.moduleId)).map((a) => a.agentId)
-      )
-    ].sort();
-    const threadId = this.newId("TH");
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
-      kind: "contract_consensus",
-      topic: `Contract change: ${input.contractPath}`,
-      maxRounds: this.profile.policy.max_debate_rounds,
-      requiredVoters: voters,
-      actor: input.callerId
-    });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: null,
-      kind: "contract",
-      stance: "proposal",
-      content: `${input.contractPath}: ${input.diffSummary}
-Rationale: ${input.rationale}`,
-      basedOnRevId: revId
-    });
-    for (const voter of voters) {
-      if (voter !== input.callerId) {
-        await this.notifyWake(voter, `contract_proposal:${threadId}`);
+  const reachedConsensus = stance === "agree" && thread.requiredVoters.length > 0 && thread.requiredVoters.every((v) => votes[v] === "agree");
+  const newState = reachedConsensus ? "Consensus" : thread.state;
+  bus.store.updateThread(input.threadId, { state: newState, debateRound: newRound, votes });
+  const resolvedEdges = bus.store.resolveWaitEdgesForThread(
+    bus.runId,
+    input.threadId,
+    input.callerId,
+    input.callerId
+  );
+  const woken = [];
+  for (const edge of resolvedEdges) {
+    if (bus.store.listAgentActiveWaits(bus.runId, edge.waiterAgentId).length === 0) {
+      if (bus.store.getAgent(edge.waiterAgentId).state === "Waiting") {
+        bus.transitionAgent(edge.waiterAgentId, "Idle", { actor: "bus" });
       }
-    }
-    return {
-      ok: true,
-      code: "CONTRACT_PROPOSAL_OPENED",
-      data: { thread_id: threadId, required_voters: voters, based_on_rev: revId },
-      directive: "CONTINUE"
-    };
-  }
-  /** Allow human developer to interject in any thread and wake active participants. */
-  async interjectHuman(threadId, content) {
-    this.store.getThread(threadId);
-    const msgs = this.store.listThreadMessages(threadId);
-    const { revId } = await this.currentBaseline();
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: "human",
-      recipientId: null,
-      kind: "human_interject",
-      stance: "neutral",
-      content,
-      basedOnRevId: revId
-    });
-    const participants = [
-      ...new Set(msgs.map((m) => m.senderId).filter((id) => id !== "human" && id !== "system"))
-    ].sort();
-    for (const agentId of participants) {
-      await this.notifyWake(agentId, `human_interject:${threadId}`);
+      await bus.notifyWake(edge.waiterAgentId, `replied:${input.threadId}`);
+      woken.push(edge.waiterAgentId);
     }
   }
-};
-
-// ts/src/bus/work-ops.ts
-function defaultFrozenPathsForRole(role) {
-  if (role === "developer") return ["contracts/**", "tests/**"];
-  if (role === "qa") return ["src/**", "contracts/**"];
-  if (role === "reviewer") return ["**"];
-  if (role === "architect") return ["src/**", "tests/**"];
-  return ["contracts/**", "tests/**"];
+  return {
+    ok: true,
+    code: "REPLIED",
+    data: {
+      thread_id: input.threadId,
+      debate_round: newRound,
+      max_rounds: thread.maxRounds,
+      thread_state: newState,
+      woken_agents: woken
+    },
+    directive: "CONTINUE"
+  };
 }
-var WorkOpsBus = class extends MessagingOpsBus {
-  /** Register dynamic repository modules with static overlap rejection before approval/spawning. */
-  async proposePlan(input) {
-    const caller = this.store.getAgent(input.callerId);
-    if (caller.role !== "architect") {
-      return {
-        ok: false,
-        code: "FORBIDDEN_ROLE",
-        data: { error: "Only the architect role may call propose_plan." },
-        directive: "CONTINUE"
-      };
-    }
-    if (input.modules.length === 0) {
-      return {
-        ok: false,
-        code: "EMPTY_PLAN",
-        data: { error: "At least one module must be proposed." },
-        directive: "CONTINUE"
-      };
-    }
-    const normalizedModules = input.modules.map((mod) => ({
-      moduleId: String(mod.module_id).trim(),
-      name: String(mod.name).trim(),
-      writeScope: (mod.write_scope ?? []).map((p) => normalizePosixRelpath(String(p))),
-      contractPaths: (mod.contract_paths ?? []).map((p) => normalizePosixRelpath(String(p))),
-      dependsOn: (mod.depends_on ?? []).map((d) => String(d).trim()).filter(Boolean)
-    }));
-    const overlaps = detectScopeOverlaps(normalizedModules);
-    if (overlaps.length > 0) {
-      return {
-        ok: false,
-        code: "MODULE_SCOPE_OVERLAP",
-        data: {
-          error: "Proposed modules have overlapping write_scope boundaries; assign disjoint paths.",
-          overlaps
-        },
-        directive: "CONTINUE"
-      };
-    }
-    if (this.profile.policy.hide_tests_from_devs) {
-      const forbiddenTestScopes = normalizedModules.flatMap(
-        (m) => m.writeScope.filter((p) => p === "tests" || p.startsWith("tests/")).map((p) => `${m.moduleId}:${p}`)
-      );
-      if (forbiddenTestScopes.length > 0) {
-        return {
-          ok: false,
-          code: "FROZEN_TESTS_IN_DEV_SCOPE",
-          data: {
-            error: "tests/** is hidden and frozen for developers (managed by hidden Shadow Verification & independent QA). Remove tests/** from developer write_scope and resubmit propose_plan.",
-            forbidden: forbiddenTestScopes
-          },
-          directive: "CONTINUE"
-        };
-      }
-    }
-    const serializedModules = [];
-    for (const mod of normalizedModules) {
-      this.store.upsertModule({
-        runId: this.runId,
-        moduleId: mod.moduleId,
-        name: mod.name,
-        writeScope: mod.writeScope,
-        contractPaths: mod.contractPaths,
-        dependsOn: mod.dependsOn,
-        actor: input.callerId
-      });
-      serializedModules.push({
-        module_id: mod.moduleId,
-        name: mod.name,
-        write_scope: mod.writeScope,
-        contract_paths: mod.contractPaths,
-        depends_on: mod.dependsOn
-      });
-    }
-    if (input.verificationCommand) {
-      this.setDefaultVerificationCommand(input.verificationCommand);
-    }
-    const ticketsList = [...input.initialTickets ?? []];
-    const { revId } = await this.currentBaseline();
-    this.store.recordEvent(this.runId, "PlanProposed", input.callerId, {
-      agentId: input.callerId,
-      revId,
-      payload: {
-        summary: input.summary,
-        modules: serializedModules,
-        initial_tickets: ticketsList,
-        verification_command: input.verificationCommand ?? null
-      }
-    });
-    if (this.profile.policy.require_plan_approval) {
-      const decisionId = `D-PLAN-${randomUUID5().replace(/-/g, "").slice(0, 6)}`;
-      this.store.updateRunStatus(this.runId, "awaiting_plan", input.callerId);
-      this.store.createHumanDecision({
-        decisionId,
-        runId: this.runId,
-        triggerReason: "plan_approval",
-        targetType: "run",
-        targetId: this.runId,
-        title: "Approve Architecture & Dynamic Module Plan",
-        summary: input.summary,
-        options: ["approve_plan", "reject_plan"],
-        evidence: {
-          modules: serializedModules,
-          initial_tickets: ticketsList
-        },
-        actor: input.callerId
-      });
-      return {
-        ok: true,
-        code: "PLAN_AWAITING_APPROVAL",
-        data: {
-          decision_id: decisionId,
-          modules: normalizedModules.map((m) => m.moduleId)
-        },
-        directive: "SUSPEND_NOW_WRITE_HANDOFF"
-      };
-    }
-    const spawned = this.onPlanApproved ? await this.onPlanApproved(ticketsList) : [];
-    return {
-      ok: true,
-      code: "PLAN_APPROVED_SPAWNED",
-      data: {
-        modules: normalizedModules.map((m) => m.moduleId),
-        spawned_agents: [...spawned]
-      },
-      directive: "CONTINUE"
-    };
+async function handleProposeContractChange(bus, input) {
+  const { revId } = await bus.currentBaseline();
+  const affectedSet = new Set(input.affectedModules);
+  const voters = [
+    ...new Set(
+      bus.store.listAgents(bus.runId).filter((a) => a.role === "architect" || a.moduleId !== null && affectedSet.has(a.moduleId)).map((a) => a.agentId)
+    )
+  ].sort();
+  const threadId = await bus.openThreadAndNotify({
+    kind: "contract_consensus",
+    topic: `Contract change: ${input.contractPath}`,
+    requiredVoters: voters,
+    senderId: input.callerId,
+    recipientId: null,
+    messageKind: "contract",
+    stance: "proposal",
+    content: `${input.contractPath}: ${input.diffSummary}
+Rationale: ${input.rationale}`,
+    basedOnRevId: revId,
+    wakeTargets: voters.filter((v) => v !== input.callerId),
+    wakeReason: "contract_proposal:{threadId}"
+  });
+  return {
+    ok: true,
+    code: "CONTRACT_PROPOSAL_OPENED",
+    data: { thread_id: threadId, required_voters: voters, based_on_rev: revId },
+    directive: "CONTINUE"
+  };
+}
+async function handleInterjectHuman(bus, threadId, content) {
+  bus.store.getThread(threadId);
+  const msgs = bus.store.listThreadMessages(threadId);
+  const { revId } = await bus.currentBaseline();
+  bus.store.appendMessage({
+    threadId,
+    runId: bus.runId,
+    senderId: "human",
+    recipientId: null,
+    kind: "human_interject",
+    stance: "neutral",
+    content,
+    basedOnRevId: revId
+  });
+  for (const agentId of bus.extractAgentParticipants(msgs)) {
+    await bus.notifyWake(agentId, `human_interject:${threadId}`);
   }
-  findActiveTicketForAgent(agentId, ticketId) {
-    if (ticketId) return ticketId;
-    const tickets = this.store.listTickets(this.runId, agentId);
-    for (let i = tickets.length - 1; i >= 0; i -= 1) {
-      const t = tickets[i];
-      if (t.state === "In_Progress" || t.state === "Open") {
-        return t.ticketId;
-      }
-    }
-    return null;
-  }
-  async runVerification(input) {
-    const agent = this.store.getAgent(input.callerId);
-    if (!agent.worktreePath) {
-      return {
-        ok: false,
-        code: "NO_WORKTREE",
-        data: { error: `Agent ${input.callerId} has no assigned worktree` },
-        directive: "CONTINUE"
-      };
-    }
-    const { revId, integrationSha } = await this.currentBaseline();
-    const baseSha = agent.lastGreenSha ?? integrationSha;
-    const cmd = input.command ?? this.defaultVerificationCommand;
-    const ver = await this.verifier.verifyAgentChanges(this.repoRoot, {
-      integrationSha,
-      integrationRevId: revId,
-      agentWtPath: agent.worktreePath,
-      agentBaseSha: baseSha,
-      command: cmd,
-      timeoutSeconds: this.profile.policy.turn_timeout_seconds
-    });
-    this.store.recordEvent(
-      this.runId,
-      ver.passed ? "VerificationPassed" : "VerificationFailed",
-      input.callerId,
-      {
-        agentId: input.callerId,
-        revId,
-        payload: {
-          verification_ref: ver.verificationRef,
-          mode: input.mode ?? "unit",
-          exit_code: ver.exitCode,
-          timed_out: ver.timedOut
-        }
-      }
-    );
-    if (ver.passed) {
-      return {
-        ok: true,
-        code: "VERIFY_PASSED",
-        data: {
-          verification_ref: ver.verificationRef,
-          tested_against_rev: ver.testedAgainstRev,
-          exit_code: ver.exitCode,
-          log_tail: ver.logTail
-        },
-        directive: "CONTINUE"
-      };
-    }
-    const activeTid = this.findActiveTicketForAgent(input.callerId, input.ticketId);
-    if (activeTid) {
-      let ticket = this.store.getTicket(activeTid);
-      if (ticket.state === "Open") {
-        ticket = this.transitionTicket(activeTid, "In_Progress", { actor: input.callerId });
-      }
-      if (ticket.state === "In_Progress") {
-        ticket = this.transitionTicket(activeTid, "In_Progress", {
-          failureLog: ver.logTail,
-          incrementFails: true,
-          actor: input.callerId
-        });
-        if (isFixRetryExceeded(ticket.consecutiveFails, this.profile.policy.max_fix_retries)) {
-          this.transitionTicket(activeTid, "Blocked_Human", { actor: "bus" });
-          this.transitionAgent(input.callerId, "Blocked_Human", { actor: "bus" });
-          const decisionId = this.newId("D");
-          this.store.createHumanDecision({
-            decisionId,
-            runId: this.runId,
-            triggerReason: "fix_retries_exceeded",
-            targetType: "ticket",
-            targetId: activeTid,
-            title: `Fix retries exceeded (${ticket.consecutiveFails}/${this.profile.policy.max_fix_retries}): ${ticket.title}`,
-            summary: `Agent ${input.callerId} failed verification consecutively on ${activeTid}.`,
-            options: ["retry_with_guidance", "rollback_and_retry", "cancel_ticket"],
-            evidence: {
-              ticket_id: activeTid,
-              agent_id: input.callerId,
-              consecutive_fails: ticket.consecutiveFails,
-              log_tail: ver.logTail
-            },
-            actor: "bus"
-          });
-          return {
-            ok: false,
-            code: "FIX_RETRIES_ESCALATED",
-            data: {
-              verification_ref: ver.verificationRef,
-              ticket_id: activeTid,
-              decision_id: decisionId,
-              consecutive_fails: ticket.consecutiveFails,
-              log_tail: ver.logTail
-            },
-            directive: "SUSPEND_NOW_WRITE_HANDOFF"
-          };
-        }
-      }
-    }
+}
+
+// ts/src/bus/review-bug-ops.ts
+async function handleRequestReview(bus, input) {
+  const reviewers = bus.store.listAgents(bus.runId).filter((a) => a.role === "reviewer");
+  if (reviewers.length === 0) {
     return {
       ok: false,
-      code: "VERIFY_FAILED",
-      data: {
-        verification_ref: ver.verificationRef,
-        tested_against_rev: ver.testedAgainstRev,
-        exit_code: ver.exitCode,
-        log_tail: ver.logTail,
-        conflict_files: [...ver.conflictFiles]
-      },
+      code: "NO_REVIEWER_AVAILABLE",
+      data: { error: "No reviewer agent configured" },
       directive: "CONTINUE"
     };
   }
-  async submitWork(input) {
-    const agent = this.store.getAgent(input.callerId);
-    let ticket = this.store.getTicket(input.ticketId);
-    if (!agent.worktreePath || !agent.branchName) {
+  const reviewerId = reviewers[0].agentId;
+  const { revId } = await bus.currentBaseline();
+  const tid = bus.findActiveTicketForAgent(input.callerId, input.ticketId);
+  if (tid) {
+    const t = bus.ensureTicketInProgress(tid, input.callerId);
+    if (t.state === "In_Progress") {
+      bus.transitionTicket(tid, "In_Review", { candidateSha: input.commitSha, actor: input.callerId });
+    }
+  }
+  const label = tid ?? input.commitSha.slice(0, 8);
+  const threadId = await bus.openThreadAndNotify({
+    kind: "review",
+    topic: `Review ${label}: ${input.summary}`,
+    relatedTicketId: tid,
+    senderId: input.callerId,
+    recipientId: reviewerId,
+    messageKind: "review",
+    stance: "proposal",
+    content: `Please review ${input.commitSha.slice(0, 8)}: ${input.summary}`,
+    basedOnRevId: revId,
+    commitSha: input.commitSha,
+    wakeTargets: [reviewerId],
+    wakeReason: `review_requested:${label}`
+  });
+  return {
+    ok: true,
+    code: "REVIEW_REQUESTED",
+    data: { review_id: tid ?? threadId, thread_id: threadId, reviewer_id: reviewerId },
+    directive: "CONTINUE"
+  };
+}
+async function handleSubmitReview(bus, input) {
+  let ticket;
+  try {
+    ticket = bus.store.getTicket(input.reviewId);
+  } catch (err) {
+    if (!(err instanceof RecordNotFoundError)) throw err;
+    const thread = bus.store.getThread(input.reviewId);
+    if (!thread.relatedTicketId) throw err;
+    ticket = bus.store.getTicket(thread.relatedTicketId);
+  }
+  const { revId, contractEpoch } = await bus.currentBaseline();
+  if (input.verdict === "approve") {
+    const owner = bus.store.getAgent(ticket.assigneeAgentId);
+    if (!ticket.candidateSha || !owner.branchName) {
       return {
         ok: false,
-        code: "NO_WORKTREE",
-        data: { error: `Agent ${input.callerId} has no assigned worktree` },
+        code: "MISSING_CANDIDATE_SHA",
+        data: { ticket_id: ticket.ticketId },
         directive: "CONTINUE"
       };
     }
-    if (ticket.state === "Open") {
-      ticket = this.transitionTicket(input.ticketId, "In_Progress", { actor: input.callerId });
-    }
-    const { revId, integrationSha, contractEpoch } = await this.currentBaseline();
-    const lastGreen = agent.lastGreenSha ?? integrationSha;
-    const frozen = defaultFrozenPathsForRole(agent.role);
-    const { check, newSha } = await this.scopeGuard.commitVerifiedChanges({
-      repoRoot: this.repoRoot,
-      wtPath: agent.worktreePath,
-      agentId: input.callerId,
-      baseSha: lastGreen,
-      lastGreenSha: lastGreen,
-      writeScope: agent.writeScope,
-      frozenPaths: frozen,
-      commitMessage: `[${input.ticketId}] ${input.summary}`
-    });
-    if (!check.ok || newSha === null) {
-      const updatedTicket = this.transitionTicket(input.ticketId, "In_Progress", {
-        failureLog: `Scope violation: ${check.outOfScope.join(", ")}`,
-        incrementFails: true,
-        actor: "bus"
-      });
-      this.store.recordEvent(this.runId, "ScopeViolationRolledBack", "bus", {
-        agentId: input.callerId,
-        revId,
-        payload: {
-          ticket_id: input.ticketId,
-          out_of_scope: [...check.outOfScope],
-          snapshot_path: check.snapshotPath
-        }
-      });
-      let directive = "RETRY_IN_SCOPE";
-      let decisionId = null;
-      if (isFixRetryExceeded(updatedTicket.consecutiveFails, this.profile.policy.max_fix_retries)) {
-        this.transitionTicket(input.ticketId, "Blocked_Human", { actor: "bus" });
-        this.transitionAgent(input.callerId, "Blocked_Human", { actor: "bus" });
-        decisionId = this.newId("D");
-        this.store.createHumanDecision({
-          decisionId,
-          runId: this.runId,
-          triggerReason: "scope_violation",
-          targetType: "ticket",
-          targetId: input.ticketId,
-          title: `Repeated scope violations by ${input.callerId}`,
-          summary: `Out-of-scope edits rolled back: ${check.outOfScope.join(", ")}`,
-          options: ["warn_and_retry", "cancel_ticket"],
-          evidence: {
-            out_of_scope: [...check.outOfScope],
-            snapshot_path: check.snapshotPath,
-            agent_id: input.callerId
-          },
-          actor: "bus"
-        });
-        directive = "SUSPEND_NOW_WRITE_HANDOFF";
-      }
-      return {
-        ok: false,
-        code: "SCOPE_VIOLATION_ROLLED_BACK",
-        data: {
-          out_of_scope: [...check.outOfScope],
-          reset_to_sha: check.resetToSha,
-          snapshot_path: check.snapshotPath,
-          decision_id: decisionId
-        },
-        directive
-      };
-    }
-    this.store.updateAgentWorkspace(input.callerId, {
-      worktreePath: agent.worktreePath,
-      branchName: agent.branchName,
-      currentRevId: revId,
-      lastGreenSha: newSha,
-      actor: input.callerId
-    });
-    const reviewers = this.store.listAgents(this.runId).filter((a) => a.role === "reviewer");
-    if (this.profile.roles.reviewer > 0 && reviewers.length > 0 && (ticket.kind === "feature" || ticket.kind === "bug")) {
-      this.transitionTicket(input.ticketId, "In_Review", {
-        candidateSha: newSha,
-        actor: input.callerId
-      });
-      const reviewerId = reviewers[0].agentId;
-      const threadId = this.newId("TH");
-      this.store.createThread({
-        threadId,
-        runId: this.runId,
-        kind: "review",
-        topic: `Review ${input.ticketId}: ${input.summary}`,
-        relatedTicketId: input.ticketId,
-        maxRounds: this.profile.policy.max_debate_rounds,
-        actor: input.callerId
-      });
-      this.store.appendMessage({
-        threadId,
-        runId: this.runId,
-        senderId: input.callerId,
-        recipientId: reviewerId,
-        kind: "review",
-        stance: "proposal",
-        content: `Review request for review_id=${input.ticketId} (commit ${newSha.slice(0, 8)}): ${input.summary}
-Rationale: ${input.rationale ?? ""}
-When done, call submit_review(review_id="${input.ticketId}", verdict="approve"|"request_changes", comments="...").`,
-        basedOnRevId: revId,
-        commitSha: newSha
-      });
-      await this.notifyWake(reviewerId, `review_requested:${input.ticketId}`);
-      return {
-        ok: true,
-        code: "SUBMITTED_FOR_REVIEW",
-        data: {
-          ticket_id: input.ticketId,
-          commit_sha: newSha,
-          reviewer_id: reviewerId,
-          review_thread_id: threadId,
-          verification_ref: input.verificationRef
-        },
-        directive: "CONTINUE"
-      };
-    }
-    this.transitionTicket(input.ticketId, "Queued_Merge", {
-      candidateSha: newSha,
-      actor: input.callerId
-    });
-    const entry = this.store.enqueueMerge({
-      runId: this.runId,
-      ticketId: input.ticketId,
-      agentId: input.callerId,
-      branchName: agent.branchName,
-      candidateSha: newSha,
+    const entry = await bus.enqueueTicketForMerge({
+      ticketId: ticket.ticketId,
+      ownerAgentId: owner.agentId,
+      branchName: owner.branchName,
+      candidateSha: ticket.candidateSha,
       basedOnRevId: revId,
       contractEpoch,
       actor: input.callerId
     });
-    await this.notifyMergeEnqueued();
     return {
       ok: true,
-      code: "QUEUED_FOR_MERGE",
+      code: "REVIEW_APPROVED",
+      data: { ticket_id: ticket.ticketId, queue_id: entry.queueId },
+      directive: "CONTINUE"
+    };
+  }
+  bus.transitionTicket(ticket.ticketId, "In_Progress", {
+    failureLog: `Review changes requested by ${input.callerId}: ${input.comments}`,
+    actor: input.callerId
+  });
+  await bus.openThreadAndNotify({
+    kind: "review",
+    topic: `Changes requested on ${ticket.ticketId}`,
+    relatedTicketId: ticket.ticketId,
+    senderId: input.callerId,
+    recipientId: ticket.assigneeAgentId,
+    messageKind: "review",
+    stance: "disagree",
+    content: input.comments,
+    basedOnRevId: revId,
+    wakeTargets: [ticket.assigneeAgentId],
+    wakeReason: `review_changes:${ticket.ticketId}`
+  });
+  return {
+    ok: true,
+    code: "REVIEW_CHANGES_REQUESTED",
+    data: { ticket_id: ticket.ticketId, owner: ticket.assigneeAgentId },
+    directive: "CONTINUE"
+  };
+}
+async function handleReportBug(bus, input) {
+  const { revId, integrationSha, contractEpoch } = await bus.currentBaseline();
+  const freshness = await bus.verifier.checkBugFreshness(bus.repoRoot, {
+    latestIntegrationSha: integrationSha,
+    latestRevId: revId,
+    reproCommand: input.reproCommand,
+    timeoutSeconds: bus.profile.policy.turn_timeout_seconds
+  });
+  const agents = bus.store.listAgents(bus.runId);
+  const owner = agents.find((a) => a.role === "developer" && a.moduleId === input.targetModule) ?? agents.find((a) => a.role === "architect") ?? agents[0];
+  if (!owner) throw new RecordNotFoundError(`No agents registered for run ${bus.runId}`);
+  const reproStr = typeof input.reproCommand === "string" ? input.reproCommand : input.reproCommand.join(" ");
+  const ticketId = bus.newId("BUG");
+  bus.store.createTicket({
+    ticketId,
+    runId: bus.runId,
+    kind: "bug",
+    title: input.title,
+    objective: `Fix bug in module \`${input.targetModule}\` reproduced via: ${reproStr}`,
+    moduleId: input.targetModule,
+    creatorAgentId: input.callerId,
+    assigneeAgentId: owner.agentId,
+    basedOnRevId: revId,
+    basedOnSha: integrationSha,
+    contractEpoch,
+    state: "Open",
+    reproCommand: reproStr,
+    actor: input.callerId
+  });
+  if (!freshness.stillReproduces) {
+    bus.transitionTicket(ticketId, "Auto_Closed_Stale", {
+      failureLog: `Resolved_By_Newer_Revision (v${revId})`,
+      actor: "bus"
+    });
+    return {
+      ok: true,
+      code: "AUTO_CLOSED_STALE",
+      data: {
+        ticket_id: ticketId,
+        repro_tested_rev: revId,
+        message: `Bug no longer reproduces on v${revId}.`
+      },
+      directive: "CONTINUE"
+    };
+  }
+  const freshLog = freshness.logTail || input.log || "";
+  bus.transitionTicket(ticketId, "In_Progress", { failureLog: freshLog, actor: "bus" });
+  await bus.openThreadAndNotify({
+    kind: "question",
+    topic: `Bug ${ticketId}: ${input.title}`,
+    relatedTicketId: ticketId,
+    senderId: input.callerId,
+    recipientId: owner.agentId,
+    messageKind: "bug",
+    stance: "neutral",
+    content: `[${ticketId} verified on v${revId}] ${input.title}
+${freshLog}`,
+    basedOnRevId: revId,
+    wakeTargets: [owner.agentId],
+    wakeReason: `bug_dispatched:${ticketId}`
+  });
+  return {
+    ok: true,
+    code: "BUG_DISPATCHED",
+    data: { ticket_id: ticketId, owner: owner.agentId, verified_rev: revId, log_tail: freshLog },
+    directive: "CONTINUE"
+  };
+}
+async function handleSignoffQa(bus, input) {
+  let ticket = bus.ensureTicketInProgress(input.ticketId, input.callerId);
+  const { revId, integrationSha } = await bus.currentBaseline();
+  if (input.passed) {
+    if (ticket.state === "In_Progress") {
+      ticket = bus.transitionTicket(ticket.ticketId, "Queued_Merge", {
+        candidateSha: integrationSha,
+        actor: input.callerId
+      });
+    }
+    if (ticket.state === "Queued_Merge") {
+      bus.transitionTicket(ticket.ticketId, "Merged", {
+        candidateSha: integrationSha,
+        actor: input.callerId
+      });
+    }
+    bus.store.recordEvent(bus.runId, "QaSignedOff", input.callerId, {
+      agentId: input.callerId,
+      revId,
+      payload: {
+        ticket_id: ticket.ticketId,
+        passed: true,
+        summary: input.summary,
+        verified_sha: integrationSha
+      }
+    });
+    return {
+      ok: true,
+      code: "QA_SIGNED_OFF",
+      data: { ticket_id: ticket.ticketId, verified_rev: revId, verified_sha: integrationSha },
+      directive: "CONTINUE"
+    };
+  }
+  bus.transitionTicket(ticket.ticketId, "In_Progress", {
+    failureLog: input.findings || input.summary,
+    incrementFails: true,
+    actor: input.callerId
+  });
+  bus.store.recordEvent(bus.runId, "QaSignoffFailed", input.callerId, {
+    agentId: input.callerId,
+    revId,
+    payload: {
+      ticket_id: ticket.ticketId,
+      passed: false,
+      summary: input.summary,
+      findings: input.findings ?? ""
+    }
+  });
+  return {
+    ok: true,
+    code: "QA_SIGNOFF_FAILED",
+    data: {
+      ticket_id: ticket.ticketId,
+      verified_rev: revId,
+      message: "Use report_bug to dispatch reproducible defects to module owners."
+    },
+    directive: "CONTINUE"
+  };
+}
+
+// ts/src/bus/work-ops.ts
+async function handleProposePlan(bus, input) {
+  if (bus.store.getAgent(input.callerId).role !== "architect") {
+    return {
+      ok: false,
+      code: "FORBIDDEN_ROLE",
+      data: { error: "Only the architect role may call propose_plan." },
+      directive: "CONTINUE"
+    };
+  }
+  if (input.modules.length === 0) {
+    return {
+      ok: false,
+      code: "EMPTY_PLAN",
+      data: { error: "At least one module must be proposed." },
+      directive: "CONTINUE"
+    };
+  }
+  const normalizedModules = input.modules.map((mod) => ({
+    moduleId: String(mod.module_id).trim(),
+    name: String(mod.name).trim(),
+    writeScope: (mod.write_scope ?? []).map((p) => normalizePosixRelpath(String(p))),
+    contractPaths: (mod.contract_paths ?? []).map((p) => normalizePosixRelpath(String(p))),
+    dependsOn: (mod.depends_on ?? []).map((d) => String(d).trim()).filter(Boolean)
+  }));
+  const overlaps = detectScopeOverlaps(normalizedModules);
+  if (overlaps.length > 0) {
+    return {
+      ok: false,
+      code: "MODULE_SCOPE_OVERLAP",
+      data: {
+        error: "Proposed modules have overlapping write_scope boundaries; assign disjoint paths.",
+        overlaps
+      },
+      directive: "CONTINUE"
+    };
+  }
+  if (bus.profile.policy.hide_tests_from_devs) {
+    const forbidden = normalizedModules.flatMap(
+      (m) => m.writeScope.filter((p) => p === "tests" || p.startsWith("tests/")).map((p) => `${m.moduleId}:${p}`)
+    );
+    if (forbidden.length > 0) {
+      return {
+        ok: false,
+        code: "FROZEN_TESTS_IN_DEV_SCOPE",
+        data: {
+          error: "tests/** is hidden and frozen for developers (managed by hidden Shadow Verification & independent QA). Remove tests/** from developer write_scope and resubmit propose_plan.",
+          forbidden
+        },
+        directive: "CONTINUE"
+      };
+    }
+  }
+  const serializedModules = normalizedModules.map((mod) => {
+    bus.store.upsertModule({
+      runId: bus.runId,
+      moduleId: mod.moduleId,
+      name: mod.name,
+      writeScope: mod.writeScope,
+      contractPaths: mod.contractPaths,
+      dependsOn: mod.dependsOn,
+      actor: input.callerId
+    });
+    return {
+      module_id: mod.moduleId,
+      name: mod.name,
+      write_scope: mod.writeScope,
+      contract_paths: mod.contractPaths,
+      depends_on: mod.dependsOn
+    };
+  });
+  if (input.verificationCommand) bus.setDefaultVerificationCommand(input.verificationCommand);
+  const ticketsList = [...input.initialTickets ?? []];
+  const { revId } = await bus.currentBaseline();
+  bus.store.recordEvent(bus.runId, "PlanProposed", input.callerId, {
+    agentId: input.callerId,
+    revId,
+    payload: {
+      summary: input.summary,
+      modules: serializedModules,
+      initial_tickets: ticketsList,
+      verification_command: input.verificationCommand ?? null
+    }
+  });
+  if (bus.profile.policy.require_plan_approval) {
+    const decisionId = bus.newId("D-PLAN", 6);
+    bus.store.updateRunStatus(bus.runId, "awaiting_plan", input.callerId);
+    bus.store.createHumanDecision({
+      decisionId,
+      runId: bus.runId,
+      triggerReason: "plan_approval",
+      targetType: "run",
+      targetId: bus.runId,
+      title: "Approve Architecture & Dynamic Module Plan",
+      summary: input.summary,
+      options: ["approve_plan", "reject_plan"],
+      evidence: { modules: serializedModules, initial_tickets: ticketsList },
+      actor: input.callerId
+    });
+    return {
+      ok: true,
+      code: "PLAN_AWAITING_APPROVAL",
+      data: { decision_id: decisionId, modules: normalizedModules.map((m) => m.moduleId) },
+      directive: "SUSPEND_NOW_WRITE_HANDOFF"
+    };
+  }
+  const spawned = bus.onPlanApproved ? await bus.onPlanApproved(ticketsList) : [];
+  return {
+    ok: true,
+    code: "PLAN_APPROVED_SPAWNED",
+    data: { modules: normalizedModules.map((m) => m.moduleId), spawned_agents: [...spawned] },
+    directive: "CONTINUE"
+  };
+}
+async function handleRunVerification(bus, input) {
+  const agent = bus.store.getAgent(input.callerId);
+  if (!agent.worktreePath) {
+    return {
+      ok: false,
+      code: "NO_WORKTREE",
+      data: { error: `Agent ${input.callerId} has no assigned worktree` },
+      directive: "CONTINUE"
+    };
+  }
+  const { revId, integrationSha } = await bus.currentBaseline();
+  const ver = await bus.verifier.verifyAgentChanges(bus.repoRoot, {
+    integrationSha,
+    integrationRevId: revId,
+    agentWtPath: agent.worktreePath,
+    agentBaseSha: agent.lastGreenSha ?? integrationSha,
+    command: input.command ?? bus.getDefaultVerificationCommand(),
+    timeoutSeconds: bus.profile.policy.turn_timeout_seconds
+  });
+  bus.store.recordEvent(
+    bus.runId,
+    ver.passed ? "VerificationPassed" : "VerificationFailed",
+    input.callerId,
+    {
+      agentId: input.callerId,
+      revId,
+      payload: {
+        verification_ref: ver.verificationRef,
+        mode: input.mode ?? "unit",
+        exit_code: ver.exitCode,
+        timed_out: ver.timedOut
+      }
+    }
+  );
+  if (ver.passed) {
+    return {
+      ok: true,
+      code: "VERIFY_PASSED",
+      data: {
+        verification_ref: ver.verificationRef,
+        tested_against_rev: ver.testedAgainstRev,
+        exit_code: ver.exitCode,
+        log_tail: ver.logTail
+      },
+      directive: "CONTINUE"
+    };
+  }
+  const activeTid = bus.findActiveTicketForAgent(input.callerId, input.ticketId);
+  if (activeTid) {
+    const ticket = bus.ensureTicketInProgress(activeTid, input.callerId);
+    if (ticket.state === "In_Progress") {
+      const { ticket: updated, decisionId } = bus.recordFailureAndMaybeEscalate({
+        ticketId: activeTid,
+        agentId: input.callerId,
+        failureLog: ver.logTail,
+        actor: input.callerId,
+        triggerReason: "fix_retries_exceeded",
+        title: (fails, max, t) => `Fix retries exceeded (${fails}/${max}): ${t.title}`,
+        summary: `Agent ${input.callerId} failed verification consecutively on ${activeTid}.`,
+        options: ["retry_with_guidance", "rollback_and_retry", "cancel_ticket"],
+        evidence: (t) => ({
+          ticket_id: activeTid,
+          agent_id: input.callerId,
+          consecutive_fails: t.consecutiveFails,
+          log_tail: ver.logTail
+        })
+      });
+      if (decisionId) {
+        return {
+          ok: false,
+          code: "FIX_RETRIES_ESCALATED",
+          data: {
+            verification_ref: ver.verificationRef,
+            ticket_id: activeTid,
+            decision_id: decisionId,
+            consecutive_fails: updated.consecutiveFails,
+            log_tail: ver.logTail
+          },
+          directive: "SUSPEND_NOW_WRITE_HANDOFF"
+        };
+      }
+    }
+  }
+  return {
+    ok: false,
+    code: "VERIFY_FAILED",
+    data: {
+      verification_ref: ver.verificationRef,
+      tested_against_rev: ver.testedAgainstRev,
+      exit_code: ver.exitCode,
+      log_tail: ver.logTail,
+      conflict_files: [...ver.conflictFiles]
+    },
+    directive: "CONTINUE"
+  };
+}
+async function handleSubmitWork(bus, input) {
+  const agent = bus.store.getAgent(input.callerId);
+  if (!agent.worktreePath || !agent.branchName) {
+    return {
+      ok: false,
+      code: "NO_WORKTREE",
+      data: { error: `Agent ${input.callerId} has no assigned worktree` },
+      directive: "CONTINUE"
+    };
+  }
+  const ticket = bus.ensureTicketInProgress(input.ticketId, input.callerId);
+  const { revId, integrationSha, contractEpoch } = await bus.currentBaseline();
+  const lastGreen = agent.lastGreenSha ?? integrationSha;
+  const { check, newSha } = await bus.scopeGuard.commitVerifiedChanges({
+    repoRoot: bus.repoRoot,
+    wtPath: agent.worktreePath,
+    agentId: input.callerId,
+    baseSha: lastGreen,
+    lastGreenSha: lastGreen,
+    writeScope: agent.writeScope,
+    frozenPaths: defaultFrozenPathsForRole(agent.role),
+    commitMessage: `[${input.ticketId}] ${input.summary}`
+  });
+  if (!check.ok || newSha === null) {
+    const { decisionId } = bus.recordFailureAndMaybeEscalate({
+      ticketId: input.ticketId,
+      agentId: input.callerId,
+      failureLog: `Scope violation: ${check.outOfScope.join(", ")}`,
+      actor: "bus",
+      triggerReason: "scope_violation",
+      title: () => `Repeated scope violations by ${input.callerId}`,
+      summary: `Out-of-scope edits rolled back: ${check.outOfScope.join(", ")}`,
+      options: ["warn_and_retry", "cancel_ticket"],
+      evidence: () => ({
+        out_of_scope: [...check.outOfScope],
+        snapshot_path: check.snapshotPath,
+        agent_id: input.callerId
+      })
+    });
+    bus.store.recordEvent(bus.runId, "ScopeViolationRolledBack", "bus", {
+      agentId: input.callerId,
+      revId,
+      payload: {
+        ticket_id: input.ticketId,
+        out_of_scope: [...check.outOfScope],
+        snapshot_path: check.snapshotPath
+      }
+    });
+    return {
+      ok: false,
+      code: "SCOPE_VIOLATION_ROLLED_BACK",
+      data: {
+        out_of_scope: [...check.outOfScope],
+        reset_to_sha: check.resetToSha,
+        snapshot_path: check.snapshotPath,
+        decision_id: decisionId
+      },
+      directive: decisionId ? "SUSPEND_NOW_WRITE_HANDOFF" : "RETRY_IN_SCOPE"
+    };
+  }
+  bus.store.updateAgentWorkspace(input.callerId, {
+    worktreePath: agent.worktreePath,
+    branchName: agent.branchName,
+    currentRevId: revId,
+    lastGreenSha: newSha,
+    actor: input.callerId
+  });
+  const reviewers = bus.store.listAgents(bus.runId).filter((a) => a.role === "reviewer");
+  if (bus.profile.roles.reviewer > 0 && reviewers.length > 0 && (ticket.kind === "feature" || ticket.kind === "bug")) {
+    bus.transitionTicket(input.ticketId, "In_Review", { candidateSha: newSha, actor: input.callerId });
+    const reviewerId = reviewers[0].agentId;
+    const threadId = await bus.openThreadAndNotify({
+      kind: "review",
+      topic: `Review ${input.ticketId}: ${input.summary}`,
+      relatedTicketId: input.ticketId,
+      senderId: input.callerId,
+      recipientId: reviewerId,
+      messageKind: "review",
+      stance: "proposal",
+      content: `Review request for review_id=${input.ticketId} (commit ${newSha.slice(0, 8)}): ${input.summary}
+Rationale: ${input.rationale ?? ""}
+When done, call submit_review(review_id="${input.ticketId}", verdict="approve"|"request_changes", comments="...").`,
+      basedOnRevId: revId,
+      commitSha: newSha,
+      wakeTargets: [reviewerId],
+      wakeReason: `review_requested:${input.ticketId}`
+    });
+    return {
+      ok: true,
+      code: "SUBMITTED_FOR_REVIEW",
       data: {
         ticket_id: input.ticketId,
         commit_sha: newSha,
-        queue_id: entry.queueId,
+        reviewer_id: reviewerId,
+        review_thread_id: threadId,
         verification_ref: input.verificationRef
       },
       directive: "CONTINUE"
     };
   }
-  async requestReview(input) {
-    const reviewers = this.store.listAgents(this.runId).filter((a) => a.role === "reviewer");
-    if (reviewers.length === 0) {
-      return {
-        ok: false,
-        code: "NO_REVIEWER_AVAILABLE",
-        data: { error: "No reviewer agent configured" },
-        directive: "CONTINUE"
-      };
-    }
-    const reviewerId = reviewers[0].agentId;
-    const { revId } = await this.currentBaseline();
-    const tid = this.findActiveTicketForAgent(input.callerId, input.ticketId);
-    if (tid) {
-      let t = this.store.getTicket(tid);
-      if (t.state === "Open") {
-        t = this.transitionTicket(tid, "In_Progress", { actor: input.callerId });
-      }
-      if (t.state === "In_Progress") {
-        this.transitionTicket(tid, "In_Review", {
-          candidateSha: input.commitSha,
-          actor: input.callerId
-        });
-      }
-    }
-    const threadId = this.newId("TH");
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
-      kind: "review",
-      topic: `Review ${tid ?? input.commitSha.slice(0, 8)}: ${input.summary}`,
-      relatedTicketId: tid,
-      maxRounds: this.profile.policy.max_debate_rounds,
-      actor: input.callerId
-    });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: reviewerId,
-      kind: "review",
-      stance: "proposal",
-      content: `Please review ${input.commitSha.slice(0, 8)}: ${input.summary}`,
-      basedOnRevId: revId,
-      commitSha: input.commitSha
-    });
-    await this.notifyWake(reviewerId, `review_requested:${tid ?? input.commitSha.slice(0, 8)}`);
-    return {
-      ok: true,
-      code: "REVIEW_REQUESTED",
-      data: { review_id: tid ?? threadId, thread_id: threadId, reviewer_id: reviewerId },
-      directive: "CONTINUE"
-    };
-  }
-  async submitReview(input) {
-    let ticket;
-    try {
-      ticket = this.store.getTicket(input.reviewId);
-    } catch (err) {
-      if (!(err instanceof RecordNotFoundError)) throw err;
-      const thread = this.store.getThread(input.reviewId);
-      if (!thread.relatedTicketId) throw err;
-      ticket = this.store.getTicket(thread.relatedTicketId);
-    }
-    const { revId, contractEpoch } = await this.currentBaseline();
-    if (input.verdict === "approve") {
-      const owner = this.store.getAgent(ticket.assigneeAgentId);
-      if (!ticket.candidateSha || !owner.branchName) {
-        return {
-          ok: false,
-          code: "MISSING_CANDIDATE_SHA",
-          data: { ticket_id: ticket.ticketId },
-          directive: "CONTINUE"
-        };
-      }
-      this.transitionTicket(ticket.ticketId, "Queued_Merge", { actor: input.callerId });
-      const entry = this.store.enqueueMerge({
-        runId: this.runId,
-        ticketId: ticket.ticketId,
-        agentId: owner.agentId,
-        branchName: owner.branchName,
-        candidateSha: ticket.candidateSha,
-        basedOnRevId: revId,
-        contractEpoch,
-        actor: input.callerId
-      });
-      await this.notifyMergeEnqueued();
-      return {
-        ok: true,
-        code: "REVIEW_APPROVED",
-        data: { ticket_id: ticket.ticketId, queue_id: entry.queueId },
-        directive: "CONTINUE"
-      };
-    }
-    this.transitionTicket(ticket.ticketId, "In_Progress", {
-      failureLog: `Review changes requested by ${input.callerId}: ${input.comments}`,
-      actor: input.callerId
-    });
-    const threadId = this.newId("TH");
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
-      kind: "review",
-      topic: `Changes requested on ${ticket.ticketId}`,
-      relatedTicketId: ticket.ticketId,
-      maxRounds: this.profile.policy.max_debate_rounds,
-      actor: input.callerId
-    });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: ticket.assigneeAgentId,
-      kind: "review",
-      stance: "disagree",
-      content: input.comments,
-      basedOnRevId: revId
-    });
-    await this.notifyWake(ticket.assigneeAgentId, `review_changes:${ticket.ticketId}`);
-    return {
-      ok: true,
-      code: "REVIEW_CHANGES_REQUESTED",
-      data: { ticket_id: ticket.ticketId, owner: ticket.assigneeAgentId },
-      directive: "CONTINUE"
-    };
-  }
-  async reportBug(input) {
-    const { revId, integrationSha, contractEpoch } = await this.currentBaseline();
-    const freshness = await this.verifier.checkBugFreshness(this.repoRoot, {
-      latestIntegrationSha: integrationSha,
-      latestRevId: revId,
-      reproCommand: input.reproCommand,
-      timeoutSeconds: this.profile.policy.turn_timeout_seconds
-    });
-    const agents = this.store.listAgents(this.runId);
-    const owner = agents.find((a) => a.role === "developer" && a.moduleId === input.targetModule) ?? agents.find((a) => a.role === "architect") ?? agents[0];
-    if (!owner) {
-      throw new RecordNotFoundError(`No agents registered for run ${this.runId}`);
-    }
-    const reproStr = typeof input.reproCommand === "string" ? input.reproCommand : input.reproCommand.join(" ");
-    const ticketId = this.newId("BUG");
-    this.store.createTicket({
-      ticketId,
-      runId: this.runId,
-      kind: "bug",
-      title: input.title,
-      objective: `Fix bug in module \`${input.targetModule}\` reproduced via: ${reproStr}`,
-      moduleId: input.targetModule,
-      creatorAgentId: input.callerId,
-      assigneeAgentId: owner.agentId,
-      basedOnRevId: revId,
-      basedOnSha: integrationSha,
-      contractEpoch,
-      state: "Open",
-      reproCommand: reproStr,
-      actor: input.callerId
-    });
-    if (!freshness.stillReproduces) {
-      this.transitionTicket(ticketId, "Auto_Closed_Stale", {
-        failureLog: `Resolved_By_Newer_Revision (v${revId})`,
-        actor: "bus"
-      });
-      return {
-        ok: true,
-        code: "AUTO_CLOSED_STALE",
-        data: {
-          ticket_id: ticketId,
-          repro_tested_rev: revId,
-          message: `Bug no longer reproduces on v${revId}.`
-        },
-        directive: "CONTINUE"
-      };
-    }
-    const freshLog = freshness.logTail || input.log || "";
-    this.transitionTicket(ticketId, "In_Progress", { failureLog: freshLog, actor: "bus" });
-    const threadId = this.newId("TH");
-    this.store.createThread({
-      threadId,
-      runId: this.runId,
-      kind: "question",
-      topic: `Bug ${ticketId}: ${input.title}`,
-      relatedTicketId: ticketId,
-      maxRounds: this.profile.policy.max_debate_rounds,
-      actor: input.callerId
-    });
-    this.store.appendMessage({
-      threadId,
-      runId: this.runId,
-      senderId: input.callerId,
-      recipientId: owner.agentId,
-      kind: "bug",
-      stance: "neutral",
-      content: `[${ticketId} verified on v${revId}] ${input.title}
-${freshLog}`,
-      basedOnRevId: revId
-    });
-    await this.notifyWake(owner.agentId, `bug_dispatched:${ticketId}`);
-    return {
-      ok: true,
-      code: "BUG_DISPATCHED",
-      data: {
-        ticket_id: ticketId,
-        owner: owner.agentId,
-        verified_rev: revId,
-        log_tail: freshLog
-      },
-      directive: "CONTINUE"
-    };
-  }
-  /** QA or verification specialist signs off on the latest integrated revision. */
-  async signoffQa(input) {
-    const ticket = this.store.getTicket(input.ticketId);
-    const { revId, integrationSha } = await this.currentBaseline();
-    if (input.passed) {
-      if (ticket.state === "Open") {
-        this.transitionTicket(ticket.ticketId, "In_Progress", { actor: input.callerId });
-      }
-      if (this.store.getTicket(ticket.ticketId).state === "In_Progress") {
-        this.transitionTicket(ticket.ticketId, "Queued_Merge", {
-          candidateSha: integrationSha,
-          actor: input.callerId
-        });
-      }
-      if (this.store.getTicket(ticket.ticketId).state === "Queued_Merge") {
-        this.transitionTicket(ticket.ticketId, "Merged", {
-          candidateSha: integrationSha,
-          actor: input.callerId
-        });
-      }
-      this.store.recordEvent(this.runId, "QaSignedOff", input.callerId, {
-        agentId: input.callerId,
-        revId,
-        payload: {
-          ticket_id: ticket.ticketId,
-          passed: true,
-          summary: input.summary,
-          verified_sha: integrationSha
-        }
-      });
-      return {
-        ok: true,
-        code: "QA_SIGNED_OFF",
-        data: { ticket_id: ticket.ticketId, verified_rev: revId, verified_sha: integrationSha },
-        directive: "CONTINUE"
-      };
-    }
-    if (ticket.state === "Open") {
-      this.transitionTicket(ticket.ticketId, "In_Progress", { actor: input.callerId });
-    }
-    this.transitionTicket(ticket.ticketId, "In_Progress", {
-      failureLog: input.findings || input.summary,
-      incrementFails: true,
-      actor: input.callerId
-    });
-    this.store.recordEvent(this.runId, "QaSignoffFailed", input.callerId, {
-      agentId: input.callerId,
-      revId,
-      payload: {
-        ticket_id: ticket.ticketId,
-        passed: false,
-        summary: input.summary,
-        findings: input.findings ?? ""
-      }
-    });
-    return {
-      ok: true,
-      code: "QA_SIGNOFF_FAILED",
-      data: {
-        ticket_id: ticket.ticketId,
-        verified_rev: revId,
-        message: "Use report_bug to dispatch reproducible defects to module owners."
-      },
-      directive: "CONTINUE"
-    };
-  }
-};
+  const entry = await bus.enqueueTicketForMerge({
+    ticketId: input.ticketId,
+    ownerAgentId: input.callerId,
+    branchName: agent.branchName,
+    candidateSha: newSha,
+    basedOnRevId: revId,
+    contractEpoch,
+    actor: input.callerId,
+    updateCandidateSha: true
+  });
+  return {
+    ok: true,
+    code: "QUEUED_FOR_MERGE",
+    data: {
+      ticket_id: input.ticketId,
+      commit_sha: newSha,
+      queue_id: entry.queueId,
+      verification_ref: input.verificationRef
+    },
+    directive: "CONTINUE"
+  };
+}
 
 // ts/src/bus/decision-ops.ts
-var CollaborationBus = class extends WorkOpsBus {
+var CollaborationBus = class extends BusBase {
+  delegate(input) {
+    return handleDelegate(this, input);
+  }
+  ask(input) {
+    return handleAsk(this, input);
+  }
+  reply(input) {
+    return handleReply(this, input);
+  }
+  proposeContractChange(input) {
+    return handleProposeContractChange(this, input);
+  }
+  interjectHuman(threadId, content) {
+    return handleInterjectHuman(this, threadId, content);
+  }
+  proposePlan(input) {
+    return handleProposePlan(this, input);
+  }
+  runVerification(input) {
+    return handleRunVerification(this, input);
+  }
+  submitWork(input) {
+    return handleSubmitWork(this, input);
+  }
+  requestReview(input) {
+    return handleRequestReview(this, input);
+  }
+  submitReview(input) {
+    return handleSubmitReview(this, input);
+  }
+  reportBug(input) {
+    return handleReportBug(this, input);
+  }
+  signoffQa(input) {
+    return handleSignoffQa(this, input);
+  }
   /** Apply human ruling atomically, unblock affected entities, and trigger wakeups. */
   async resolveHumanDecision(input) {
     const resolved = this.store.resolveHumanDecision(
@@ -9689,819 +10274,139 @@ var CollaborationBus = class extends WorkOpsBus {
     );
     const guidance = input.humanGuidance ?? `Human chose option: ${input.chosenOption}`;
     const { revId } = await this.currentBaseline();
-    if (resolved.triggerReason === "fix_retries_exceeded" || resolved.triggerReason === "scope_violation") {
-      if (resolved.targetType === "agent") {
-        await this.unblockAndWakeAgent(resolved.targetId, `decision:${input.decisionId}`);
-      } else {
-        const ticket = this.store.getTicket(resolved.targetId);
-        if (input.chosenOption === "cancel_ticket" || input.chosenOption === "abort") {
-          validateTicketTransition(ticket.state, "Cancelled");
-          this.store.updateTicketHumanGuidance(ticket.ticketId, guidance, "Cancelled", false, "human");
-        } else {
-          validateTicketTransition(ticket.state, "In_Progress");
-          this.store.updateTicketHumanGuidance(ticket.ticketId, guidance, "In_Progress", true, "human");
-        }
-        await this.unblockAndWakeAgent(ticket.assigneeAgentId, `decision:${input.decisionId}`);
-      }
-    } else if (resolved.triggerReason === "debate_exceeded") {
-      const threadId = resolved.targetId;
-      if (input.chosenOption === "grant_two_more_rounds") {
-        this.store.updateThread(threadId, { state: "Open", debateRound: 0, actor: "human" });
-      } else {
-        this.store.updateThread(threadId, { state: "Resolved_Human", actor: "human" });
-      }
-      this.store.appendMessage({
-        threadId,
-        runId: this.runId,
-        senderId: "human",
-        recipientId: null,
-        kind: "human_interject",
-        stance: "neutral",
-        content: `[HUMAN RULING: ${input.chosenOption}] ${guidance}`,
-        basedOnRevId: revId
-      });
-      const participants = Array.isArray(resolved.evidence.participants) ? resolved.evidence.participants.map(String) : [];
-      for (const aid of participants) {
-        await this.unblockAndWakeAgent(aid, `decision:${input.decisionId}`);
-      }
-    } else if (resolved.triggerReason === "deadlock_detected") {
-      const threadId = resolved.targetId;
-      const cycle = Array.isArray(resolved.evidence.cycle) ? [...new Set(resolved.evidence.cycle.map(String))].sort() : [];
-      const activeEdges = this.store.listActiveWaitEdges(this.runId);
-      if (activeEdges.length > 0) {
-        this.store.markWaitEdgesState(
-          this.runId,
-          activeEdges.map((e) => e.edgeId),
-          "cancelled",
-          "human"
+    switch (resolved.triggerReason) {
+      case "fix_retries_exceeded":
+      case "scope_violation":
+        await this.resolveTicketOrAgentDecision(resolved, input.chosenOption, guidance);
+        break;
+      case "debate_exceeded":
+        await this.resolveDebateDecision(resolved, input.chosenOption, guidance, revId);
+        break;
+      case "deadlock_detected":
+        await this.resolveDeadlockDecision(resolved, input.chosenOption, guidance, revId);
+        break;
+      case "agent_escalated":
+        await this.unblockAndWakeAgent(
+          String(resolved.evidence.caller_id ?? resolved.targetId),
+          `decision:${resolved.decisionId}`
         );
-      }
-      this.store.appendMessage({
-        threadId,
-        runId: this.runId,
-        senderId: "human",
-        recipientId: null,
-        kind: "human_interject",
-        stance: "neutral",
-        content: `[DEADLOCK RESOLVED: ${input.chosenOption}] ${guidance}`,
-        basedOnRevId: revId
-      });
-      for (const aid of cycle) {
-        await this.unblockAndWakeAgent(aid, `decision:${input.decisionId}`);
-      }
-    } else if (resolved.triggerReason === "agent_escalated") {
-      const caller = String(resolved.evidence.caller_id ?? resolved.targetId);
-      await this.unblockAndWakeAgent(caller, `decision:${input.decisionId}`);
-    } else if (resolved.triggerReason === "budget_exceeded") {
-      if (input.chosenOption !== "stop_run") {
-        this.store.updateRunStatus(this.runId, "running", "human");
-      }
-    } else if (resolved.triggerReason === "plan_approval") {
-      this.store.updateRunStatus(this.runId, "running", "human");
-      const architects = this.store.listAgents(this.runId).filter((a) => a.role === "architect");
-      if (input.chosenOption === "reject_plan") {
-        const threadId = this.newId("TH");
-        this.store.createThread({
-          threadId,
-          runId: this.runId,
-          kind: "question",
-          topic: `Plan revision requested (${input.decisionId})`,
-          maxRounds: this.profile.policy.max_debate_rounds,
-          actor: "human"
-        });
-        for (const arch of architects) {
-          this.store.appendMessage({
-            threadId,
-            runId: this.runId,
-            senderId: "human",
-            recipientId: arch.agentId,
-            kind: "human_interject",
-            stance: "disagree",
-            content: `[PLAN REJECTED] Please revise and re-call propose_plan. Guidance: ${guidance}`,
-            basedOnRevId: revId
-          });
-          await this.unblockAndWakeAgent(arch.agentId, `plan_rejected:${input.decisionId}`);
+        break;
+      case "budget_exceeded":
+        if (input.chosenOption !== "stop_run") {
+          this.store.updateRunStatus(this.runId, "running", "human");
         }
-      } else {
-        const initialTickets = Array.isArray(resolved.evidence.initial_tickets) ? resolved.evidence.initial_tickets : [];
-        if (this.onPlanApproved) {
-          await this.onPlanApproved(initialTickets);
-        }
-        if (initialTickets.length === 0) {
-          for (const arch of architects) {
-            await this.unblockAndWakeAgent(arch.agentId, `plan_approved:${input.decisionId}`);
-          }
-        } else {
-          for (const arch of architects) {
-            if (arch.state === "Blocked_Human") {
-              this.transitionAgent(arch.agentId, "Idle", { actor: "human" });
-            }
-          }
-        }
-      }
+        break;
+      case "plan_approval":
+        await this.resolvePlanDecision(resolved, input.chosenOption, guidance, revId);
+        break;
     }
     return resolved;
   }
-  async unblockAndWakeAgent(agentId, reason) {
-    const agent = this.store.getAgent(agentId);
-    if (agent.state === "Blocked_Human") {
-      this.transitionAgent(agentId, "Idle", { actor: "human" });
+  async resolveTicketOrAgentDecision(resolved, chosenOption, guidance) {
+    if (resolved.targetType === "agent") {
+      await this.unblockAndWakeAgent(resolved.targetId, `decision:${resolved.decisionId}`);
+      return;
     }
-    await this.notifyWake(agentId, reason);
+    const ticket = this.store.getTicket(resolved.targetId);
+    const cancel = chosenOption === "cancel_ticket" || chosenOption === "abort";
+    const targetState = cancel ? "Cancelled" : "In_Progress";
+    validateTicketTransition(ticket.state, targetState);
+    this.store.updateTicketHumanGuidance(ticket.ticketId, guidance, targetState, !cancel, "human");
+    await this.unblockAndWakeAgent(ticket.assigneeAgentId, `decision:${resolved.decisionId}`);
   }
-};
-
-// ts/src/mcp/http-bridge.ts
-import http from "node:http";
-
-// ts/src/mcp/schemas.ts
-var ProposedModuleSchema = external_exports.object({
-  module_id: external_exports.string().min(1),
-  name: external_exports.string().min(1),
-  write_scope: external_exports.array(external_exports.string().min(1)).min(1),
-  contract_paths: external_exports.array(external_exports.string().min(1)).default([]),
-  depends_on: external_exports.array(external_exports.string().min(1)).default([])
-}).strict();
-var ProposePlanInputSchema = external_exports.object({
-  summary: external_exports.string().min(1),
-  modules: external_exports.array(ProposedModuleSchema).min(1),
-  initial_tickets: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).default([]),
-  verification_command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]).nullable().optional()
-}).strict();
-var DelegateInputSchema = external_exports.object({
-  to_agent: external_exports.string().min(1),
-  title: external_exports.string().min(1),
-  objective: external_exports.string().min(1),
-  expected_artifact: external_exports.string().default(""),
-  priority: external_exports.number().int().default(0),
-  module_id: external_exports.string().min(1).nullable().optional()
-}).strict();
-var AskInputSchema = external_exports.object({
-  to_agent: external_exports.string().min(1),
-  question: external_exports.string().min(1),
-  thread_id: external_exports.string().min(1).nullable().optional()
-}).strict();
-var ReplyInputSchema = external_exports.object({
-  thread_id: external_exports.string().min(1),
-  content: external_exports.string().min(1),
-  stance: external_exports.enum(["neutral", "proposal", "agree", "disagree"]).default("neutral"),
-  commit_sha: external_exports.string().min(1).nullable().optional()
-}).strict();
-var SubmitWorkInputSchema = external_exports.object({
-  ticket_id: external_exports.string().min(1),
-  summary: external_exports.string().min(1),
-  verification_ref: external_exports.string().min(1),
-  rationale: external_exports.string().default("")
-}).strict();
-var RequestReviewInputSchema = external_exports.object({
-  commit_sha: external_exports.string().min(1),
-  summary: external_exports.string().min(1),
-  ticket_id: external_exports.string().min(1).nullable().optional()
-}).strict();
-var SubmitReviewInputSchema = external_exports.object({
-  review_id: external_exports.string().min(1),
-  verdict: external_exports.enum(["approve", "request_changes"]),
-  comments: external_exports.string().default("")
-}).strict();
-var ReportBugInputSchema = external_exports.object({
-  target_module: external_exports.string().min(1),
-  title: external_exports.string().min(1),
-  repro_command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]),
-  log: external_exports.string().default("")
-}).strict();
-var ProposeContractChangeInputSchema = external_exports.object({
-  contract_path: external_exports.string().min(1),
-  diff_summary: external_exports.string().min(1),
-  rationale: external_exports.string().min(1),
-  affected_modules: external_exports.array(external_exports.string().min(1)).default([])
-}).strict();
-var RunVerificationInputSchema = external_exports.object({
-  mode: external_exports.enum(["unit", "integration", "build"]).default("unit"),
-  command: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]).nullable().optional(),
-  ticket_id: external_exports.string().min(1).nullable().optional()
-}).strict();
-var WriteHandoffInputSchema = external_exports.object({
-  summary: external_exports.string().min(1),
-  next_steps: external_exports.array(external_exports.string()).default([]),
-  open_questions: external_exports.array(external_exports.string()).default([])
-}).strict();
-var SignoffQaInputSchema = external_exports.object({
-  ticket_id: external_exports.string().min(1),
-  passed: external_exports.boolean(),
-  summary: external_exports.string().min(1),
-  findings: external_exports.string().default("")
-}).strict();
-var EscalateToHumanInputSchema = external_exports.object({
-  reason: external_exports.string().min(1),
-  summary: external_exports.string().min(1),
-  options: external_exports.array(external_exports.string().min(1)).min(1),
-  recommended: external_exports.string().min(1).nullable().optional(),
-  target_type: external_exports.enum(["run", "thread", "ticket", "agent"]).default("agent"),
-  target_id: external_exports.string().min(1).nullable().optional()
-}).strict();
-var MCP_TOOL_DEFINITIONS = [
-  {
-    name: "propose_plan",
-    description: "Architect proposes dynamic repository modules (disjoint write_scope) and initial tickets.",
-    inputSchema: {
-      type: "object",
-      required: ["summary", "modules"],
-      properties: {
-        summary: { type: "string" },
-        modules: {
-          type: "array",
-          items: {
-            type: "object",
-            required: ["module_id", "name", "write_scope"],
-            properties: {
-              module_id: { type: "string" },
-              name: { type: "string" },
-              write_scope: { type: "array", items: { type: "string" } },
-              contract_paths: { type: "array", items: { type: "string" } },
-              depends_on: { type: "array", items: { type: "string" } }
-            }
-          }
-        },
-        initial_tickets: { type: "array", items: { type: "object" } },
-        verification_command: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "delegate",
-    description: "Asynchronously delegate a task ticket to a teammate.",
-    inputSchema: {
-      type: "object",
-      required: ["to_agent", "title", "objective"],
-      properties: {
-        to_agent: { type: "string" },
-        title: { type: "string" },
-        objective: { type: "string" },
-        expected_artifact: { type: "string" },
-        priority: { type: "integer" },
-        module_id: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "ask",
-    description: "Synchronously ask a teammate; returns SUSPEND_NOW_WRITE_HANDOFF.",
-    inputSchema: {
-      type: "object",
-      required: ["to_agent", "question"],
-      properties: {
-        to_agent: { type: "string" },
-        question: { type: "string" },
-        thread_id: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "reply",
-    description: "Reply to an existing thread and wake waiting teammates.",
-    inputSchema: {
-      type: "object",
-      required: ["thread_id", "content"],
-      properties: {
-        thread_id: { type: "string" },
-        content: { type: "string" },
-        stance: { type: "string", enum: ["neutral", "proposal", "agree", "disagree"] },
-        commit_sha: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "submit_work",
-    description: "Audit changes physically via ScopeGuard, commit, and route to review/merge.",
-    inputSchema: {
-      type: "object",
-      required: ["ticket_id", "summary", "verification_ref"],
-      properties: {
-        ticket_id: { type: "string" },
-        summary: { type: "string" },
-        verification_ref: { type: "string" },
-        rationale: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "request_review",
-    description: "Asynchronously request code review for a commit.",
-    inputSchema: {
-      type: "object",
-      required: ["commit_sha", "summary"],
-      properties: {
-        commit_sha: { type: "string" },
-        summary: { type: "string" },
-        ticket_id: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "submit_review",
-    description: "Submit reviewer verdict (approve or request_changes).",
-    inputSchema: {
-      type: "object",
-      required: ["review_id", "verdict"],
-      properties: {
-        review_id: { type: "string" },
-        verdict: { type: "string", enum: ["approve", "request_changes"] },
-        comments: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "report_bug",
-    description: "Report a bug with repro command through Bug Freshness Gate.",
-    inputSchema: {
-      type: "object",
-      required: ["target_module", "title", "repro_command"],
-      properties: {
-        target_module: { type: "string" },
-        title: { type: "string" },
-        repro_command: { type: "string" },
-        log: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "propose_contract_change",
-    description: "Propose a shared contract change for consensus.",
-    inputSchema: {
-      type: "object",
-      required: ["contract_path", "diff_summary", "rationale"],
-      properties: {
-        contract_path: { type: "string" },
-        diff_summary: { type: "string" },
-        rationale: { type: "string" },
-        affected_modules: { type: "array", items: { type: "string" } }
-      }
-    }
-  },
-  {
-    name: "run_verification",
-    description: "Run hidden full-tree Shadow Verification for your changes.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        mode: { type: "string", enum: ["unit", "integration", "build"] },
-        command: { type: "string" },
-        ticket_id: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "write_handoff",
-    description: "Save handoff memory notes before exiting/suspending turn.",
-    inputSchema: {
-      type: "object",
-      required: ["summary"],
-      properties: {
-        summary: { type: "string" },
-        next_steps: { type: "array", items: { type: "string" } },
-        open_questions: { type: "array", items: { type: "string" } }
-      }
-    }
-  },
-  {
-    name: "signoff_qa",
-    description: "QA or verification specialist signs off on the latest integrated revision (pass -> allow delivery; fail -> keep open/report bugs).",
-    inputSchema: {
-      type: "object",
-      required: ["ticket_id", "passed", "summary"],
-      properties: {
-        ticket_id: { type: "string" },
-        passed: { type: "boolean" },
-        summary: { type: "string" },
-        findings: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "escalate_to_human",
-    description: "Escalate a decision to the human developer.",
-    inputSchema: {
-      type: "object",
-      required: ["reason", "summary", "options"],
-      properties: {
-        reason: { type: "string" },
-        summary: { type: "string" },
-        options: { type: "array", items: { type: "string" } },
-        recommended: { type: "string" },
-        target_type: { type: "string", enum: ["run", "thread", "ticket", "agent"] },
-        target_id: { type: "string" }
-      }
-    }
-  }
-];
-var MCP_TOOL_NAMES2 = MCP_TOOL_DEFINITIONS.map((t) => t.name);
-
-// ts/src/mcp/http-bridge.ts
-function sendJson(res, statusCode, body) {
-  const payload = JSON.stringify(body);
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": Buffer.byteLength(payload)
-  });
-  res.end(payload);
-}
-function readRequestBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-}
-var McpHttpBridge = class {
-  mcpServer;
-  requestedPort;
-  server = null;
-  boundPort = null;
-  constructor(mcpServer, port = 0) {
-    this.mcpServer = mcpServer;
-    this.requestedPort = port;
-  }
-  get endpointUrl() {
-    if (this.boundPort === null) {
-      throw new Error("McpHttpBridge has not been started");
-    }
-    return `http://127.0.0.1:${this.boundPort}/mcp`;
-  }
-  async start() {
-    if (this.server && this.boundPort !== null) {
-      return this.endpointUrl;
-    }
-    const server = http.createServer((req, res) => {
-      void this.handleRequest(req, res);
+  async resolveDebateDecision(resolved, chosenOption, guidance, revId) {
+    const threadId = resolved.targetId;
+    this.store.updateThread(
+      threadId,
+      chosenOption === "grant_two_more_rounds" ? { state: "Open", debateRound: 0, actor: "human" } : { state: "Resolved_Human", actor: "human" }
+    );
+    this.store.appendMessage({
+      threadId,
+      runId: this.runId,
+      senderId: "human",
+      recipientId: null,
+      kind: "human_interject",
+      stance: "neutral",
+      content: `[HUMAN RULING: ${chosenOption}] ${guidance}`,
+      basedOnRevId: revId
     });
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(this.requestedPort, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+    const participants = Array.isArray(resolved.evidence.participants) ? resolved.evidence.participants.map(String) : [];
+    for (const aid of participants) {
+      await this.unblockAndWakeAgent(aid, `decision:${resolved.decisionId}`);
+    }
+  }
+  async resolveDeadlockDecision(resolved, chosenOption, guidance, revId) {
+    const cycle = Array.isArray(resolved.evidence.cycle) ? [...new Set(resolved.evidence.cycle.map(String))].sort() : [];
+    const activeEdges = this.store.listActiveWaitEdges(this.runId);
+    if (activeEdges.length > 0) {
+      this.store.markWaitEdgesState(
+        this.runId,
+        activeEdges.map((e) => e.edgeId),
+        "cancelled",
+        "human"
+      );
+    }
+    this.store.appendMessage({
+      threadId: resolved.targetId,
+      runId: this.runId,
+      senderId: "human",
+      recipientId: null,
+      kind: "human_interject",
+      stance: "neutral",
+      content: `[DEADLOCK RESOLVED: ${chosenOption}] ${guidance}`,
+      basedOnRevId: revId
+    });
+    for (const aid of cycle) {
+      await this.unblockAndWakeAgent(aid, `decision:${resolved.decisionId}`);
+    }
+  }
+  async resolvePlanDecision(resolved, chosenOption, guidance, revId) {
+    this.store.updateRunStatus(this.runId, "running", "human");
+    const architects = this.store.listAgents(this.runId).filter((a) => a.role === "architect");
+    if (chosenOption === "reject_plan") {
+      const threadId = this.newId("TH");
+      this.store.createThread({
+        threadId,
+        runId: this.runId,
+        kind: "question",
+        topic: `Plan revision requested (${resolved.decisionId})`,
+        maxRounds: this.profile.policy.max_debate_rounds,
+        actor: "human"
       });
-    });
-    const addr = server.address();
-    if (!addr) {
-      server.close();
-      throw new Error("Failed to bind McpHttpBridge port");
-    }
-    this.server = server;
-    this.boundPort = addr.port;
-    return this.endpointUrl;
-  }
-  async stop() {
-    if (!this.server) return;
-    const srv = this.server;
-    this.server = null;
-    this.boundPort = null;
-    await new Promise((resolve) => {
-      srv.close(() => resolve());
-    });
-  }
-  async handleRequest(req, res) {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (url.pathname !== "/mcp") {
-      sendJson(res, 404, { error: "Not found" });
-      return;
-    }
-    if (req.method === "GET") {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
-    if (req.method === "DELETE") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    if (req.method !== "POST") {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
-    const authHdr = req.headers.authorization ?? "";
-    let token = authHdr.startsWith("Bearer ") ? authHdr.slice("Bearer ".length).trim() : "";
-    if (!token) {
-      token = url.searchParams.get("token")?.trim() ?? "";
-    }
-    try {
-      this.mcpServer.tokens.resolve(token);
-    } catch (err) {
-      if (err instanceof UnauthorizedTokenError) {
-        sendJson(res, 401, { error: err.message });
-        return;
-      }
-      throw err;
-    }
-    let payload;
-    try {
-      const raw = await readRequestBody(req);
-      const parsed = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        sendJson(res, 400, {
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32700, message: "Invalid JSON payload" }
+      for (const arch of architects) {
+        this.store.appendMessage({
+          threadId,
+          runId: this.runId,
+          senderId: "human",
+          recipientId: arch.agentId,
+          kind: "human_interject",
+          stance: "disagree",
+          content: `[PLAN REJECTED] Please revise and re-call propose_plan. Guidance: ${guidance}`,
+          basedOnRevId: revId
         });
-        return;
-      }
-      payload = parsed;
-    } catch {
-      sendJson(res, 400, {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: "Invalid JSON payload" }
-      });
-      return;
-    }
-    const method = String(payload.method ?? "");
-    const reqId = payload.id ?? null;
-    const params = typeof payload.params === "object" && payload.params !== null ? payload.params : {};
-    if (reqId === null && method.startsWith("notifications/")) {
-      res.writeHead(202);
-      res.end();
-      return;
-    }
-    if (method === "initialize") {
-      const proto = String(params.protocolVersion ?? "2025-03-26");
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: reqId,
-        result: {
-          protocolVersion: proto,
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "ai-team-collaboration", version: "2.0.0" }
-        }
-      });
-      return;
-    }
-    if (method === "ping") {
-      sendJson(res, 200, { jsonrpc: "2.0", id: reqId, result: {} });
-      return;
-    }
-    if (method === "tools/list") {
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: reqId,
-        result: { tools: MCP_TOOL_DEFINITIONS }
-      });
-      return;
-    }
-    if (method === "tools/call") {
-      const toolName = String(params.name ?? "");
-      const args = typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {};
-      try {
-        const resp = await this.mcpServer.callTool(token, toolName, args);
-        sendJson(res, 200, {
-          jsonrpc: "2.0",
-          id: reqId,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(resp) }],
-            isError: !resp.ok
-          }
-        });
-      } catch (err) {
-        if (err instanceof ZodError || err instanceof AiTeamError) {
-          sendJson(res, 200, {
-            jsonrpc: "2.0",
-            id: reqId,
-            result: {
-              content: [{ type: "text", text: JSON.stringify({ ok: false, error: err.message }) }],
-              isError: true
-            }
-          });
-          return;
-        }
-        sendJson(res, 500, {
-          jsonrpc: "2.0",
-          id: reqId,
-          error: { code: -32603, message: String(err) }
-        });
+        await this.unblockAndWakeAgent(arch.agentId, `plan_rejected:${resolved.decisionId}`);
       }
       return;
     }
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: reqId,
-      error: { code: -32601, message: `Method not found: ${method}` }
-    });
-  }
-};
-
-// ts/src/mcp/server.ts
-var McpCollaborationServer = class {
-  bus;
-  tokens;
-  constructor(options) {
-    this.bus = options.bus;
-    this.tokens = options.tokens;
-  }
-  /** Resolve caller identity strictly from `turnToken`, validate payload, and dispatch to bus. */
-  async callTool(turnToken, toolName, argumentsObj) {
-    const identity = this.tokens.resolve(turnToken);
-    const callerId = identity.agentId;
-    switch (toolName) {
-      case "propose_plan": {
-        const p = ProposePlanInputSchema.parse(argumentsObj);
-        return this.bus.proposePlan({
-          callerId,
-          summary: p.summary,
-          modules: p.modules,
-          initialTickets: p.initial_tickets,
-          verificationCommand: p.verification_command ?? void 0
-        });
-      }
-      case "delegate": {
-        const p = DelegateInputSchema.parse(argumentsObj);
-        return this.bus.delegate({
-          callerId,
-          toAgent: p.to_agent,
-          title: p.title,
-          objective: p.objective,
-          expectedArtifact: p.expected_artifact,
-          priority: p.priority,
-          moduleId: p.module_id
-        });
-      }
-      case "ask": {
-        const p = AskInputSchema.parse(argumentsObj);
-        return this.bus.ask({
-          callerId,
-          toAgent: p.to_agent,
-          question: p.question,
-          threadId: p.thread_id
-        });
-      }
-      case "reply": {
-        const p = ReplyInputSchema.parse(argumentsObj);
-        return this.bus.reply({
-          callerId,
-          threadId: p.thread_id,
-          content: p.content,
-          stance: p.stance,
-          commitSha: p.commit_sha
-        });
-      }
-      case "submit_work": {
-        const p = SubmitWorkInputSchema.parse(argumentsObj);
-        return this.bus.submitWork({
-          callerId,
-          ticketId: p.ticket_id,
-          summary: p.summary,
-          verificationRef: p.verification_ref,
-          rationale: p.rationale
-        });
-      }
-      case "request_review": {
-        const p = RequestReviewInputSchema.parse(argumentsObj);
-        return this.bus.requestReview({
-          callerId,
-          commitSha: p.commit_sha,
-          summary: p.summary,
-          ticketId: p.ticket_id
-        });
-      }
-      case "submit_review": {
-        const p = SubmitReviewInputSchema.parse(argumentsObj);
-        return this.bus.submitReview({
-          callerId,
-          reviewId: p.review_id,
-          verdict: p.verdict,
-          comments: p.comments
-        });
-      }
-      case "report_bug": {
-        const p = ReportBugInputSchema.parse(argumentsObj);
-        return this.bus.reportBug({
-          callerId,
-          targetModule: p.target_module,
-          title: p.title,
-          reproCommand: p.repro_command,
-          log: p.log
-        });
-      }
-      case "propose_contract_change": {
-        const p = ProposeContractChangeInputSchema.parse(argumentsObj);
-        return this.bus.proposeContractChange({
-          callerId,
-          contractPath: p.contract_path,
-          diffSummary: p.diff_summary,
-          rationale: p.rationale,
-          affectedModules: p.affected_modules
-        });
-      }
-      case "run_verification": {
-        const p = RunVerificationInputSchema.parse(argumentsObj);
-        return this.bus.runVerification({
-          callerId,
-          mode: p.mode,
-          command: p.command,
-          ticketId: p.ticket_id
-        });
-      }
-      case "write_handoff": {
-        const p = WriteHandoffInputSchema.parse(argumentsObj);
-        return this.bus.writeHandoff({
-          callerId,
-          summary: p.summary,
-          nextSteps: p.next_steps,
-          openQuestions: p.open_questions
-        });
-      }
-      case "signoff_qa": {
-        const p = SignoffQaInputSchema.parse(argumentsObj);
-        return this.bus.signoffQa({
-          callerId,
-          ticketId: p.ticket_id,
-          passed: p.passed,
-          summary: p.summary,
-          findings: p.findings
-        });
-      }
-      case "escalate_to_human": {
-        const p = EscalateToHumanInputSchema.parse(argumentsObj);
-        return this.bus.escalateToHuman({
-          callerId,
-          reason: p.reason,
-          summary: p.summary,
-          options: p.options,
-          recommended: p.recommended,
-          targetType: p.target_type,
-          targetId: p.target_id
-        });
-      }
-      default:
-        throw new BusError(`Unknown MCP tool: ${toolName}`);
-    }
-  }
-};
-
-// ts/src/mcp/token-registry.ts
-import { randomBytes } from "node:crypto";
-var TurnTokenRegistry = class {
-  defaultTtlMs;
-  clockMs;
-  tokens = /* @__PURE__ */ new Map();
-  constructor(options) {
-    this.defaultTtlMs = (options?.defaultTtlSeconds ?? 600) * 1e3;
-    this.clockMs = options?.clockMs ?? (() => Date.now());
-  }
-  /** Mint a cryptographic random token bound strictly to `(runId, agentId, role)`. */
-  issue(input) {
-    const ttlMs = input.ttlSeconds !== void 0 ? input.ttlSeconds * 1e3 : this.defaultTtlMs;
-    const token = randomBytes(32).toString("base64url");
-    this.tokens.set(token, {
-      runId: input.runId,
-      agentId: input.agentId,
-      role: input.role,
-      expiresAtMs: this.clockMs() + ttlMs
-    });
-    return token;
-  }
-  /** Resolve a bearer/turn token to its bound TurnIdentity or throw UnauthorizedTokenError. */
-  resolve(token) {
-    if (!token) {
-      throw new UnauthorizedTokenError("Missing MCP turn_token");
-    }
-    const cleaned = token.startsWith("Bearer ") ? token.slice("Bearer ".length).trim() : token.trim();
-    const identity = this.tokens.get(cleaned);
-    if (!identity) {
-      throw new UnauthorizedTokenError("Unknown or revoked MCP turn_token");
-    }
-    if (this.clockMs() >= identity.expiresAtMs) {
-      this.tokens.delete(cleaned);
-      throw new UnauthorizedTokenError("Expired MCP turn_token");
-    }
-    return identity;
-  }
-  revoke(token) {
-    const cleaned = token.startsWith("Bearer ") ? token.slice("Bearer ".length).trim() : token.trim();
-    this.tokens.delete(cleaned);
-  }
-  revokeAllForAgent(agentId) {
-    let removed = 0;
-    for (const [tok, ident] of this.tokens.entries()) {
-      if (ident.agentId === agentId) {
-        this.tokens.delete(tok);
-        removed += 1;
+    const initialTickets = Array.isArray(resolved.evidence.initial_tickets) ? resolved.evidence.initial_tickets : [];
+    if (this.onPlanApproved) await this.onPlanApproved(initialTickets);
+    for (const arch of architects) {
+      if (initialTickets.length === 0) {
+        await this.unblockAndWakeAgent(arch.agentId, `plan_approved:${resolved.decisionId}`);
+      } else if (arch.state === "Blocked_Human") {
+        this.transitionAgent(arch.agentId, "Idle", { actor: "human" });
       }
     }
-    return removed;
   }
 };
 
 // ts/src/scheduler/context-pack.ts
-import fs13 from "node:fs";
-import os5 from "node:os";
-import path15 from "node:path";
 var MAX_FAILURE_TAIL_LINES = 40;
 var MAX_SKILL_CHARS = 3500;
 function expandTilde(rawPath) {
   if (rawPath === "~") return os5.homedir();
   if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
-    return path15.join(os5.homedir(), rawPath.slice(2));
+    return path16.join(os5.homedir(), rawPath.slice(2));
   }
   return rawPath;
 }
@@ -10511,10 +10416,10 @@ function loadEquippedSkills(skillRefs, repoRoot) {
     const cleaned = rawRef.trim();
     if (!cleaned) continue;
     const expanded = expandTilde(cleaned);
-    const candidate = path15.isAbsolute(expanded) ? expanded : path15.resolve(repoRoot, expanded);
+    const candidate = path16.isAbsolute(expanded) ? expanded : path16.resolve(repoRoot, expanded);
     let target = candidate;
     if (fs13.existsSync(candidate) && fs13.statSync(candidate).isDirectory()) {
-      target = path15.join(candidate, "SKILL.md");
+      target = path16.join(candidate, "SKILL.md");
     }
     if (!fs13.existsSync(target) || !fs13.statSync(target).isFile()) {
       loaded.push([cleaned, `(Skill file not found at ${target})`]);
@@ -10526,8 +10431,8 @@ function loadEquippedSkills(skillRefs, repoRoot) {
         body = `${body.slice(0, MAX_SKILL_CHARS)}
 ...[truncated]`;
       }
-      const base = path15.basename(target).toLowerCase();
-      const skillName = base === "skill.md" ? path15.basename(path15.dirname(target)) : path15.parse(target).name;
+      const base = path16.basename(target).toLowerCase();
+      const skillName = base === "skill.md" ? path16.basename(path16.dirname(target)) : path16.parse(target).name;
       loaded.push([skillName, body]);
     } catch (err) {
       loaded.push([cleaned, `(Failed to read skill: ${String(err)})`]);
@@ -10550,7 +10455,7 @@ var ContextPackAssembler = class {
   customRoles;
   lastSeenEpoch = /* @__PURE__ */ new Map();
   constructor(options) {
-    this.repoRoot = path15.resolve(options.repoRoot);
+    this.repoRoot = path16.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.runner = options.runner ?? new GitRunner();
@@ -10573,19 +10478,15 @@ var ContextPackAssembler = class {
     return { title: "", instructions: "" };
   }
   readHandoff(agentId) {
-    const filePath = path15.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${agentId}.md`);
+    const filePath = path16.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${agentId}.md`);
     if (!fs13.existsSync(filePath)) return "";
     return fs13.readFileSync(filePath, "utf8");
   }
-  async assemble(agentId, turnToken) {
+  async assemble(agentId, turnToken, precomputed) {
     const run = this.store.getRun(this.runId);
     const agent = this.store.getAgent(agentId);
-    const latestRev = this.store.getLatestRevision(this.runId);
-    const revId = latestRev?.revId ?? 0;
-    const integrationSha = await this.runner.revParse(
-      this.repoRoot,
-      `refs/heads/${run.integrationBranch}`
-    );
+    const revId = precomputed?.revId ?? this.store.getLatestRevision(this.runId)?.revId ?? 0;
+    const integrationSha = precomputed?.integrationSha ?? await this.runner.revParse(this.repoRoot, `refs/heads/${run.integrationBranch}`);
     const prevEpoch = this.lastSeenEpoch.get(agentId);
     const contractEpochChanged = prevEpoch !== void 0 && prevEpoch !== run.contractEpoch;
     this.lastSeenEpoch.set(agentId, run.contractEpoch);
@@ -10630,8 +10531,16 @@ var ContextPackAssembler = class {
     let roleInstructions = charter.instructions;
     let loadout = RoleLoadoutSchema.parse({});
     let equippedMcpServers = [];
-    if (this.profile) {
-      const resolved = resolveLoadoutForAgent(this.profile, agent.agentId, agent.role);
+    if (precomputed?.resolvedLoadout) {
+      loadout = precomputed.resolvedLoadout.loadout;
+      equippedMcpServers = precomputed.resolvedLoadout.equippedMcps.map((m) => m.server_id);
+    } else if (this.profile) {
+      const resolved = resolveLoadoutForAgent(
+        this.profile,
+        agent.agentId,
+        agent.role,
+        agent.moduleId
+      );
       loadout = resolved.loadout;
       equippedMcpServers = resolved.equippedMcps.map((m) => m.server_id);
     }
@@ -10733,8 +10642,9 @@ function renderWhiteboxTimelineMarkdown(store, runId) {
 }
 
 // ts/src/scheduler/wakeup-scheduler.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
-import path16 from "node:path";
+import path17 from "node:path";
+
+// ts/src/scheduler/turn-executor.ts
 var AsyncSemaphore = class {
   available;
   waiters = [];
@@ -10752,13 +10662,57 @@ var AsyncSemaphore = class {
   }
   release() {
     const next = this.waiters.shift();
-    if (next) {
-      next();
-    } else {
-      this.available += 1;
-    }
+    if (next) next();
+    else this.available += 1;
   }
 };
+async function streamAdapterTurnWithTimeout(options) {
+  let turnTokens = 0;
+  let turnCost = 0;
+  let capturedSessionId = null;
+  const observedTools = [];
+  let timedOut = false;
+  const consumeTurn = async () => {
+    for await (const ev of options.adapter.startTurn(
+      options.ctx,
+      options.wtPath,
+      options.mcpEndpoint,
+      options.policy
+    )) {
+      if (timedOut) break;
+      options.onLiveEvent?.(options.ctx.agentId, ev);
+      if (ev.kind === "tool_call") observedTools.push(String(ev.data.tool ?? ev.summary));
+      if (ev.kind === "usage") {
+        turnTokens += ev.tokens;
+        turnCost += ev.costUsd;
+      }
+      const sidVal = ev.data.native_session_id;
+      if (typeof sidVal === "string" && sidVal.length > 0) capturedSessionId = sidVal;
+    }
+  };
+  let timer;
+  try {
+    await Promise.race([
+      consumeTurn(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error("TURN_TIMEOUT"));
+        }, options.timeoutMs);
+      })
+    ]);
+  } catch (err) {
+    if (timedOut || err instanceof Error && err.message === "TURN_TIMEOUT") {
+      return { timedOut: true, turnTokens, turnCost, capturedSessionId, observedTools };
+    }
+    throw err;
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+  return { timedOut: false, turnTokens, turnCost, capturedSessionId, observedTools };
+}
+
+// ts/src/scheduler/wakeup-scheduler.ts
 var WakeupScheduler = class {
   repoRoot;
   runId;
@@ -10782,11 +10736,10 @@ var WakeupScheduler = class {
   activeTokens = /* @__PURE__ */ new Set();
   rewakeAfterTurn = /* @__PURE__ */ new Set();
   mergeDirty = false;
-  eventHistory = [];
   stallAlertedTickets = /* @__PURE__ */ new Set();
   missingToolStrikes = /* @__PURE__ */ new Map();
   constructor(options) {
-    this.repoRoot = path16.resolve(options.repoRoot);
+    this.repoRoot = path17.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.profile = options.profile;
@@ -10812,9 +10765,6 @@ var WakeupScheduler = class {
     this.bus.setWakeCallback((aid, reason) => this.enqueueWake(aid, reason));
     this.bus.setMergeTrigger(() => this.requestMergeDrain());
   }
-  get recordedEvents() {
-    return [...this.eventHistory];
-  }
   emitChange() {
     this.onStateChange?.();
   }
@@ -10823,9 +10773,7 @@ var WakeupScheduler = class {
       this.rewakeAfterTurn.add(agentId);
       return;
     }
-    if (!this.pendingWakes.includes(agentId)) {
-      this.pendingWakes.push(agentId);
-    }
+    if (!this.pendingWakes.includes(agentId)) this.pendingWakes.push(agentId);
   }
   requestMergeDrain() {
     this.mergeDirty = true;
@@ -10833,20 +10781,16 @@ var WakeupScheduler = class {
   async cancelAllActiveTurns() {
     this.pendingWakes.length = 0;
     this.rewakeAfterTurn.clear();
-    const tokens = [...this.activeTokens];
-    await Promise.all(tokens.map((tok) => this.adapter.cancel(tok)));
+    await Promise.all([...this.activeTokens].map((tok) => this.adapter.cancel(tok)));
   }
   enforceBudgetGuard() {
     const run = this.store.getRun(this.runId);
-    if (!isBudgetExceeded(run.totalCostUsd, this.profile.policy.budget_limit_usd)) {
-      return true;
-    }
+    if (!isBudgetExceeded(run.totalCostUsd, this.profile.policy.budget_limit_usd)) return true;
     if (run.status !== "paused") {
       this.store.updateRunStatus(this.runId, "paused", "scheduler");
-      const openDecisions = this.store.listOpenDecisions(this.runId);
-      if (!openDecisions.some((d) => d.triggerReason === "budget_exceeded")) {
+      if (!this.store.listOpenDecisions(this.runId).some((d) => d.triggerReason === "budget_exceeded")) {
         this.store.createHumanDecision({
-          decisionId: `D-${randomUUID6().replace(/-/g, "").slice(0, 8)}`,
+          decisionId: shortId("D"),
           runId: this.runId,
           triggerReason: "budget_exceeded",
           targetType: "run",
@@ -10865,53 +10809,103 @@ var WakeupScheduler = class {
     }
     return false;
   }
+  async syncWorktreeBeforeWake(agent, integrationBranch) {
+    const wtPath = agent.worktreePath ?? this.repoRoot;
+    const revId = this.store.getLatestRevision(this.runId)?.revId ?? 0;
+    const integrationSha = await this.runner.revParse(
+      this.repoRoot,
+      `refs/heads/${integrationBranch}`
+    );
+    if (agent.worktreePath && agent.branchName) {
+      const { syncedCleanly, conflictFiles } = await this.worktrees.syncWorktreeToIntegration(
+        wtPath,
+        integrationSha
+      );
+      if (syncedCleanly) {
+        const headSha = await this.runner.revParse(wtPath, "HEAD");
+        agent = this.store.updateAgentWorkspace(agent.agentId, {
+          worktreePath: agent.worktreePath,
+          branchName: agent.branchName,
+          currentRevId: revId,
+          lastGreenSha: headSha,
+          actor: "scheduler"
+        });
+      } else {
+        this.store.recordEvent(this.runId, "SyncConflictDetected", "scheduler", {
+          agentId: agent.agentId,
+          revId,
+          payload: { conflict_files: [...conflictFiles] }
+        });
+      }
+    }
+    return { agent, wtPath, revId, integrationSha };
+  }
+  enforceRequiredToolGate(agentId, requiredPrefixes, observedTools) {
+    const current = this.store.getAgent(agentId);
+    if (current.state !== "Working" || requiredPrefixes.length === 0) return true;
+    const loweredObs = observedTools.map((t) => t.toLowerCase());
+    const missing = requiredPrefixes.filter(
+      (req) => !loweredObs.some((obs) => obs.includes(req.toLowerCase()))
+    );
+    if (missing.length === 0) {
+      this.missingToolStrikes.delete(agentId);
+      return true;
+    }
+    const strikes = (this.missingToolStrikes.get(agentId) ?? 0) + 1;
+    this.missingToolStrikes.set(agentId, strikes);
+    this.store.recordEvent(this.runId, "RequiredToolMissing", "scheduler", {
+      agentId,
+      payload: { missing_prefixes: missing, observed_tools: [...observedTools], strike: strikes }
+    });
+    if (strikes >= 2) {
+      validateAgentTransition(current.state, "Blocked_Human");
+      this.store.setAgentTurnState(agentId, {
+        state: "Blocked_Human",
+        activeRunToken: null,
+        actor: "scheduler"
+      });
+      this.store.createHumanDecision({
+        decisionId: shortId("D-TOOL", 6),
+        runId: this.runId,
+        triggerReason: "scope_violation",
+        targetType: "agent",
+        targetId: agentId,
+        title: `Agent ${agentId} skipped mandatory tool(s)`,
+        summary: `Role loadout requires calling [${missing.join(", ")}], but observed tool calls were [${observedTools.join(", ") || "(none)"}].`,
+        options: ["retry_with_guidance", "waive_tool_gate"],
+        evidence: { missing_prefixes: missing, observed_tools: [...observedTools] },
+        actor: "scheduler"
+      });
+      this.emitChange();
+      return false;
+    }
+    this.rewakeAfterTurn.add(agentId);
+    return true;
+  }
   async runSingleTurn(agentId) {
     if (this.inFlight.has(agentId)) {
       this.rewakeAfterTurn.add(agentId);
       return false;
     }
     const run = this.store.getRun(this.runId);
-    if (run.status !== "running") return false;
-    if (!this.enforceBudgetGuard()) return false;
-    let agent = this.store.getAgent(agentId);
-    if (agent.state !== "Idle") return false;
+    if (run.status !== "running" || !this.enforceBudgetGuard()) return false;
+    const initialAgent = this.store.getAgent(agentId);
+    if (initialAgent.state !== "Idle") return false;
     this.inFlight.add(agentId);
     const turnToken = this.tokens.issue({
       runId: this.runId,
-      agentId: agent.agentId,
-      role: agent.role,
+      agentId: initialAgent.agentId,
+      role: initialAgent.role,
       ttlSeconds: this.profile.policy.turn_timeout_seconds + 60
     });
     this.activeTokens.add(turnToken);
     try {
       await this.semaphore.acquire();
       try {
-        const wtPath = agent.worktreePath ?? this.repoRoot;
-        const latestRev = this.store.getLatestRevision(this.runId);
-        const revId = latestRev?.revId ?? 0;
-        const integrationSha = await this.runner.revParse(
-          this.repoRoot,
-          `refs/heads/${run.integrationBranch}`
+        const { agent, wtPath, revId, integrationSha } = await this.syncWorktreeBeforeWake(
+          initialAgent,
+          run.integrationBranch
         );
-        if (agent.worktreePath && agent.branchName) {
-          const { syncedCleanly, conflictFiles } = await this.worktrees.syncWorktreeToIntegration(wtPath, integrationSha);
-          if (syncedCleanly) {
-            const headSha = await this.runner.revParse(wtPath, "HEAD");
-            agent = this.store.updateAgentWorkspace(agentId, {
-              worktreePath: agent.worktreePath,
-              branchName: agent.branchName,
-              currentRevId: revId,
-              lastGreenSha: headSha,
-              actor: "scheduler"
-            });
-          } else {
-            this.store.recordEvent(this.runId, "SyncConflictDetected", "scheduler", {
-              agentId,
-              revId,
-              payload: { conflict_files: [...conflictFiles] }
-            });
-          }
-        }
         validateAgentTransition(agent.state, "Working");
         this.store.setAgentTurnState(agentId, {
           state: "Working",
@@ -10920,7 +10914,17 @@ var WakeupScheduler = class {
           actor: "scheduler"
         });
         this.emitChange();
-        const ctx = await this.assembler.assemble(agentId, turnToken);
+        const resolvedLoadout = resolveLoadoutForAgent(
+          this.profile,
+          agentId,
+          agent.role,
+          agent.moduleId
+        );
+        const ctx = await this.assembler.assemble(agentId, turnToken, {
+          revId,
+          integrationSha,
+          resolvedLoadout
+        });
         if (ctx.unreadMessages.length > 0) {
           this.store.markMessagesRead(
             this.runId,
@@ -10928,12 +10932,7 @@ var WakeupScheduler = class {
             "scheduler"
           );
         }
-        const { loadout, equippedMcps } = resolveLoadoutForAgent(
-          this.profile,
-          agentId,
-          agent.role,
-          agent.moduleId
-        );
+        const { loadout, equippedMcps } = resolvedLoadout;
         const resolvedMcps = this.extraMcpResolver ? this.extraMcpResolver(loadout.mcp_servers, this.profile.mcp_registry) : equippedMcps;
         const policy = {
           worktreeRoot: wtPath,
@@ -10948,111 +10947,43 @@ var WakeupScheduler = class {
           requiredToolPrefixes: loadout.required_tool_prefixes,
           reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? null
         };
-        let turnTokens = 0;
-        let turnCost = 0;
-        let capturedSessionId = null;
-        const observedTools = [];
-        const timeoutMs = this.profile.policy.turn_timeout_seconds * 1e3;
-        let timedOut = false;
-        const consumeTurn = async () => {
-          for await (const ev of this.adapter.startTurn(ctx, wtPath, this.mcpEndpoint, policy)) {
-            if (timedOut) break;
-            this.eventHistory.push([agentId, ev]);
-            this.onLiveEvent?.(agentId, ev);
-            if (ev.kind === "tool_call") {
-              observedTools.push(String(ev.data.tool ?? ev.summary));
-            }
-            if (ev.kind === "usage") {
-              turnTokens += ev.tokens;
-              turnCost += ev.costUsd;
-            }
-            const sidVal = ev.data.native_session_id;
-            if (typeof sidVal === "string" && sidVal.length > 0) {
-              capturedSessionId = sidVal;
-            }
-          }
-        };
-        let timer;
-        try {
-          await Promise.race([
-            consumeTurn(),
-            new Promise((_, reject) => {
-              timer = setTimeout(() => {
-                timedOut = true;
-                reject(new Error("TURN_TIMEOUT"));
-              }, timeoutMs);
-            })
-          ]);
-        } catch (err) {
-          if (timedOut || err instanceof Error && err.message === "TURN_TIMEOUT") {
-            await this.adapter.cancel(turnToken);
-            const current2 = this.store.getAgent(agentId);
-            if (current2.state === "Working") {
-              validateAgentTransition(current2.state, "Error");
-              this.store.setAgentTurnState(agentId, {
-                state: "Error",
-                activeRunToken: null,
-                actor: "scheduler"
-              });
-            }
-            this.store.recordEvent(this.runId, "TurnTimeout", "scheduler", {
-              agentId,
-              payload: { timeout_seconds: this.profile.policy.turn_timeout_seconds }
+        const outcome = await streamAdapterTurnWithTimeout({
+          adapter: this.adapter,
+          ctx,
+          wtPath,
+          mcpEndpoint: this.mcpEndpoint,
+          policy,
+          timeoutMs: this.profile.policy.turn_timeout_seconds * 1e3,
+          onLiveEvent: this.onLiveEvent
+        });
+        if (outcome.timedOut) {
+          await this.adapter.cancel(turnToken);
+          const cur = this.store.getAgent(agentId);
+          if (cur.state === "Working") {
+            validateAgentTransition(cur.state, "Error");
+            this.store.setAgentTurnState(agentId, {
+              state: "Error",
+              activeRunToken: null,
+              actor: "scheduler"
             });
-            return false;
           }
-          throw err;
-        } finally {
-          if (timer !== void 0) clearTimeout(timer);
+          this.store.recordEvent(this.runId, "TurnTimeout", "scheduler", {
+            agentId,
+            payload: { timeout_seconds: this.profile.policy.turn_timeout_seconds }
+          });
+          return false;
         }
-        if (capturedSessionId && capturedSessionId !== agent.nativeSessionId) {
-          this.store.updateAgentNativeSessionId(agentId, capturedSessionId, "scheduler");
+        if (outcome.capturedSessionId && outcome.capturedSessionId !== agent.nativeSessionId) {
+          this.store.updateAgentNativeSessionId(agentId, outcome.capturedSessionId, "scheduler");
         }
-        if (turnTokens > 0 || turnCost > 0) {
-          this.store.addRunUsage(this.runId, turnTokens, turnCost, "scheduler");
+        if (outcome.turnTokens > 0 || outcome.turnCost > 0) {
+          this.store.addRunUsage(this.runId, outcome.turnTokens, outcome.turnCost, "scheduler");
           this.enforceBudgetGuard();
         }
-        let current = this.store.getAgent(agentId);
-        if (current.state === "Working" && policy.requiredToolPrefixes.length > 0) {
-          const loweredObs = observedTools.map((t) => t.toLowerCase());
-          const missing = policy.requiredToolPrefixes.filter(
-            (req) => !loweredObs.some((obs) => obs.includes(req.toLowerCase()))
-          );
-          if (missing.length > 0) {
-            const strikes = (this.missingToolStrikes.get(agentId) ?? 0) + 1;
-            this.missingToolStrikes.set(agentId, strikes);
-            this.store.recordEvent(this.runId, "RequiredToolMissing", "scheduler", {
-              agentId,
-              payload: { missing_prefixes: missing, observed_tools: observedTools, strike: strikes }
-            });
-            if (strikes >= 2) {
-              validateAgentTransition(current.state, "Blocked_Human");
-              this.store.setAgentTurnState(agentId, {
-                state: "Blocked_Human",
-                activeRunToken: null,
-                actor: "scheduler"
-              });
-              this.store.createHumanDecision({
-                decisionId: `D-TOOL-${randomUUID6().replace(/-/g, "").slice(0, 6)}`,
-                runId: this.runId,
-                triggerReason: "scope_violation",
-                targetType: "agent",
-                targetId: agentId,
-                title: `Agent ${agentId} skipped mandatory tool(s)`,
-                summary: `Role loadout requires calling [${missing.join(", ")}], but observed tool calls were [${observedTools.join(", ") || "(none)"}].`,
-                options: ["retry_with_guidance", "waive_tool_gate"],
-                evidence: { missing_prefixes: missing, observed_tools: observedTools },
-                actor: "scheduler"
-              });
-              this.emitChange();
-              return false;
-            }
-            this.rewakeAfterTurn.add(agentId);
-          } else {
-            this.missingToolStrikes.delete(agentId);
-          }
+        if (!this.enforceRequiredToolGate(agentId, policy.requiredToolPrefixes, outcome.observedTools)) {
+          return false;
         }
-        current = this.store.getAgent(agentId);
+        const current = this.store.getAgent(agentId);
         if (current.state === "Working") {
           validateAgentTransition(current.state, "Idle");
           this.store.setAgentTurnState(agentId, {
@@ -11078,9 +11009,7 @@ var WakeupScheduler = class {
       this.inFlight.delete(agentId);
       if (this.rewakeAfterTurn.has(agentId)) {
         this.rewakeAfterTurn.delete(agentId);
-        if (!this.pendingWakes.includes(agentId)) {
-          this.pendingWakes.push(agentId);
-        }
+        if (!this.pendingWakes.includes(agentId)) this.pendingWakes.push(agentId);
       }
     }
   }
@@ -11110,9 +11039,7 @@ var WakeupScheduler = class {
   async runUntilIdle(maxCycles = 50) {
     const allMerges = [];
     for (let cycle = 0; cycle < maxCycles; cycle += 1) {
-      if (this.mergeDirty) {
-        allMerges.push(...await this.drainMergeQueue());
-      }
+      if (this.mergeDirty) allMerges.push(...await this.drainMergeQueue());
       if (this.pendingWakes.length === 0) {
         if (!this.mergeDirty) break;
         continue;
@@ -11120,25 +11047,21 @@ var WakeupScheduler = class {
       const batch = [...this.pendingWakes];
       this.pendingWakes.length = 0;
       await Promise.all(batch.map((aid) => this.runSingleTurn(aid)));
-      if (this.mergeDirty) {
-        allMerges.push(...await this.drainMergeQueue());
-      }
+      if (this.mergeDirty) allMerges.push(...await this.drainMergeQueue());
     }
     return allMerges;
   }
   checkStalledTickets(now = /* @__PURE__ */ new Date()) {
     const thresholdMs = this.profile.policy.turn_timeout_seconds * 2 * 1e3;
-    const tickets = this.store.listTickets(this.runId);
     const agents = new Map(this.store.listAgents(this.runId).map((a) => [a.agentId, a]));
     const stalled = [];
-    for (const ticket of tickets) {
+    for (const ticket of this.store.listTickets(this.runId)) {
       if (ticket.state !== "In_Progress") continue;
       const updatedMs = Date.parse(ticket.updatedAt);
       if (Number.isNaN(updatedMs) || now.getTime() - updatedMs < thresholdMs) continue;
       const owner = agents.get(ticket.assigneeAgentId);
       if (!owner || owner.activeRunToken !== null) continue;
-      const waits = this.store.listAgentActiveWaits(this.runId, owner.agentId);
-      if (waits.length > 0) continue;
+      if (this.store.listAgentActiveWaits(this.runId, owner.agentId).length > 0) continue;
       stalled.push(ticket.ticketId);
       if (!this.stallAlertedTickets.has(ticket.ticketId)) {
         this.stallAlertedTickets.add(ticket.ticketId);
@@ -11147,12 +11070,10 @@ var WakeupScheduler = class {
           payload: { ticket_id: ticket.ticketId }
         });
         const architect = [...agents.values()].find((a) => a.role === "architect");
-        if (architect) {
-          this.enqueueWake(architect.agentId, `stall:${ticket.ticketId}`);
-        }
+        if (architect) this.enqueueWake(architect.agentId, `stall:${ticket.ticketId}`);
       } else {
         this.store.createHumanDecision({
-          decisionId: `D-${randomUUID6().replace(/-/g, "").slice(0, 8)}`,
+          decisionId: shortId("D"),
           runId: this.runId,
           triggerReason: "agent_escalated",
           targetType: "ticket",
@@ -11171,7 +11092,7 @@ var WakeupScheduler = class {
 
 // ts/src/storage/database.ts
 import fs14 from "node:fs";
-import path17 from "node:path";
+import path18 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ts/src/storage/schema.ts
@@ -11380,7 +11301,7 @@ var Database = class {
       return;
     }
     if (this.dbPath !== ":memory:") {
-      fs14.mkdirSync(path17.dirname(this.dbPath), { recursive: true });
+      fs14.mkdirSync(path18.dirname(this.dbPath), { recursive: true });
     }
     let conn = null;
     try {
@@ -11451,9 +11372,9 @@ var Database = class {
 };
 
 // ts/src/storage/lock.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import fs15 from "node:fs";
-import path18 from "node:path";
+import path19 from "node:path";
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
@@ -11480,8 +11401,8 @@ var RuntimeLock = class {
     if (this.fd !== null) {
       return;
     }
-    fs15.mkdirSync(path18.dirname(this.lockPath), { recursive: true });
-    const token = randomUUID7();
+    fs15.mkdirSync(path19.dirname(this.lockPath), { recursive: true });
+    const token = randomUUID3();
     const payload = {
       pid: process.pid,
       token,
@@ -11582,18 +11503,20 @@ function asNum(val) {
 function asNullableNum(val) {
   return val === null || val === void 0 ? null : Number(val);
 }
-function loadStrArray(raw) {
-  const parsed = JSON.parse(asStr(raw) || "[]");
-  if (!Array.isArray(parsed)) {
-    return [];
+function parseJsonColumn(raw, fallback) {
+  try {
+    return JSON.parse(asStr(raw) || fallback);
+  } catch (err) {
+    throw new StorageError(`Corrupted JSON column in SQLite row: ${String(err)}`);
   }
-  return parsed.map((item) => String(item));
+}
+function loadStrArray(raw) {
+  const parsed = parseJsonColumn(raw, "[]");
+  return Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
 }
 function loadRecord(raw) {
-  const parsed = JSON.parse(asStr(raw) || "{}");
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return {};
-  }
+  const parsed = parseJsonColumn(raw, "{}");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
   return parsed;
 }
 function loadStrRecord(raw) {
@@ -11794,6 +11717,53 @@ var CoreRepository = class {
   constructor(db) {
     this.db = db;
   }
+  queryOneOrNull(sql, params, mapper, conn) {
+    const row = (conn ?? this.db.requireConn()).prepare(sql).get(...params);
+    return row ? mapper(row) : null;
+  }
+  queryOneOrThrow(sql, params, mapper, notFoundMsg, conn) {
+    const item = this.queryOneOrNull(sql, params, mapper, conn);
+    if (item === null) throw new RecordNotFoundError(notFoundMsg);
+    return item;
+  }
+  queryAll(sql, params, mapper, conn) {
+    const rows = (conn ?? this.db.requireConn()).prepare(sql).all(...params);
+    return rows.map(mapper);
+  }
+  inPlaceholders(count) {
+    return Array.from({ length: count }, () => "?").join(",");
+  }
+  runVersionedUpdate(conn, baseSql, baseParams, expectedVersion, conflictMsg) {
+    const sql = expectedVersion !== void 0 ? `${baseSql} AND version = ?` : baseSql;
+    const params = expectedVersion !== void 0 ? [...baseParams, expectedVersion] : baseParams;
+    if (conn.prepare(sql).run(...params).changes === 0) {
+      throw new OptimisticLockError(conflictMsg);
+    }
+  }
+  insertRevisionInTx(conn, input, now) {
+    const res = conn.prepare(
+      `INSERT INTO revisions (
+          run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
+          source_agent_id, module_id, summary, rationale,
+          fixed_bug_ids_json, files_changed_json, diff_stat, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      input.runId,
+      input.gitSha,
+      input.parentSha,
+      input.contractEpoch,
+      input.sourceTicketId ?? null,
+      input.sourceAgentId ?? null,
+      input.moduleId ?? null,
+      input.summary,
+      input.rationale ?? "",
+      JSON.stringify([...input.fixedBugIds ?? []]),
+      JSON.stringify([...input.filesChanged ?? []]),
+      input.diffStat ?? "",
+      now
+    );
+    return Number(res.lastInsertRowid);
+  }
   appendEventInTx(conn, input) {
     const ts = input.createdAt ?? utcNowIso();
     const safePayload = redactText(JSON.stringify(input.payload ?? {}));
@@ -11856,20 +11826,22 @@ var CoreRepository = class {
     return this.getRun(input.runId);
   }
   getRun(runId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM runs WHERE run_id = ?").get(runId);
-    if (!row) {
-      throw new RecordNotFoundError(`Run not found: ${runId}`);
-    }
-    return rowToRun(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM runs WHERE run_id = ?",
+      [runId],
+      rowToRun,
+      `Run not found: ${runId}`
+    );
   }
   findActiveRun(repoRoot) {
-    const row = this.db.requireConn().prepare(
+    return this.queryOneOrNull(
       `SELECT * FROM runs
-         WHERE repo_root = ?
-           AND status IN ('bootstrapping','awaiting_plan','running','paused','awaiting_delivery')
-         ORDER BY created_at DESC LIMIT 1`
-    ).get(repoRoot);
-    return row ? rowToRun(row) : null;
+       WHERE repo_root = ?
+         AND status IN ('bootstrapping','awaiting_plan','running','paused','awaiting_delivery')
+       ORDER BY created_at DESC LIMIT 1`,
+      [repoRoot],
+      rowToRun
+    );
   }
   updateRunStatus(runId, status, actor = "system") {
     const now = utcNowIso();
@@ -11912,28 +11884,7 @@ var CoreRepository = class {
   appendRevision(input) {
     const now = utcNowIso();
     const revId = this.db.immediateTransaction((conn) => {
-      const res = conn.prepare(
-        `INSERT INTO revisions (
-            run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
-            source_agent_id, module_id, summary, rationale,
-            fixed_bug_ids_json, files_changed_json, diff_stat, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        input.runId,
-        input.gitSha,
-        input.parentSha,
-        input.contractEpoch,
-        input.sourceTicketId ?? null,
-        input.sourceAgentId ?? null,
-        input.moduleId ?? null,
-        input.summary,
-        input.rationale ?? "",
-        JSON.stringify([...input.fixedBugIds ?? []]),
-        JSON.stringify([...input.filesChanged ?? []]),
-        input.diffStat ?? "",
-        now
-      );
-      const id = Number(res.lastInsertRowid);
+      const id = this.insertRevisionInTx(conn, input, now);
       this.appendEventInTx(conn, {
         runId: input.runId,
         eventType: "RevisionRecorded",
@@ -11948,19 +11899,26 @@ var CoreRepository = class {
     return this.getRevision(revId);
   }
   getRevision(revId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM revisions WHERE rev_id = ?").get(revId);
-    if (!row) {
-      throw new RecordNotFoundError(`Revision not found: ${revId}`);
-    }
-    return rowToRevision(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM revisions WHERE rev_id = ?",
+      [revId],
+      rowToRevision,
+      `Revision not found: ${revId}`
+    );
   }
   getLatestRevision(runId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id DESC LIMIT 1").get(runId);
-    return row ? rowToRevision(row) : null;
+    return this.queryOneOrNull(
+      "SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id DESC LIMIT 1",
+      [runId],
+      rowToRevision
+    );
   }
   listRevisions(runId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id ASC").all(runId);
-    return rows.map(rowToRevision);
+    return this.queryAll(
+      "SELECT * FROM revisions WHERE run_id = ? ORDER BY rev_id ASC",
+      [runId],
+      rowToRevision
+    );
   }
   upsertModule(input) {
     const now = utcNowIso();
@@ -11990,19 +11948,58 @@ var CoreRepository = class {
         createdAt: now
       });
     });
-    const row = this.db.requireConn().prepare("SELECT * FROM modules WHERE run_id = ? AND module_id = ?").get(input.runId, input.moduleId);
-    if (!row) {
-      throw new RecordNotFoundError(`Module not found: ${input.moduleId}`);
-    }
-    return rowToModule(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM modules WHERE run_id = ? AND module_id = ?",
+      [input.runId, input.moduleId],
+      rowToModule,
+      `Module not found: ${input.moduleId}`
+    );
   }
   listModules(runId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM modules WHERE run_id = ? ORDER BY module_id ASC").all(runId);
-    return rows.map(rowToModule);
+    return this.queryAll(
+      "SELECT * FROM modules WHERE run_id = ? ORDER BY module_id ASC",
+      [runId],
+      rowToModule
+    );
   }
   listEvents(runId, afterSeq = 0) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM event_log WHERE run_id = ? AND seq > ? ORDER BY seq ASC").all(runId, afterSeq);
-    return rows.map(rowToEvent);
+    return this.queryAll(
+      "SELECT * FROM event_log WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
+      [runId, afterSeq],
+      rowToEvent
+    );
+  }
+  addRunUsage(runId, tokens, costUsd, actor = "scheduler") {
+    const now = utcNowIso();
+    this.db.immediateTransaction((conn) => {
+      const res = conn.prepare(
+        `UPDATE runs
+           SET total_tokens = total_tokens + ?, total_cost_usd = total_cost_usd + ?,
+               updated_at = ?
+           WHERE run_id = ?`
+      ).run(tokens, costUsd, now, runId);
+      if (res.changes === 0) throw new RecordNotFoundError(`Run not found: ${runId}`);
+      this.appendEventInTx(conn, {
+        runId,
+        eventType: "RunUsageRecorded",
+        actor,
+        payload: { tokens, cost_usd: costUsd },
+        createdAt: now
+      });
+    });
+    return this.getRun(runId);
+  }
+  recordEvent(runId, eventType, actor, options) {
+    return this.db.immediateTransaction(
+      (conn) => this.appendEventInTx(conn, {
+        runId,
+        eventType,
+        actor,
+        agentId: options?.agentId ?? null,
+        revId: options?.revId ?? null,
+        payload: options?.payload
+      })
+    );
   }
 };
 
@@ -12046,58 +12043,62 @@ var AgentTicketRepository = class extends CoreRepository {
     });
     return this.getAgent(input.agentId);
   }
+  getAgentInTx(conn, agentId) {
+    return this.queryOneOrThrow(
+      "SELECT * FROM agents WHERE agent_id = ?",
+      [agentId],
+      rowToAgent,
+      `Agent not found: ${agentId}`,
+      conn
+    );
+  }
+  getTicketInTx(conn, ticketId) {
+    return this.queryOneOrThrow(
+      "SELECT * FROM tickets WHERE ticket_id = ?",
+      [ticketId],
+      rowToTicket,
+      `Ticket not found: ${ticketId}`,
+      conn
+    );
+  }
   getAgent(agentId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM agents WHERE agent_id = ?").get(agentId);
-    if (!row) {
-      throw new RecordNotFoundError(`Agent not found: ${agentId}`);
-    }
-    return rowToAgent(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM agents WHERE agent_id = ?",
+      [agentId],
+      rowToAgent,
+      `Agent not found: ${agentId}`
+    );
   }
   listAgents(runId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM agents WHERE run_id = ? ORDER BY agent_id ASC").all(runId);
-    return rows.map(rowToAgent);
+    return this.queryAll(
+      "SELECT * FROM agents WHERE run_id = ? ORDER BY agent_id ASC",
+      [runId],
+      rowToAgent
+    );
   }
   listAgentsWithActiveTurn(runId) {
-    const rows = this.db.requireConn().prepare(
+    return this.queryAll(
       `SELECT * FROM agents
-         WHERE run_id = ? AND active_run_token IS NOT NULL
-         ORDER BY agent_id ASC`
-    ).all(runId);
-    return rows.map(rowToAgent);
+       WHERE run_id = ? AND active_run_token IS NOT NULL
+       ORDER BY agent_id ASC`,
+      [runId],
+      rowToAgent
+    );
   }
   updateAgentWorkspace(agentId, input) {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
-      const res = input.expectedVersion !== void 0 ? conn.prepare(
+      const agent = this.getAgentInTx(conn, agentId);
+      this.runVersionedUpdate(
+        conn,
         `UPDATE agents
-                 SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
-                     last_green_sha = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ? AND version = ?`
-      ).run(
-        input.worktreePath,
-        input.branchName,
-        input.currentRevId,
-        input.lastGreenSha,
-        now,
-        agentId,
-        input.expectedVersion
-      ) : conn.prepare(
-        `UPDATE agents
-                 SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
-                     last_green_sha = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ?`
-      ).run(
-        input.worktreePath,
-        input.branchName,
-        input.currentRevId,
-        input.lastGreenSha,
-        now,
-        agentId
+         SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
+             last_green_sha = ?, version = version + 1, updated_at = ?
+         WHERE agent_id = ?`,
+        [input.worktreePath, input.branchName, input.currentRevId, input.lastGreenSha, now, agentId],
+        input.expectedVersion,
+        `Agent version conflict: ${agentId}`
       );
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Agent version conflict: ${agentId}`);
-      }
       this.appendEventInTx(conn, {
         runId: agent.runId,
         eventType: "AgentWorkspaceUpdated",
@@ -12112,20 +12113,17 @@ var AgentTicketRepository = class extends CoreRepository {
   }
   setAgentTurnState(agentId, input) {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
-      const res = input.expectedVersion !== void 0 ? conn.prepare(
+      const agent = this.getAgentInTx(conn, agentId);
+      this.runVersionedUpdate(
+        conn,
         `UPDATE agents
-                 SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ? AND version = ?`
-      ).run(input.state, input.activeRunToken, now, agentId, input.expectedVersion) : conn.prepare(
-        `UPDATE agents
-                 SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ?`
-      ).run(input.state, input.activeRunToken, now, agentId);
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Agent version conflict: ${agentId}`);
-      }
+         SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
+         WHERE agent_id = ?`,
+        [input.state, input.activeRunToken, now, agentId],
+        input.expectedVersion,
+        `Agent version conflict: ${agentId}`
+      );
       this.appendEventInTx(conn, {
         runId: agent.runId,
         eventType: "AgentStateChanged",
@@ -12139,8 +12137,8 @@ var AgentTicketRepository = class extends CoreRepository {
   }
   updateAgentNativeSessionId(agentId, nativeSessionId, actor = "scheduler") {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
+      const agent = this.getAgentInTx(conn, agentId);
       conn.prepare(
         `UPDATE agents
            SET native_session_id = ?, version = version + 1, updated_at = ?
@@ -12199,48 +12197,71 @@ var AgentTicketRepository = class extends CoreRepository {
     return this.getTicket(input.ticketId);
   }
   getTicket(ticketId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM tickets WHERE ticket_id = ?").get(ticketId);
-    if (!row) {
-      throw new RecordNotFoundError(`Ticket not found: ${ticketId}`);
-    }
-    return rowToTicket(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM tickets WHERE ticket_id = ?",
+      [ticketId],
+      rowToTicket,
+      `Ticket not found: ${ticketId}`
+    );
   }
   listTickets(runId, assigneeAgentId) {
-    const conn = this.db.requireConn();
-    const rows = assigneeAgentId !== void 0 ? conn.prepare(
+    return assigneeAgentId !== void 0 ? this.queryAll(
       `SELECT * FROM tickets
-               WHERE run_id = ? AND assignee_agent_id = ?
-               ORDER BY created_at ASC`
-    ).all(runId, assigneeAgentId) : conn.prepare("SELECT * FROM tickets WHERE run_id = ? ORDER BY created_at ASC").all(runId);
-    return rows.map(rowToTicket);
+           WHERE run_id = ? AND assignee_agent_id = ?
+           ORDER BY created_at ASC`,
+      [runId, assigneeAgentId],
+      rowToTicket
+    ) : this.queryAll(
+      "SELECT * FROM tickets WHERE run_id = ? ORDER BY created_at ASC",
+      [runId],
+      rowToTicket
+    );
   }
   updateTicketState(ticketId, input) {
     const now = utcNowIso();
-    const ticket = this.getTicket(ticketId);
-    const newFails = input.resetFails ? 0 : ticket.consecutiveFails + (input.incrementFails ? 1 : 0);
-    const safeLog = input.failureLog !== void 0 && input.failureLog !== null ? redactText(input.failureLog) : ticket.lastFailureLog;
-    const newSha = input.candidateSha !== void 0 ? input.candidateSha : ticket.candidateSha;
     this.db.immediateTransaction((conn) => {
-      const res = input.expectedVersion !== void 0 ? conn.prepare(
+      const ticket = this.getTicketInTx(conn, ticketId);
+      const newFails = input.resetFails ? 0 : ticket.consecutiveFails + (input.incrementFails ? 1 : 0);
+      const safeLog = input.failureLog !== void 0 && input.failureLog !== null ? redactText(input.failureLog) : ticket.lastFailureLog;
+      const newSha = input.candidateSha !== void 0 ? input.candidateSha : ticket.candidateSha;
+      this.runVersionedUpdate(
+        conn,
         `UPDATE tickets
-                 SET state = ?, candidate_sha = ?, consecutive_fails = ?,
-                     last_failure_log = ?, version = version + 1, updated_at = ?
-                 WHERE ticket_id = ? AND version = ?`
-      ).run(input.state, newSha, newFails, safeLog, now, ticketId, input.expectedVersion) : conn.prepare(
-        `UPDATE tickets
-                 SET state = ?, candidate_sha = ?, consecutive_fails = ?,
-                     last_failure_log = ?, version = version + 1, updated_at = ?
-                 WHERE ticket_id = ?`
-      ).run(input.state, newSha, newFails, safeLog, now, ticketId);
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Ticket version conflict: ${ticketId}`);
-      }
+         SET state = ?, candidate_sha = ?, consecutive_fails = ?,
+             last_failure_log = ?, version = version + 1, updated_at = ?
+         WHERE ticket_id = ?`,
+        [input.state, newSha, newFails, safeLog, now, ticketId],
+        input.expectedVersion,
+        `Ticket version conflict: ${ticketId}`
+      );
       this.appendEventInTx(conn, {
         runId: ticket.runId,
         eventType: "TicketStateChanged",
         actor: input.actor ?? "system",
         agentId: ticket.assigneeAgentId,
         payload: { ticket_id: ticketId, state: input.state, consecutive_fails: newFails },
+        createdAt: now
+      });
+    });
+    return this.getTicket(ticketId);
+  }
+  updateTicketHumanGuidance(ticketId, humanGuidance, state, resetFails = false, actor = "human") {
+    const now = utcNowIso();
+    this.db.immediateTransaction((conn) => {
+      const ticket = this.getTicketInTx(conn, ticketId);
+      const newFails = resetFails ? 0 : ticket.consecutiveFails;
+      conn.prepare(
+        `UPDATE tickets
+           SET state = ?, human_guidance = ?, consecutive_fails = ?,
+               version = version + 1, updated_at = ?
+           WHERE ticket_id = ?`
+      ).run(state, redactText(humanGuidance), newFails, now, ticketId);
+      this.appendEventInTx(conn, {
+        runId: ticket.runId,
+        eventType: "TicketHumanGuidanceInjected",
+        actor,
+        agentId: ticket.assigneeAgentId,
+        payload: { ticket_id: ticketId, state, reset_fails: resetFails },
         createdAt: now
       });
     });
@@ -12286,19 +12307,21 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     return this.getMergeEntry(queueId);
   }
   getMergeEntry(queueId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM merge_queue WHERE queue_id = ?").get(queueId);
-    if (!row) {
-      throw new RecordNotFoundError(`Merge queue entry not found: ${queueId}`);
-    }
-    return rowToMergeEntry(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM merge_queue WHERE queue_id = ?",
+      [queueId],
+      rowToMergeEntry,
+      `Merge queue entry not found: ${queueId}`
+    );
   }
   listInFlightMerges(runId) {
-    const rows = this.db.requireConn().prepare(
+    return this.queryAll(
       `SELECT * FROM merge_queue
-         WHERE run_id = ? AND status IN ('verifying', 'merging')
-         ORDER BY queue_id ASC`
-    ).all(runId);
-    return rows.map(rowToMergeEntry);
+       WHERE run_id = ? AND status IN ('verifying', 'merging')
+       ORDER BY queue_id ASC`,
+      [runId],
+      rowToMergeEntry
+    );
   }
   /** Atomically claim the head queued merge item (`queued -> verifying`). */
   claimNextMerge(runId, actor = "merge_gate") {
@@ -12339,10 +12362,19 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     });
     return claimedId === null ? null : this.getMergeEntry(claimedId);
   }
+  getMergeEntryInTx(conn, queueId) {
+    return this.queryOneOrThrow(
+      "SELECT * FROM merge_queue WHERE queue_id = ?",
+      [queueId],
+      rowToMergeEntry,
+      `Merge queue entry not found: ${queueId}`,
+      conn
+    );
+  }
   markMergeMerging(queueId, actor = "merge_gate") {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn.prepare("UPDATE merge_queue SET status = 'merging' WHERE queue_id = ?").run(queueId);
       this.appendEventInTx(conn, {
         runId: entry.runId,
@@ -12356,31 +12388,27 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
   }
   /** Atomically record revision, mark ticket Merged, mark queue merged, and log event. */
   completeMergeSuccess(input) {
-    const entry = this.getMergeEntry(input.queueId);
     const now = utcNowIso();
     const revId = this.db.immediateTransaction((conn) => {
-      const revRes = conn.prepare(
-        `INSERT INTO revisions (
-            run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
-            source_agent_id, module_id, summary, rationale,
-            fixed_bug_ids_json, files_changed_json, diff_stat, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        entry.runId,
-        input.mergedSha,
-        input.parentSha,
-        entry.contractEpoch,
-        entry.ticketId,
-        entry.agentId,
-        input.moduleId ?? null,
-        input.summary,
-        input.rationale ?? "",
-        JSON.stringify([...input.fixedBugIds ?? []]),
-        JSON.stringify([...input.filesChanged ?? []]),
-        input.diffStat ?? "",
+      const entry = this.getMergeEntryInTx(conn, input.queueId);
+      const id = this.insertRevisionInTx(
+        conn,
+        {
+          runId: entry.runId,
+          gitSha: input.mergedSha,
+          parentSha: input.parentSha,
+          contractEpoch: entry.contractEpoch,
+          sourceTicketId: entry.ticketId,
+          sourceAgentId: entry.agentId,
+          moduleId: input.moduleId ?? null,
+          summary: input.summary,
+          rationale: input.rationale,
+          fixedBugIds: input.fixedBugIds,
+          filesChanged: input.filesChanged,
+          diffStat: input.diffStat
+        },
         now
       );
-      const id = Number(revRes.lastInsertRowid);
       conn.prepare(
         `UPDATE merge_queue
            SET status = 'merged', merged_rev_id = ?, finished_at = ?, last_error = NULL
@@ -12410,10 +12438,10 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     return this.getRevision(revId);
   }
   markMergeRejected(queueId, error, actor = "merge_gate") {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     const safeErr = redactText(error);
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn.prepare(
         `UPDATE merge_queue
            SET status = 'rejected', last_error = ?, finished_at = ?
@@ -12436,9 +12464,9 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     });
   }
   markMergeStale(queueId, reason, actor = "merge_gate") {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn.prepare(
         `UPDATE merge_queue
            SET status = 'stale', last_error = ?, finished_at = ?
@@ -12460,9 +12488,9 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     });
   }
   requeueMerge(queueId, reason, actor = "merge_gate") {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn.prepare(
         `UPDATE merge_queue
            SET status = 'queued', last_error = ?, finished_at = NULL
@@ -12479,9 +12507,9 @@ var MergeRecoveryRepository = class extends AgentTicketRepository {
     });
   }
   reconcileAgentAfterCrash(agentId, snapshotPath, resetSha, actor = "recovery") {
-    const agent = this.getAgent(agentId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const agent = this.getAgentInTx(conn, agentId);
       conn.prepare(
         `UPDATE agents
            SET state = 'Idle', active_run_token = NULL, version = version + 1, updated_at = ?
@@ -12545,23 +12573,33 @@ var StateRepository = class extends MergeRecoveryRepository {
     return this.getThread(input.threadId);
   }
   getThread(threadId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM threads WHERE thread_id = ?").get(threadId);
-    if (!row) {
-      throw new RecordNotFoundError(`Thread not found: ${threadId}`);
-    }
-    return rowToThread(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM threads WHERE thread_id = ?",
+      [threadId],
+      rowToThread,
+      `Thread not found: ${threadId}`
+    );
   }
   listThreads(runId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM threads WHERE run_id = ? ORDER BY created_at ASC").all(runId);
-    return rows.map(rowToThread);
+    return this.queryAll(
+      "SELECT * FROM threads WHERE run_id = ? ORDER BY created_at ASC",
+      [runId],
+      rowToThread
+    );
   }
   updateThread(threadId, patch) {
-    const thread = this.getThread(threadId);
-    const newState = patch.state ?? thread.state;
-    const newRound = patch.debateRound ?? thread.debateRound;
-    const newVotes = patch.votes ?? thread.votes;
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const thread = this.queryOneOrThrow(
+        "SELECT * FROM threads WHERE thread_id = ?",
+        [threadId],
+        rowToThread,
+        `Thread not found: ${threadId}`,
+        conn
+      );
+      const newState = patch.state ?? thread.state;
+      const newRound = patch.debateRound ?? thread.debateRound;
+      const newVotes = patch.votes ?? thread.votes;
       conn.prepare(
         `UPDATE threads
            SET state = ?, debate_round = ?, votes_json = ?, updated_at = ?
@@ -12623,24 +12661,26 @@ var StateRepository = class extends MergeRecoveryRepository {
     return rowToMessage(row);
   }
   listThreadMessages(threadId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM messages WHERE thread_id = ? ORDER BY msg_id ASC").all(threadId);
-    return rows.map(rowToMessage);
+    return this.queryAll(
+      "SELECT * FROM messages WHERE thread_id = ? ORDER BY msg_id ASC",
+      [threadId],
+      rowToMessage
+    );
   }
   listUnreadMessages(runId, agentId) {
-    const rows = this.db.requireConn().prepare(
+    return this.queryAll(
       `SELECT * FROM messages
-         WHERE run_id = ? AND is_read = 0
-           AND (recipient_id = ? OR (recipient_id IS NULL AND sender_id != ?))
-         ORDER BY msg_id ASC`
-    ).all(runId, agentId, agentId);
-    return rows.map(rowToMessage);
+       WHERE run_id = ? AND is_read = 0
+         AND (recipient_id = ? OR (recipient_id IS NULL AND sender_id != ?))
+       ORDER BY msg_id ASC`,
+      [runId, agentId, agentId],
+      rowToMessage
+    );
   }
   markMessagesRead(runId, msgIds, actor = "scheduler") {
-    if (msgIds.length === 0) {
-      return;
-    }
+    if (msgIds.length === 0) return;
     const now = utcNowIso();
-    const placeholders = msgIds.map(() => "?").join(",");
+    const placeholders = this.inPlaceholders(msgIds.length);
     this.db.immediateTransaction((conn) => {
       conn.prepare(`UPDATE messages SET is_read = 1 WHERE run_id = ? AND msg_id IN (${placeholders})`).run(runId, ...msgIds);
       this.appendEventInTx(conn, {
@@ -12688,16 +12728,20 @@ var StateRepository = class extends MergeRecoveryRepository {
     return rowToWaitEdge(row);
   }
   listActiveWaitEdges(runId) {
-    const rows = this.db.requireConn().prepare("SELECT * FROM wait_edges WHERE run_id = ? AND state = 'active' ORDER BY edge_id ASC").all(runId);
-    return rows.map(rowToWaitEdge);
+    return this.queryAll(
+      "SELECT * FROM wait_edges WHERE run_id = ? AND state = 'active' ORDER BY edge_id ASC",
+      [runId],
+      rowToWaitEdge
+    );
   }
   listAgentActiveWaits(runId, waiterAgentId) {
-    const rows = this.db.requireConn().prepare(
+    return this.queryAll(
       `SELECT * FROM wait_edges
-         WHERE run_id = ? AND waiter_agent_id = ? AND state = 'active'
-         ORDER BY edge_id ASC`
-    ).all(runId, waiterAgentId);
-    return rows.map(rowToWaitEdge);
+       WHERE run_id = ? AND waiter_agent_id = ? AND state = 'active'
+       ORDER BY edge_id ASC`,
+      [runId, waiterAgentId],
+      rowToWaitEdge
+    );
   }
   resolveWaitEdgesForThread(runId, threadId, responderAgentId, actor = "bus") {
     const now = utcNowIso();
@@ -12706,14 +12750,11 @@ var StateRepository = class extends MergeRecoveryRepository {
         `SELECT edge_id FROM wait_edges
            WHERE run_id = ? AND thread_id = ? AND target_agent_id = ? AND state = 'active'`
       ).all(runId, threadId, responderAgentId);
-      if (rows.length === 0) {
-        return [];
-      }
+      if (rows.length === 0) return [];
       const ids = rows.map((r) => Number(r.edge_id));
-      const placeholders2 = ids.map(() => "?").join(",");
       conn.prepare(
         `UPDATE wait_edges SET state = 'resolved', resolved_at = ?
-           WHERE edge_id IN (${placeholders2})`
+           WHERE edge_id IN (${this.inPlaceholders(ids.length)})`
       ).run(now, ...ids);
       this.appendEventInTx(conn, {
         runId,
@@ -12725,23 +12766,20 @@ var StateRepository = class extends MergeRecoveryRepository {
       });
       return ids;
     });
-    if (resolvedIds.length === 0) {
-      return [];
-    }
-    const placeholders = resolvedIds.map(() => "?").join(",");
-    const updated = this.db.requireConn().prepare(`SELECT * FROM wait_edges WHERE edge_id IN (${placeholders}) ORDER BY edge_id ASC`).all(...resolvedIds);
-    return updated.map(rowToWaitEdge);
+    if (resolvedIds.length === 0) return [];
+    return this.queryAll(
+      `SELECT * FROM wait_edges WHERE edge_id IN (${this.inPlaceholders(resolvedIds.length)}) ORDER BY edge_id ASC`,
+      resolvedIds,
+      rowToWaitEdge
+    );
   }
   markWaitEdgesState(runId, edgeIds, state, actor = "bus") {
-    if (edgeIds.length === 0) {
-      return;
-    }
+    if (edgeIds.length === 0) return;
     const now = utcNowIso();
-    const placeholders = edgeIds.map(() => "?").join(",");
     this.db.immediateTransaction((conn) => {
       conn.prepare(
         `UPDATE wait_edges SET state = ?, resolved_at = ?
-           WHERE run_id = ? AND edge_id IN (${placeholders})`
+           WHERE run_id = ? AND edge_id IN (${this.inPlaceholders(edgeIds.length)})`
       ).run(state, now, runId, ...edgeIds);
       this.appendEventInTx(conn, {
         runId,
@@ -12789,25 +12827,33 @@ var StateRepository = class extends MergeRecoveryRepository {
     return this.getHumanDecision(input.decisionId);
   }
   getHumanDecision(decisionId) {
-    const row = this.db.requireConn().prepare("SELECT * FROM human_decisions WHERE decision_id = ?").get(decisionId);
-    if (!row) {
-      throw new RecordNotFoundError(`Human decision not found: ${decisionId}`);
-    }
-    return rowToDecision(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM human_decisions WHERE decision_id = ?",
+      [decisionId],
+      rowToDecision,
+      `Human decision not found: ${decisionId}`
+    );
   }
   listOpenDecisions(runId) {
-    const rows = this.db.requireConn().prepare(
+    return this.queryAll(
       `SELECT * FROM human_decisions
-         WHERE run_id = ? AND status = 'open'
-         ORDER BY created_at ASC`
-    ).all(runId);
-    return rows.map(rowToDecision);
+       WHERE run_id = ? AND status = 'open'
+       ORDER BY created_at ASC`,
+      [runId],
+      rowToDecision
+    );
   }
   resolveHumanDecision(decisionId, chosenOption, humanGuidance = null, actor = "human") {
-    const decision = this.getHumanDecision(decisionId);
     const now = utcNowIso();
     const safeGuidance = humanGuidance !== null ? redactText(humanGuidance) : null;
     this.db.immediateTransaction((conn) => {
+      const decision = this.queryOneOrThrow(
+        "SELECT * FROM human_decisions WHERE decision_id = ?",
+        [decisionId],
+        rowToDecision,
+        `Human decision not found: ${decisionId}`,
+        conn
+      );
       conn.prepare(
         `UPDATE human_decisions
            SET status = 'resolved', chosen_option = ?, human_guidance = ?, resolved_at = ?
@@ -12823,75 +12869,156 @@ var StateRepository = class extends MergeRecoveryRepository {
     });
     return this.getHumanDecision(decisionId);
   }
-  updateTicketHumanGuidance(ticketId, humanGuidance, state, resetFails = false, actor = "human") {
-    const ticket = this.getTicket(ticketId);
-    const now = utcNowIso();
-    const newFails = resetFails ? 0 : ticket.consecutiveFails;
-    this.db.immediateTransaction((conn) => {
-      conn.prepare(
-        `UPDATE tickets
-           SET state = ?, human_guidance = ?, consecutive_fails = ?,
-               version = version + 1, updated_at = ?
-           WHERE ticket_id = ?`
-      ).run(state, redactText(humanGuidance), newFails, now, ticketId);
-      this.appendEventInTx(conn, {
-        runId: ticket.runId,
-        eventType: "TicketHumanGuidanceInjected",
-        actor,
-        agentId: ticket.assigneeAgentId,
-        payload: { ticket_id: ticketId, state, reset_fails: resetFails },
-        createdAt: now
-      });
-    });
-    return this.getTicket(ticketId);
-  }
-  addRunUsage(runId, tokens, costUsd, actor = "scheduler") {
-    const now = utcNowIso();
-    this.db.immediateTransaction((conn) => {
-      const res = conn.prepare(
-        `UPDATE runs
-           SET total_tokens = total_tokens + ?, total_cost_usd = total_cost_usd + ?,
-               updated_at = ?
-           WHERE run_id = ?`
-      ).run(tokens, costUsd, now, runId);
-      if (res.changes === 0) {
-        throw new RecordNotFoundError(`Run not found: ${runId}`);
-      }
-      this.appendEventInTx(conn, {
-        runId,
-        eventType: "RunUsageRecorded",
-        actor,
-        payload: { tokens, cost_usd: costUsd },
-        createdAt: now
-      });
-    });
-    return this.getRun(runId);
-  }
-  recordEvent(runId, eventType, actor, options) {
-    return this.db.immediateTransaction(
-      (conn) => this.appendEventInTx(conn, {
-        runId,
-        eventType,
-        actor,
-        agentId: options?.agentId ?? null,
-        revId: options?.revId ?? null,
-        payload: options?.payload
-      })
-    );
-  }
 };
+
+// ts/src/runtime/qa-gate.ts
+async function runQaAcceptanceGate(session, emitSnapshot, maxQaCycles = 6) {
+  for (let cycle = 0; cycle < maxQaCycles; cycle += 1) {
+    await session.scheduler.runUntilIdle();
+    const run = session.store.getRun(session.runId);
+    if (run.status !== "running") return;
+    if (session.store.listOpenDecisions(session.runId).length > 0) return;
+    const tickets = session.store.listTickets(session.runId);
+    const workTickets = tickets.filter((t) => t.kind === "feature" || t.kind === "bug");
+    if (workTickets.length === 0 || !workTickets.every((t) => TERMINAL_TICKET_STATES.has(t.state)) || !workTickets.some((t) => t.state === "Merged")) {
+      return;
+    }
+    const qaAgents = session.store.listAgents(session.runId).filter((a) => a.role === "qa");
+    if (qaAgents.length === 0) {
+      session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
+      emitSnapshot(session.runId);
+      return;
+    }
+    const latestRev = session.store.getLatestRevision(session.runId);
+    const latestRevId = latestRev?.revId ?? 1;
+    const latestSha = latestRev?.gitSha ?? await session.runner.revParse(session.repoRoot, `refs/heads/${run.integrationBranch}`);
+    const signedOffOnLatest = new Set(
+      session.store.listEvents(session.runId).filter((e) => e.eventType === "QaSignedOff" && e.revId === latestRevId && e.agentId).map((e) => e.agentId)
+    );
+    const pendingQa = qaAgents.filter((a) => !signedOffOnLatest.has(a.agentId));
+    if (pendingQa.length === 0) {
+      session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
+      emitSnapshot(session.runId);
+      return;
+    }
+    let dispatchedAny = false;
+    const revisionsSummary = session.store.listRevisions(session.runId).slice(1).map((r) => `v${r.revId} (${r.sourceAgentId ?? "dev"}): ${r.summary}`).join("; ");
+    for (const qa of pendingQa) {
+      const existingOpen = tickets.find(
+        (t) => t.kind === "review" && t.assigneeAgentId === qa.agentId && t.basedOnRevId === latestRevId && t.state !== "Merged" && t.state !== "Cancelled"
+      );
+      if (existingOpen) continue;
+      const tid = shortId("QA");
+      session.store.createTicket({
+        ticketId: tid,
+        runId: session.runId,
+        kind: "review",
+        title: `QA \u96C6\u6210\u56DE\u5F52\u9A8C\u6536 (v${latestRevId})`,
+        objective: `Verify integrated build at v${latestRevId} (${revisionsSummary || "latest merges"}). Run real tests/MCP tools; call report_bug for any defect, or call signoff_qa(ticket_id="${tid}", passed=true, summary=...) once clean.`,
+        creatorAgentId: "system",
+        assigneeAgentId: qa.agentId,
+        basedOnRevId: latestRevId,
+        basedOnSha: latestSha,
+        contractEpoch: run.contractEpoch,
+        state: "In_Progress",
+        actor: "orchestrator"
+      });
+      await session.bus.openThreadAndNotify({
+        kind: "review",
+        topic: `QA Acceptance v${latestRevId} (${tid})`,
+        relatedTicketId: tid,
+        senderId: "system",
+        recipientId: qa.agentId,
+        messageKind: "system",
+        stance: "neutral",
+        content: `[${tid}] All development tickets merged through v${latestRevId}. Please run acceptance verification and call signoff_qa or report_bug.`,
+        basedOnRevId: latestRevId,
+        wakeTargets: [qa.agentId],
+        wakeReason: `qa_acceptance:${tid}`,
+        actor: "orchestrator"
+      });
+      dispatchedAny = true;
+    }
+    emitSnapshot(session.runId);
+    if (!dispatchedAny) return;
+  }
+}
+
+// ts/src/runtime/slot-resolver.ts
+function resolveSlotId(profile, agentId, role) {
+  if (profile.models.agent_overrides[agentId]) return profile.models.agent_overrides[agentId];
+  if (profile.models.role_overrides[role]) return profile.models.role_overrides[role];
+  if (role === "developer" && profile.models.role_overrides.dev) {
+    return profile.models.role_overrides.dev;
+  }
+  return profile.models.default_slot_id;
+}
+function collectReferencedSlotIds(profile) {
+  const sids = /* @__PURE__ */ new Set([
+    profile.models.default_slot_id,
+    ...Object.values(profile.models.role_overrides),
+    ...Object.values(profile.models.agent_overrides)
+  ]);
+  for (const cr of profile.custom_roles) {
+    if (cr.slot_id && cr.slot_id !== "inherit") sids.add(cr.slot_id);
+  }
+  return sids;
+}
+function materializeDynamicSlots(existingSlots, referencedSlotIds) {
+  const byId = new Map(existingSlots.map((s) => [s.slot_id, s]));
+  const findCliBase = (harnessType) => existingSlots.find(
+    (s) => s.kind === "harness_cli" && s.harness_type === harnessType
+  );
+  const dshBase = findCliBase("deepseek_harness");
+  const codexBase = findCliBase("codex_cli");
+  const makeCliSlot = (slotId, harnessType, model, provider) => {
+    const base = harnessType === "deepseek_harness" ? dshBase : codexBase;
+    return HarnessCliSlotSchema.parse({
+      kind: "harness_cli",
+      slot_id: slotId,
+      harness_type: harnessType,
+      command: base?.command ?? (harnessType === "deepseek_harness" ? "dsh" : "codex"),
+      ...provider ? { provider } : {},
+      model,
+      env_refs: base?.env_refs ?? {}
+    });
+  };
+  for (const sid of referencedSlotIds) {
+    if (byId.has(sid)) continue;
+    if (sid === "deepseek-harness-local") {
+      byId.set(sid, makeCliSlot(sid, "deepseek_harness", dshBase?.model ?? "deepseek-reasoner"));
+      continue;
+    }
+    if (sid === "codex-cli-local") {
+      byId.set(sid, makeCliSlot(sid, "codex_cli", codexBase?.model ?? "gpt-5.4"));
+      continue;
+    }
+    const parsed = parseDynamicSlotId(sid);
+    if (!parsed) continue;
+    if (parsed.platform === "deepseek_harness" || parsed.platform === "codex_cli") {
+      byId.set(sid, makeCliSlot(sid, parsed.platform, parsed.modelId, parsed.providerId));
+    } else if (parsed.platform === "openai_compatible") {
+      const baseApi = byId.get(parsed.providerId);
+      if (baseApi && baseApi.kind === "openai_compatible") {
+        byId.set(sid, { ...baseApi, slot_id: sid, model: parsed.modelId });
+      }
+    }
+  }
+  if (!byId.has("default-mock")) byId.set("default-mock", MockSlotSchema.parse({}));
+  return byId;
+}
 
 // ts/src/runtime/verify-detector.ts
 import fs16 from "node:fs";
-import path19 from "node:path";
+import path20 from "node:path";
 function detectProjectVerificationCommand(repoRoot) {
-  const root = path19.resolve(repoRoot);
-  const pkgPath = path19.join(root, "package.json");
+  const root = path20.resolve(repoRoot);
+  const pkgPath = path20.join(root, "package.json");
   if (fs16.existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(fs16.readFileSync(pkgPath, "utf8"));
       const scripts = pkg.scripts ?? {};
-      const usePnpm = fs16.existsSync(path19.join(root, "pnpm-lock.yaml"));
+      const usePnpm = fs16.existsSync(path20.join(root, "pnpm-lock.yaml"));
       const pm = process.platform === "win32" ? usePnpm ? "pnpm.cmd" : "npm.cmd" : usePnpm ? "pnpm" : "npm";
       if (typeof scripts.test === "string" && scripts.test.trim() && !scripts.test.includes("no test specified")) {
         return { command: [pm, "test"], detectedFrom: "package.json#scripts.test" };
@@ -12905,11 +13032,11 @@ function detectProjectVerificationCommand(repoRoot) {
     } catch {
     }
   }
-  const hasPyproject = fs16.existsSync(path19.join(root, "pyproject.toml"));
-  const hasPytestIni = fs16.existsSync(path19.join(root, "pytest.ini"));
+  const hasPyproject = fs16.existsSync(path20.join(root, "pyproject.toml"));
+  const hasPytestIni = fs16.existsSync(path20.join(root, "pytest.ini"));
   if (hasPyproject || hasPytestIni) {
-    const winVenvPytest = path19.join(root, ".venv", "Scripts", "pytest.exe");
-    const posixVenvPytest = path19.join(root, ".venv", "bin", "pytest");
+    const winVenvPytest = path20.join(root, ".venv", "Scripts", "pytest.exe");
+    const posixVenvPytest = path20.join(root, ".venv", "bin", "pytest");
     if (fs16.existsSync(winVenvPytest)) {
       return { command: [winVenvPytest, "-q"], detectedFrom: ".venv pytest" };
     }
@@ -12918,23 +13045,242 @@ function detectProjectVerificationCommand(repoRoot) {
     }
     return { command: ["pytest", "-q"], detectedFrom: hasPyproject ? "pyproject.toml" : "pytest.ini" };
   }
-  if (fs16.existsSync(path19.join(root, "go.mod"))) {
+  if (fs16.existsSync(path20.join(root, "go.mod"))) {
     return { command: ["go", "test", "./..."], detectedFrom: "go.mod" };
   }
-  if (fs16.existsSync(path19.join(root, "Cargo.toml"))) {
+  if (fs16.existsSync(path20.join(root, "Cargo.toml"))) {
     return { command: ["cargo", "test"], detectedFrom: "Cargo.toml" };
   }
-  const testsDir = path19.join(root, "tests");
+  const testsDir = path20.join(root, "tests");
   if (fs16.existsSync(testsDir) && fs16.statSync(testsDir).isDirectory()) {
     const testFiles = fs16.readdirSync(testsDir).filter((f) => f.endsWith(".test.mjs") || f.endsWith(".test.js")).sort();
     if (testFiles.length > 0) {
       return {
-        command: [process.execPath, path19.posix.join("tests", testFiles[0])],
+        command: [process.execPath, path20.posix.join("tests", testFiles[0])],
         detectedFrom: `tests/${testFiles[0]}`
       };
     }
   }
   return null;
+}
+
+// ts/src/runtime/session-builder.ts
+async function spawnAgentInSession(session, input) {
+  const { worktreePath, branchName } = await session.worktrees.createAgentWorktree(
+    session.repoRoot,
+    {
+      agentId: input.agentId,
+      integrationSha: input.integrationSha,
+      writeScope: input.writeScope,
+      contractPaths: input.readContracts ?? [],
+      isolationMode: session.profile.policy.isolation_mode,
+      hideTests: input.hideTests
+    }
+  );
+  const slotId = input.adapterOverride ? "default-override" : input.slotOverride ?? resolveSlotId(session.profile, input.agentId, input.role);
+  session.router.registerAgentSlot(input.agentId, slotId);
+  return session.store.createAgent({
+    agentId: input.agentId,
+    runId: session.runId,
+    role: input.role,
+    moduleId: input.moduleId ?? null,
+    slotId,
+    worktreePath,
+    branchName,
+    currentRevId: 1,
+    lastGreenSha: input.integrationSha,
+    writeScope: input.writeScope,
+    readContracts: input.readContracts ?? []
+  });
+}
+async function spawnCoreTeam(session, integrationSha, adapterOverride) {
+  const { profile } = session;
+  const baseRoles = [
+    { count: profile.roles.architect, prefix: "architect", role: "architect", writeScope: ["contracts/**", "docs/**"] },
+    { count: profile.roles.qa, prefix: "qa", role: "qa", writeScope: ["tests/**"] },
+    { count: profile.roles.reviewer, prefix: "reviewer", role: "reviewer", writeScope: [] }
+  ];
+  for (const cfg of baseRoles) {
+    for (let i = 1; i <= cfg.count; i += 1) {
+      await spawnAgentInSession(session, {
+        agentId: `${cfg.prefix}-${i}`,
+        role: cfg.role,
+        integrationSha,
+        writeScope: cfg.writeScope,
+        hideTests: false,
+        adapterOverride
+      });
+    }
+  }
+  for (const cr of profile.custom_roles) {
+    const mappedRole = cr.stage === "develop" ? "developer" : cr.stage === "verify" ? "qa" : "reviewer";
+    for (let i = 1; i <= cr.count; i += 1) {
+      await spawnAgentInSession(session, {
+        agentId: `${cr.role_id}-${i}`,
+        role: mappedRole,
+        integrationSha,
+        moduleId: cr.stage === "develop" ? cr.role_id : null,
+        writeScope: cr.write_scope,
+        hideTests: cr.stage === "develop" ? profile.policy.hide_tests_from_devs : false,
+        slotOverride: cr.slot_id && cr.slot_id !== "inherit" ? cr.slot_id : null,
+        adapterOverride
+      });
+    }
+  }
+}
+function attachPlanApprovedHandler(session, options) {
+  const { runId, repoRoot, profile, store, runner, scheduler } = session;
+  session.bus.setPlanApprovedCallback(async (initialTickets) => {
+    const modules = store.listModules(runId);
+    const existingAgents = new Set(store.listAgents(runId).map((a) => a.agentId));
+    const latestSha = await runner.revParse(
+      repoRoot,
+      `refs/heads/${store.getRun(runId).integrationBranch}`
+    );
+    const spawned = [];
+    for (const mod of modules) {
+      const count = profile.roles.module_overrides[mod.moduleId] ?? profile.roles.dev_per_module;
+      for (let i = 1; i <= count; i += 1) {
+        const devId = `dev-${mod.moduleId}-${i}`;
+        if (existingAgents.has(devId)) continue;
+        await spawnAgentInSession(session, {
+          agentId: devId,
+          role: "developer",
+          integrationSha: latestSha,
+          moduleId: mod.moduleId,
+          writeScope: mod.writeScope,
+          readContracts: mod.contractPaths,
+          hideTests: profile.policy.hide_tests_from_devs,
+          adapterOverride: options.adapterOverride
+        });
+        existingAgents.add(devId);
+        spawned.push(devId);
+      }
+    }
+    const latestRev = store.getLatestRevision(runId)?.revId ?? 1;
+    const epoch = store.getRun(runId).contractEpoch;
+    for (const rawT of initialTickets) {
+      const modId = typeof rawT.module_id === "string" ? rawT.module_id : null;
+      const assignee = typeof rawT.to_agent === "string" ? rawT.to_agent : modId ? `dev-${modId}-1` : spawned[0];
+      if (!assignee || !existingAgents.has(assignee)) continue;
+      const tid = shortId("T");
+      store.createTicket({
+        ticketId: tid,
+        runId,
+        kind: "feature",
+        title: String(rawT.title ?? `Implement ${modId ?? "task"}`),
+        objective: String(rawT.objective ?? rawT.title ?? "Implement assigned module"),
+        moduleId: modId,
+        creatorAgentId: "architect-1",
+        assigneeAgentId: assignee,
+        basedOnRevId: latestRev,
+        basedOnSha: latestSha,
+        contractEpoch: epoch,
+        state: "In_Progress",
+        actor: "architect-1"
+      });
+      scheduler.enqueueWake(assignee, `plan_ticket:${tid}`);
+    }
+    options.onSnapshot();
+    return spawned;
+  });
+}
+async function assembleRunSession(input) {
+  const { runId, repoRoot, profile, store, runner } = input;
+  const referencedSids = collectReferencedSlotIds(profile);
+  const slotsById = materializeDynamicSlots(input.slots, referencedSids);
+  const usesExternal = !input.adapterOverride && [...referencedSids].some((sid) => {
+    const slot = slotsById.get(sid);
+    return slot !== void 0 && slot.kind !== "mock";
+  });
+  const worktrees = input.worktrees ?? new WorktreeManager(runner);
+  const scopeGuard = input.scopeGuard ?? new ScopeGuard(runner);
+  const verifier = new ShadowVerifier(worktrees);
+  const tokens = new TurnTokenRegistry();
+  const detectedVerify = !input.verificationCommand && !input.defaultVerificationCommand ? detectProjectVerificationCommand(repoRoot) : null;
+  const verifyCmd = input.verificationCommand ?? input.defaultVerificationCommand ?? detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
+  if (detectedVerify && input.recordDetectedVerify) {
+    store.recordEvent(runId, "VerificationCommandDetected", "orchestrator", {
+      payload: { command: [...detectedVerify.command], detected_from: detectedVerify.detectedFrom }
+    });
+  }
+  const bus = new CollaborationBus({
+    repoRoot,
+    runId,
+    store,
+    profile,
+    worktrees,
+    scopeGuard,
+    verifier,
+    runner,
+    defaultVerificationCommand: verifyCmd
+  });
+  const mcpServer = new McpCollaborationServer({ bus, tokens });
+  let mcpBridge;
+  let mcpEndpoint = "in-process://mcp";
+  if (usesExternal || input.startHttpMcp) {
+    mcpBridge = new McpHttpBridge(mcpServer, 0);
+    mcpEndpoint = await mcpBridge.start();
+  }
+  const adaptersBySlot = /* @__PURE__ */ new Map();
+  if (input.adapterOverride) {
+    adaptersBySlot.set("default-override", input.adapterOverride);
+  } else {
+    for (const [sid, slot] of slotsById.entries()) {
+      adaptersBySlot.set(sid, buildAdapterForSlot(slot, mcpServer));
+    }
+  }
+  const agentSlotMap = new Map(
+    store.listAgents(runId).map((a) => [a.agentId, input.adapterOverride ? "default-override" : a.slotId])
+  );
+  const router = new AdapterRouter({
+    adaptersBySlot,
+    agentSlotMap,
+    defaultSlotId: input.adapterOverride ? "default-override" : profile.models.default_slot_id
+  });
+  const mergeGate = new MergeGate({ repoRoot, store, verifier, worktrees, runner });
+  const scheduler = new WakeupScheduler({
+    repoRoot,
+    runId,
+    store,
+    profile,
+    bus,
+    tokens,
+    adapter: router,
+    worktrees,
+    mergeGate,
+    verificationCommand: verifyCmd,
+    mcpEndpoint,
+    runner,
+    extraMcpResolver: (ids, reg) => resolveHostAndRegistryMcps(ids, reg, { repoRoot }),
+    onStateChange: input.onStateChange,
+    onLiveEvent: input.onLiveEvent
+  });
+  const session = {
+    runId,
+    repoRoot,
+    profile,
+    lock: input.lock,
+    db: input.db,
+    store,
+    runner,
+    worktrees,
+    scopeGuard,
+    verifier,
+    bus,
+    tokens,
+    mcpServer,
+    router,
+    scheduler,
+    slotsById,
+    mcpBridge,
+    closed: false
+  };
+  attachPlanApprovedHandler(session, {
+    adapterOverride: Boolean(input.adapterOverride),
+    onSnapshot: input.onStateChange
+  });
+  return session;
 }
 
 // ts/src/runtime/orchestrator.ts
@@ -12956,13 +13302,9 @@ var TeamOrchestrator = class {
   }
   getSession(runId) {
     const id = runId ?? this.latestRunId;
-    if (!id) {
-      throw new RecordNotFoundError("No active AI Team run found");
-    }
+    if (!id) throw new RecordNotFoundError("No active AI Team run found");
     const session = this.sessions.get(id);
-    if (!session) {
-      throw new RecordNotFoundError(`Run session not found: ${id}`);
-    }
+    if (!session) throw new RecordNotFoundError(`Run session not found: ${id}`);
     return session;
   }
   subscribe(listener) {
@@ -12979,98 +13321,13 @@ var TeamOrchestrator = class {
       }
     }
   }
-  resolveSlotId(profile, agentId, role) {
-    if (profile.models.agent_overrides[agentId]) {
-      return profile.models.agent_overrides[agentId];
-    }
-    if (profile.models.role_overrides[role]) {
-      return profile.models.role_overrides[role];
-    }
-    if (role === "developer" && profile.models.role_overrides.dev) {
-      return profile.models.role_overrides.dev;
-    }
-    return profile.models.default_slot_id;
-  }
-  materializeDynamicSlots(existingSlots, referencedSlotIds) {
-    const byId = new Map(existingSlots.map((s) => [s.slot_id, s]));
-    const dshBase = existingSlots.find(
-      (s) => s.kind === "harness_cli" && s.harness_type === "deepseek_harness"
-    );
-    const codexBase = existingSlots.find(
-      (s) => s.kind === "harness_cli" && s.harness_type === "codex_cli"
-    );
-    for (const sid of referencedSlotIds) {
-      if (byId.has(sid)) continue;
-      if (sid === "deepseek-harness-local") {
-        byId.set(
-          sid,
-          HarnessCliSlotSchema.parse({
-            kind: "harness_cli",
-            slot_id: sid,
-            harness_type: "deepseek_harness",
-            command: dshBase?.command ?? "dsh",
-            model: dshBase?.model ?? "deepseek-reasoner",
-            env_refs: dshBase?.env_refs ?? {}
-          })
-        );
-        continue;
-      }
-      if (sid === "codex-cli-local") {
-        byId.set(
-          sid,
-          HarnessCliSlotSchema.parse({
-            kind: "harness_cli",
-            slot_id: sid,
-            harness_type: "codex_cli",
-            command: codexBase?.command ?? "codex",
-            model: codexBase?.model ?? "gpt-5.4",
-            env_refs: codexBase?.env_refs ?? {}
-          })
-        );
-        continue;
-      }
-      const parsed = parseDynamicSlotId(sid);
-      if (!parsed) continue;
-      if (parsed.platform === "deepseek_harness") {
-        byId.set(
-          sid,
-          HarnessCliSlotSchema.parse({
-            kind: "harness_cli",
-            slot_id: sid,
-            harness_type: "deepseek_harness",
-            command: dshBase?.command ?? "dsh",
-            provider: parsed.providerId,
-            model: parsed.modelId,
-            env_refs: dshBase?.env_refs ?? {}
-          })
-        );
-      } else if (parsed.platform === "codex_cli") {
-        byId.set(
-          sid,
-          HarnessCliSlotSchema.parse({
-            kind: "harness_cli",
-            slot_id: sid,
-            harness_type: "codex_cli",
-            command: codexBase?.command ?? "codex",
-            provider: parsed.providerId,
-            model: parsed.modelId,
-            env_refs: codexBase?.env_refs ?? {}
-          })
-        );
-      } else if (parsed.platform === "openai_compatible") {
-        const baseApi = byId.get(parsed.providerId);
-        if (baseApi && baseApi.kind === "openai_compatible") {
-          byId.set(sid, { ...baseApi, slot_id: sid, model: parsed.modelId });
-        }
-      }
-    }
-    if (!byId.has("default-mock")) {
-      byId.set("default-mock", MockSlotSchema.parse({}));
-    }
-    return byId;
+  emitSnapshot(runId) {
+    const snapshot = this.getSnapshot(runId);
+    this.emitUpdate({ type: "snapshot", runId, snapshot });
+    return snapshot;
   }
   async startRun(options) {
-    const repoRoot = path20.resolve(options.repoRoot);
+    const repoRoot = path21.resolve(options.repoRoot);
     const runner = new GitRunner();
     await ensureRuntimeExcluded(repoRoot, runner);
     const { sourceBranch, sourceHeadSha, integrationSha } = await ensureIntegrationBranch(
@@ -13078,27 +13335,14 @@ var TeamOrchestrator = class {
       "team/integration",
       runner
     );
-    const lock = new RuntimeLock(path20.join(repoRoot, RUNTIME_DIR_NAME, "runtime.lock"));
+    const lock = new RuntimeLock(path21.join(repoRoot, RUNTIME_DIR_NAME, "runtime.lock"));
     lock.acquire();
-    const db = new Database(path20.join(repoRoot, RUNTIME_DIR_NAME, "state.db"));
+    const db = new Database(path21.join(repoRoot, RUNTIME_DIR_NAME, "state.db"));
     try {
       db.connect();
       const store = new StateRepository(db);
       const { profile, slots, snapshotJson } = this.configStore.buildFrozenSnapshot(repoRoot);
-      const referencedSids = /* @__PURE__ */ new Set([
-        profile.models.default_slot_id,
-        ...Object.values(profile.models.role_overrides),
-        ...Object.values(profile.models.agent_overrides)
-      ]);
-      for (const cr of profile.custom_roles) {
-        if (cr.slot_id && cr.slot_id !== "inherit") referencedSids.add(cr.slot_id);
-      }
-      const slotsById = this.materializeDynamicSlots(slots, referencedSids);
-      const usesExternal = !options.adapterOverride && [...referencedSids].some((sid) => {
-        const slot = slotsById.get(sid);
-        return slot !== void 0 && slot.kind !== "mock";
-      });
-      const runId = `run-${randomUUID8().replace(/-/g, "").slice(0, 8)}`;
+      const runId = shortId("run");
       store.createRun({
         runId,
         goal: options.goal,
@@ -13117,365 +13361,69 @@ var TeamOrchestrator = class {
         summary: "Initial integration baseline",
         rationale: `Derived from ${sourceBranch} for goal: ${options.goal}`
       });
-      const worktrees = new WorktreeManager(runner);
-      const scopeGuard = new ScopeGuard(runner);
-      const verifier = new ShadowVerifier(worktrees);
-      const tokens = new TurnTokenRegistry();
-      const detectedVerify = !options.verificationCommand && !this.defaultVerificationCommand ? detectProjectVerificationCommand(repoRoot) : null;
-      const verifyCmd = options.verificationCommand ?? this.defaultVerificationCommand ?? detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
-      if (detectedVerify) {
-        store.recordEvent(runId, "VerificationCommandDetected", "orchestrator", {
-          payload: {
-            command: [...detectedVerify.command],
-            detected_from: detectedVerify.detectedFrom
-          }
-        });
-      }
-      const bus = new CollaborationBus({
-        repoRoot,
+      const session = await assembleRunSession({
         runId,
-        store,
-        profile,
-        worktrees,
-        scopeGuard,
-        verifier,
-        runner,
-        defaultVerificationCommand: verifyCmd
-      });
-      const mcpServer = new McpCollaborationServer({ bus, tokens });
-      let mcpBridge;
-      let mcpEndpoint = "in-process://mcp";
-      if (usesExternal || options.startHttpMcp) {
-        mcpBridge = new McpHttpBridge(mcpServer, 0);
-        mcpEndpoint = await mcpBridge.start();
-      }
-      const adaptersBySlot = /* @__PURE__ */ new Map();
-      if (options.adapterOverride) {
-        adaptersBySlot.set("default-override", options.adapterOverride);
-      } else {
-        for (const [sid, slot] of slotsById.entries()) {
-          adaptersBySlot.set(sid, buildAdapterForSlot(slot, mcpServer));
-        }
-      }
-      const defaultSlotKey = options.adapterOverride ? "default-override" : profile.models.default_slot_id;
-      const agentSlotMap = /* @__PURE__ */ new Map();
-      const router = new AdapterRouter({
-        adaptersBySlot,
-        agentSlotMap,
-        defaultSlotId: defaultSlotKey
-      });
-      const mergeGate = new MergeGate({ repoRoot, store, verifier, worktrees, runner });
-      const scheduler = new WakeupScheduler({
         repoRoot,
-        runId,
-        store,
         profile,
-        bus,
-        tokens,
-        adapter: router,
-        worktrees,
-        mergeGate,
-        verificationCommand: verifyCmd,
-        mcpEndpoint,
+        slots,
+        lock,
+        db,
+        store,
         runner,
-        extraMcpResolver: (ids, reg) => resolveHostAndRegistryMcps(ids, reg, { repoRoot }),
+        verificationCommand: options.verificationCommand,
+        defaultVerificationCommand: this.defaultVerificationCommand,
+        adapterOverride: options.adapterOverride,
+        startHttpMcp: options.startHttpMcp,
+        recordDetectedVerify: true,
         onStateChange: () => {
-          const snap2 = this.getSnapshot(runId);
-          this.emitUpdate({ type: "snapshot", runId, snapshot: snap2 });
+          this.emitSnapshot(runId);
         },
         onLiveEvent: (agentId, event) => {
           this.emitUpdate({ type: "agent_event", runId, agentId, event });
         }
       });
-      const session = {
-        runId,
-        repoRoot,
-        profile,
-        lock,
-        db,
-        store,
-        runner,
-        worktrees,
-        scopeGuard,
-        verifier,
-        bus,
-        tokens,
-        mcpServer,
-        router,
-        scheduler,
-        slotsById,
-        mcpBridge,
-        closed: false
-      };
       this.sessions.set(runId, session);
       this.latestRunId = runId;
-      const isolationMode = profile.policy.isolation_mode;
-      const spawnAgent = async (input) => {
-        const { worktreePath, branchName } = await worktrees.createAgentWorktree(repoRoot, {
-          agentId: input.agentId,
-          integrationSha,
-          writeScope: input.writeScope,
-          contractPaths: input.readContracts ?? [],
-          isolationMode,
-          hideTests: input.hideTests
-        });
-        const slotId = options.adapterOverride ? "default-override" : input.slotOverride ?? this.resolveSlotId(profile, input.agentId, input.role);
-        router.registerAgentSlot(input.agentId, slotId);
-        return store.createAgent({
-          agentId: input.agentId,
-          runId,
-          role: input.role,
-          moduleId: input.moduleId ?? null,
-          slotId,
-          worktreePath,
-          branchName,
-          currentRevId: 1,
-          lastGreenSha: integrationSha,
-          writeScope: input.writeScope,
-          readContracts: input.readContracts ?? []
-        });
-      };
-      for (let i = 1; i <= profile.roles.architect; i += 1) {
-        await spawnAgent({
-          agentId: `architect-${i}`,
-          role: "architect",
-          writeScope: ["contracts/**", "docs/**"],
-          hideTests: false
-        });
-      }
-      for (let i = 1; i <= profile.roles.qa; i += 1) {
-        await spawnAgent({
-          agentId: `qa-${i}`,
-          role: "qa",
-          writeScope: ["tests/**"],
-          hideTests: false
-        });
-      }
-      for (let i = 1; i <= profile.roles.reviewer; i += 1) {
-        await spawnAgent({
-          agentId: `reviewer-${i}`,
-          role: "reviewer",
-          writeScope: [],
-          hideTests: false
-        });
-      }
-      for (const cr of profile.custom_roles) {
-        const mappedRole = cr.stage === "develop" ? "developer" : cr.stage === "verify" ? "qa" : "reviewer";
-        for (let i = 1; i <= cr.count; i += 1) {
-          await spawnAgent({
-            agentId: `${cr.role_id}-${i}`,
-            role: mappedRole,
-            moduleId: cr.stage === "develop" ? cr.role_id : null,
-            writeScope: cr.write_scope,
-            hideTests: cr.stage === "develop" ? profile.policy.hide_tests_from_devs : false,
-            slotOverride: cr.slot_id && cr.slot_id !== "inherit" ? cr.slot_id : null
-          });
-        }
-      }
-      bus.setPlanApprovedCallback(async (initialTickets) => {
-        const modules = store.listModules(runId);
-        const existingAgents = new Set(store.listAgents(runId).map((a) => a.agentId));
-        const latestSha = await runner.revParse(
-          repoRoot,
-          `refs/heads/${store.getRun(runId).integrationBranch}`
-        );
-        const spawned = [];
-        for (const mod of modules) {
-          const count = profile.roles.module_overrides[mod.moduleId] ?? profile.roles.dev_per_module;
-          for (let i = 1; i <= count; i += 1) {
-            const devId = `dev-${mod.moduleId}-${i}`;
-            if (existingAgents.has(devId)) continue;
-            await spawnAgent({
-              agentId: devId,
-              role: "developer",
-              moduleId: mod.moduleId,
-              writeScope: mod.writeScope,
-              readContracts: mod.contractPaths,
-              hideTests: profile.policy.hide_tests_from_devs
-            });
-            existingAgents.add(devId);
-            spawned.push(devId);
-          }
-        }
-        const latestRev = store.getLatestRevision(runId)?.revId ?? 1;
-        const epoch = store.getRun(runId).contractEpoch;
-        for (const rawT of initialTickets) {
-          const modId = typeof rawT.module_id === "string" ? rawT.module_id : null;
-          const assignee = typeof rawT.to_agent === "string" ? rawT.to_agent : modId ? `dev-${modId}-1` : spawned[0];
-          if (!assignee || !existingAgents.has(assignee)) continue;
-          const tid = `T-${randomUUID8().replace(/-/g, "").slice(0, 8)}`;
-          store.createTicket({
-            ticketId: tid,
-            runId,
-            kind: "feature",
-            title: String(rawT.title ?? `Implement ${modId ?? "task"}`),
-            objective: String(rawT.objective ?? rawT.title ?? "Implement assigned module"),
-            moduleId: modId,
-            creatorAgentId: "architect-1",
-            assigneeAgentId: assignee,
-            basedOnRevId: latestRev,
-            basedOnSha: latestSha,
-            contractEpoch: epoch,
-            state: "In_Progress",
-            actor: "architect-1"
-          });
-          scheduler.enqueueWake(assignee, `plan_ticket:${tid}`);
-        }
-        this.emitUpdate({ type: "snapshot", runId, snapshot: this.getSnapshot(runId) });
-        return spawned;
-      });
-      scheduler.enqueueWake("architect-1", "run_started");
+      await spawnCoreTeam(session, integrationSha, Boolean(options.adapterOverride));
+      session.scheduler.enqueueWake("architect-1", "run_started");
       if (options.autoDrain) {
         await this.drainWithQaGate(session);
       } else if (options.runInBackground) {
         void this.drainWithQaGate(session).then(() => {
-          this.emitUpdate({ type: "snapshot", runId, snapshot: this.getSnapshot(runId) });
+          this.emitSnapshot(runId);
         }).catch((err) => {
           store.recordEvent(runId, "BackgroundRunError", "orchestrator", {
             payload: { error: err instanceof Error ? err.message : String(err) }
           });
         });
       }
-      const snap = this.getSnapshot(runId);
-      this.emitUpdate({ type: "snapshot", runId, snapshot: snap });
-      return snap;
+      return this.emitSnapshot(runId);
     } catch (err) {
       db.close();
       lock.release();
       throw err;
     }
   }
-  /**
-   * Drain scheduled turns & merges, then automatically trigger post-merge QA acceptance
-   * whenever all feature/bug tickets have merged and configured QA/verify agents haven't
-   * signed off on the latest revision yet.
-   */
   async drainWithQaGate(session, maxQaCycles = 6) {
-    for (let cycle = 0; cycle < maxQaCycles; cycle += 1) {
-      await session.scheduler.runUntilIdle();
-      const run = session.store.getRun(session.runId);
-      if (run.status !== "running") return;
-      if (session.store.listOpenDecisions(session.runId).length > 0) return;
-      const tickets = session.store.listTickets(session.runId);
-      if (tickets.length === 0) return;
-      const workTickets = tickets.filter((t) => t.kind === "feature" || t.kind === "bug");
-      const allWorkTerminal = workTickets.length > 0 && workTickets.every(
-        (t) => t.state === "Merged" || t.state === "Auto_Closed_Stale" || t.state === "Cancelled"
-      );
-      if (!allWorkTerminal || !workTickets.some((t) => t.state === "Merged")) {
-        return;
-      }
-      const qaAgents = session.store.listAgents(session.runId).filter((a) => a.role === "qa");
-      if (qaAgents.length === 0) {
-        session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
-        this.emitUpdate({
-          type: "snapshot",
-          runId: session.runId,
-          snapshot: this.getSnapshot(session.runId)
-        });
-        return;
-      }
-      const latestRev = session.store.getLatestRevision(session.runId);
-      const latestRevId = latestRev?.revId ?? 1;
-      const latestSha = latestRev?.gitSha ?? await session.runner.revParse(
-        session.repoRoot,
-        `refs/heads/${run.integrationBranch}`
-      );
-      const signedOffOnLatest = new Set(
-        session.store.listEvents(session.runId).filter((e) => e.eventType === "QaSignedOff" && e.revId === latestRevId && e.agentId).map((e) => e.agentId)
-      );
-      const pendingQa = qaAgents.filter((a) => !signedOffOnLatest.has(a.agentId));
-      if (pendingQa.length === 0) {
-        session.store.updateRunStatus(session.runId, "awaiting_delivery", "orchestrator");
-        this.emitUpdate({
-          type: "snapshot",
-          runId: session.runId,
-          snapshot: this.getSnapshot(session.runId)
-        });
-        return;
-      }
-      let dispatchedAny = false;
-      for (const qa of pendingQa) {
-        const existingOpen = tickets.find(
-          (t) => t.kind === "review" && t.assigneeAgentId === qa.agentId && t.basedOnRevId === latestRevId && t.state !== "Merged" && t.state !== "Cancelled"
-        );
-        if (!existingOpen) {
-          const tid = `QA-${randomUUID8().replace(/-/g, "").slice(0, 8)}`;
-          const revisionsSummary = session.store.listRevisions(session.runId).slice(1).map((r) => `v${r.revId} (${r.sourceAgentId ?? "dev"}): ${r.summary}`).join("; ");
-          session.store.createTicket({
-            ticketId: tid,
-            runId: session.runId,
-            kind: "review",
-            title: `QA \u96C6\u6210\u56DE\u5F52\u9A8C\u6536 (v${latestRevId})`,
-            objective: `Verify integrated build at v${latestRevId} (${revisionsSummary || "latest merges"}). Run real tests/MCP tools; call report_bug for any defect, or call signoff_qa(ticket_id="${tid}", passed=true, summary=...) once clean.`,
-            creatorAgentId: "system",
-            assigneeAgentId: qa.agentId,
-            basedOnRevId: latestRevId,
-            basedOnSha: latestSha,
-            contractEpoch: run.contractEpoch,
-            state: "In_Progress",
-            actor: "orchestrator"
-          });
-          const threadId = `TH-${randomUUID8().replace(/-/g, "").slice(0, 8)}`;
-          session.store.createThread({
-            threadId,
-            runId: session.runId,
-            kind: "review",
-            topic: `QA Acceptance v${latestRevId} (${tid})`,
-            relatedTicketId: tid,
-            maxRounds: session.profile.policy.max_debate_rounds,
-            actor: "orchestrator"
-          });
-          session.store.appendMessage({
-            threadId,
-            runId: session.runId,
-            senderId: "system",
-            recipientId: qa.agentId,
-            kind: "system",
-            stance: "neutral",
-            content: `[${tid}] All development tickets merged through v${latestRevId}. Please run acceptance verification and call signoff_qa or report_bug.`,
-            basedOnRevId: latestRevId
-          });
-          session.scheduler.enqueueWake(qa.agentId, `qa_acceptance:${tid}`);
-          dispatchedAny = true;
-        }
-      }
-      this.emitUpdate({
-        type: "snapshot",
-        runId: session.runId,
-        snapshot: this.getSnapshot(session.runId)
-      });
-      if (!dispatchedAny) {
-        return;
-      }
-    }
+    return runQaAcceptanceGate(session, (rid) => this.emitSnapshot(rid), maxQaCycles);
   }
   getSnapshot(runId) {
     const session = this.getSession(runId);
     const { store } = session;
-    const run = store.getRun(session.runId);
-    const modules = store.listModules(session.runId);
-    const agents = store.listAgents(session.runId);
-    const tickets = store.listTickets(session.runId);
-    const rawThreads = store.listThreads(session.runId);
-    const threads = rawThreads.map((th) => ({
+    const threads = store.listThreads(session.runId).map((th) => ({
       ...th,
       messages: store.listThreadMessages(th.threadId)
     }));
-    const openDecisions = store.listOpenDecisions(session.runId);
-    const revisions = store.listRevisions(session.runId);
-    const recentEvents = store.listEvents(session.runId).slice(-80);
-    const timelineMarkdown = renderWhiteboxTimelineMarkdown(store, session.runId);
     return {
-      run,
-      modules,
-      agents,
-      tickets,
+      run: store.getRun(session.runId),
+      modules: store.listModules(session.runId),
+      agents: store.listAgents(session.runId),
+      tickets: store.listTickets(session.runId),
       threads,
-      openDecisions,
-      revisions,
-      recentEvents,
-      timelineMarkdown
+      openDecisions: store.listOpenDecisions(session.runId),
+      revisions: store.listRevisions(session.runId),
+      recentEvents: store.listEvents(session.runId).slice(-80),
+      timelineMarkdown: renderWhiteboxTimelineMarkdown(store, session.runId)
     };
   }
   async resolveDecision(input) {
@@ -13485,12 +13433,8 @@ var TeamOrchestrator = class {
       chosenOption: input.chosenOption,
       humanGuidance: input.humanGuidance ?? null
     });
-    if (input.autoDrain ?? true) {
-      await this.drainWithQaGate(session);
-    }
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return snap;
+    if (input.autoDrain ?? true) await this.drainWithQaGate(session);
+    return this.emitSnapshot(session.runId);
   }
   async interjectHuman(input) {
     const session = this.getSession(input.runId);
@@ -13500,43 +13444,29 @@ var TeamOrchestrator = class {
         await session.router.steerTurn(session.runId, ag.agentId, input.content).catch(() => false);
       }
     }
-    if (input.autoDrain) {
-      await this.drainWithQaGate(session);
-    }
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return snap;
+    if (input.autoDrain) await this.drainWithQaGate(session);
+    return this.emitSnapshot(session.runId);
   }
   async pauseRun(runId) {
     const session = this.getSession(runId);
     session.store.updateRunStatus(session.runId, "paused", "human");
     await session.scheduler.cancelAllActiveTurns();
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return snap;
+    return this.emitSnapshot(session.runId);
   }
   async resumeRun(runId, autoDrain = false) {
     const session = this.getSession(runId);
     session.store.updateRunStatus(session.runId, "running", "human");
     for (const ag of session.store.listAgents(session.runId)) {
-      if (ag.state === "Idle") {
-        session.scheduler.enqueueWake(ag.agentId, "run_resumed");
-      }
+      if (ag.state === "Idle") session.scheduler.enqueueWake(ag.agentId, "run_resumed");
     }
-    if (autoDrain) {
-      await this.drainWithQaGate(session);
-    }
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return snap;
+    if (autoDrain) await this.drainWithQaGate(session);
+    return this.emitSnapshot(session.runId);
   }
   async stopRun(runId) {
     const session = this.getSession(runId);
     session.store.updateRunStatus(session.runId, "stopped", "human");
     await session.scheduler.cancelAllActiveTurns();
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return snap;
+    return this.emitSnapshot(session.runId);
   }
   async getRevisionDiff(runId, revId) {
     const session = this.getSession(runId);
@@ -13549,10 +13479,10 @@ var TeamOrchestrator = class {
   }
   /** Detect and recover an unfinished run in `<repo>/.ai_team/state.db` via 6-step CrashRecovery. */
   async resumeExistingRun(repoRoot, options) {
-    const resolvedRoot = path20.resolve(repoRoot);
-    const dbPath = path20.join(resolvedRoot, RUNTIME_DIR_NAME, "state.db");
+    const resolvedRoot = path21.resolve(repoRoot);
+    const dbPath = path21.join(resolvedRoot, RUNTIME_DIR_NAME, "state.db");
     if (!fs17.existsSync(dbPath)) return null;
-    const lock = new RuntimeLock(path20.join(resolvedRoot, RUNTIME_DIR_NAME, "runtime.lock"));
+    const lock = new RuntimeLock(path21.join(resolvedRoot, RUNTIME_DIR_NAME, "runtime.lock"));
     lock.acquire();
     const db = new Database(dbPath);
     try {
@@ -13567,15 +13497,14 @@ var TeamOrchestrator = class {
       const runner = new GitRunner();
       const worktrees = new WorktreeManager(runner);
       const scopeGuard = new ScopeGuard(runner);
-      const recovery = new CrashRecovery({
+      const report = await new CrashRecovery({
         repoRoot: resolvedRoot,
         store,
         lock,
         worktrees,
         scopeGuard,
         runner
-      });
-      const report = await recovery.reconcile(activeRun.runId);
+      }).reconcile(activeRun.runId);
       let profile;
       try {
         const parsedSnap = JSON.parse(activeRun.profileSnapshot);
@@ -13583,98 +13512,30 @@ var TeamOrchestrator = class {
       } catch {
         profile = this.configStore.loadProfile(resolvedRoot);
       }
-      const slots = this.configStore.loadGlobalConfig().slots;
-      const referencedSids = /* @__PURE__ */ new Set([
-        profile.models.default_slot_id,
-        ...Object.values(profile.models.role_overrides),
-        ...Object.values(profile.models.agent_overrides)
-      ]);
-      const slotsById = this.materializeDynamicSlots(slots, referencedSids);
-      const verifier = new ShadowVerifier(worktrees);
-      const tokens = new TurnTokenRegistry();
-      const detectedVerify = !options?.verificationCommand && !this.defaultVerificationCommand ? detectProjectVerificationCommand(resolvedRoot) : null;
-      const verifyCmd = options?.verificationCommand ?? this.defaultVerificationCommand ?? detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
-      const bus = new CollaborationBus({
-        repoRoot: resolvedRoot,
-        runId: activeRun.runId,
-        store,
-        profile,
-        worktrees,
-        scopeGuard,
-        verifier,
-        runner,
-        defaultVerificationCommand: verifyCmd
-      });
-      const mcpServer = new McpCollaborationServer({ bus, tokens });
-      const adaptersBySlot = /* @__PURE__ */ new Map();
-      if (options?.adapterOverride) {
-        adaptersBySlot.set("default-override", options.adapterOverride);
-      } else {
-        for (const [sid, slot] of slotsById.entries()) {
-          adaptersBySlot.set(sid, buildAdapterForSlot(slot, mcpServer));
-        }
-      }
-      const agentSlotMap = new Map(
-        store.listAgents(activeRun.runId).map((a) => [a.agentId, options?.adapterOverride ? "default-override" : a.slotId])
-      );
-      const router = new AdapterRouter({
-        adaptersBySlot,
-        agentSlotMap,
-        defaultSlotId: options?.adapterOverride ? "default-override" : profile.models.default_slot_id
-      });
-      const mergeGate = new MergeGate({
-        repoRoot: resolvedRoot,
-        store,
-        verifier,
-        worktrees,
-        runner
-      });
-      const scheduler = new WakeupScheduler({
-        repoRoot: resolvedRoot,
-        runId: activeRun.runId,
-        store,
-        profile,
-        bus,
-        tokens,
-        adapter: router,
-        worktrees,
-        mergeGate,
-        verificationCommand: verifyCmd,
-        mcpEndpoint: "in-process://mcp",
-        runner,
-        extraMcpResolver: (ids, reg) => resolveHostAndRegistryMcps(ids, reg, { repoRoot: resolvedRoot }),
-        onStateChange: () => {
-          const snap = this.getSnapshot(activeRun.runId);
-          this.emitUpdate({ type: "snapshot", runId: activeRun.runId, snapshot: snap });
-        },
-        onLiveEvent: (agentId, event) => {
-          this.emitUpdate({ type: "agent_event", runId: activeRun.runId, agentId, event });
-        }
-      });
-      const session = {
+      const session = await assembleRunSession({
         runId: activeRun.runId,
         repoRoot: resolvedRoot,
         profile,
+        slots: this.configStore.loadGlobalConfig().slots,
         lock,
         db,
         store,
         runner,
         worktrees,
         scopeGuard,
-        verifier,
-        bus,
-        tokens,
-        mcpServer,
-        router,
-        scheduler,
-        slotsById,
-        closed: false
-      };
+        verificationCommand: options?.verificationCommand,
+        defaultVerificationCommand: this.defaultVerificationCommand,
+        adapterOverride: options?.adapterOverride,
+        onStateChange: () => {
+          this.emitSnapshot(activeRun.runId);
+        },
+        onLiveEvent: (agentId, event) => {
+          this.emitUpdate({ type: "agent_event", runId: activeRun.runId, agentId, event });
+        }
+      });
       this.sessions.set(activeRun.runId, session);
       this.latestRunId = activeRun.runId;
-      const snapshot = this.getSnapshot(activeRun.runId);
-      this.emitUpdate({ type: "snapshot", runId: activeRun.runId, snapshot });
-      return { report, snapshot };
+      return { report, snapshot: this.emitSnapshot(activeRun.runId) };
     } catch (err) {
       db.close();
       lock.release();
@@ -13690,30 +13551,92 @@ var TeamOrchestrator = class {
       runner: session.runner
     });
     session.store.updateRunStatus(session.runId, "delivered", "human");
-    const snap = this.getSnapshot(session.runId);
-    this.emitUpdate({ type: "snapshot", runId: session.runId, snapshot: snap });
-    return { deliveredSha, snapshot: snap };
+    return { deliveredSha, snapshot: this.emitSnapshot(session.runId) };
   }
   async closeRun(runId) {
     const session = this.getSession(runId);
     if (session.closed) return;
     session.closed = true;
     await session.router.dispose();
-    if (session.mcpBridge) {
-      await session.mcpBridge.stop();
-    }
+    if (session.mcpBridge) await session.mcpBridge.stop();
     session.db.close();
     session.lock.release();
   }
   async closeAll() {
-    for (const id of [...this.sessions.keys()]) {
-      await this.closeRun(id);
-    }
+    for (const id of [...this.sessions.keys()]) await this.closeRun(id);
   }
 };
 
+// ts/src/runtime/presentation.ts
+var ROLE_LABELS = {
+  architect: "\u67B6\u6784\u5E08",
+  developer: "\u5F00\u53D1",
+  dev: "\u5F00\u53D1",
+  qa: "\u6D4B\u8BD5 QA",
+  reviewer: "\u5BA1\u67E5"
+};
+var AGENT_STATE_LABELS = {
+  Working: "\u8FDB\u884C\u4E2D",
+  Waiting: "\u7B49\u5F85\u534F\u4F5C",
+  Idle: "\u5F85\u547D",
+  Blocked_Human: "\u7B49\u5F85\u62CD\u677F",
+  Done: "\u5DF2\u5B8C\u6210",
+  Paused: "\u5DF2\u6682\u505C",
+  Error: "\u5F02\u5E38"
+};
+var KEY_DECISION_RE = /(选型|架构|接口|契约|方案|权衡|调整|重构|兼容|风险|性能|安全|拆分|放弃|改用|采用|反对|分歧|trade-?off|schema|contract|breaking|refactor|migrate|architecture|decision|proposal|reject)/i;
+function isKeyDiscussionMessage(msg) {
+  if (msg.stance === "disagree" || msg.stance === "proposal" || msg.kind === "contract" || msg.kind === "bug" || msg.kind === "human_interject") {
+    return true;
+  }
+  return KEY_DECISION_RE.test(msg.content);
+}
+function summarizeRunSnapshot(snap) {
+  const { run, agents, tickets, openDecisions, revisions, threads } = snap;
+  const latestRev = revisions.length > 0 ? revisions[revisions.length - 1].revId : 0;
+  const lines = [
+    `### AI Team \u8FDB\u5C55\u7B80\u62A5`,
+    `- **\u76EE\u6807**\uFF1A${run.goal}`,
+    `- **\u5F53\u524D\u8FDB\u5C55**\uFF1A${run.status} \xB7 \u96C6\u6210\u5206\u652F \`${run.integrationBranch}\`\uFF08\u5DF2\u901A\u8FC7\u9A8C\u6536 **${revisions.length}** \u4E2A\u7248\u672C${latestRev > 0 ? `\uFF0C\u6700\u65B0 v${latestRev}` : ""}\uFF09`
+  ];
+  if (agents.length > 0) {
+    lines.push(
+      `- **\u6210\u5458\u6982\u51B5**\uFF1A${agents.map(
+        (a) => `${ROLE_LABELS[a.role] ?? a.role}(${a.moduleId ?? a.agentId})\uFF1A${AGENT_STATE_LABELS[a.state] ?? a.state}`
+      ).join("\uFF1B")}`
+    );
+  }
+  if (tickets.length > 0) {
+    const merged = tickets.filter(
+      (t) => t.state === "Merged" || t.state === "Auto_Closed_Stale"
+    ).length;
+    lines.push(`- **\u4EFB\u52A1\u5B8C\u6210\u5EA6**\uFF1A${merged} / ${tickets.length} \u9879\u4EFB\u52A1\u5DF2\u9A8C\u6536\u5408\u5165`);
+  }
+  if (openDecisions.length > 0) {
+    lines.push("", "#### \u7B49\u5F85\u4F60\u62CD\u677F");
+    for (const d of openDecisions) {
+      lines.push(`- **${d.title}**\uFF08\u53EF\u9009\uFF1A${d.options.join(" / ")}\uFF09
+  ${d.summary}`);
+    }
+  }
+  const allMsgs = threads.flatMap((t) => t.messages);
+  const keyMsgs = allMsgs.filter((m) => isKeyDiscussionMessage(m));
+  const routineCount = allMsgs.length - keyMsgs.length;
+  if (keyMsgs.length > 0 || routineCount > 0) {
+    lines.push("", "#### \u5185\u90E8\u8BA8\u8BBA\u8981\u70B9");
+    for (const m of keyMsgs.slice(-5)) {
+      const to = m.recipientId ? ` \u2192 ${m.recipientId}` : "";
+      lines.push(`- **${m.senderId}${to}**\uFF1A${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
+    }
+    if (routineCount > 0) {
+      lines.push(`- *\u53E6\u6709 ${routineCount} \u6761\u5E38\u89C4\u8FDB\u5EA6\u540C\u6B65\u5DF2\u81EA\u52A8\u6982\u62EC\u7701\u7565\uFF08\u53EF\u5728\u534F\u4F5C\u7B80\u62A5\u9762\u677F\u5C55\u5F00\u67E5\u770B\uFF09\u3002*`);
+    }
+  }
+  return lines.join("\n");
+}
+
 // ts/src/codex-plugin/desktop-notify.ts
-import { spawn as spawn6 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 function sanitizeForShell(raw) {
   return raw.replace(/[\r\n"'`$\\<>|;&]/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
 }
@@ -13735,7 +13658,7 @@ function sendDesktopNotification(title, body, options) {
         "Start-Sleep -Milliseconds 1200;",
         "$n.Dispose();"
       ].join(" ");
-      child = spawn6("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
+      child = spawn4("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
         shell: false,
         windowsHide: true,
         stdio: "ignore"
@@ -13745,9 +13668,9 @@ function sendDesktopNotification(title, body, options) {
       }, 4500).unref();
     } else if (process.platform === "darwin") {
       const script = `display notification "${safeBody}" with title "${safeTitle}"`;
-      child = spawn6("osascript", ["-e", script], { shell: false, stdio: "ignore" });
+      child = spawn4("osascript", ["-e", script], { shell: false, stdio: "ignore" });
     } else {
-      child = spawn6("notify-send", [safeTitle, safeBody], { shell: false, stdio: "ignore" });
+      child = spawn4("notify-send", [safeTitle, safeBody], { shell: false, stdio: "ignore" });
     }
     child.on("error", () => {
     });
@@ -13886,9 +13809,6 @@ async function driveElicitationCheckpoints(options) {
   return { snapshot: snap, elicitedDecisions };
 }
 
-// ts/src/codex-plugin/local-console-server.ts
-import http2 from "node:http";
-
 // ts/src/codex-plugin/mcp-app-room.ts
 var MCP_APP_ROOM_JS = `
   const STATE_CN = {
@@ -13899,8 +13819,8 @@ var MCP_APP_ROOM_JS = `
     Done: ["\u5DF2\u5B8C\u6210", "ok"],
     Error: ["\u9700\u5173\u6CE8", "danger"],
   };
-  const ROLE_CN = { architect: "\u67B6\u6784\u5E08", developer: "\u5F00\u53D1", dev: "\u5F00\u53D1", qa: "\u6D4B\u8BD5 QA", reviewer: "\u5BA1\u67E5" };
-  const KEY_RE = /(\u9009\u578B|\u67B6\u6784|\u63A5\u53E3|\u5951\u7EA6|\u65B9\u6848|\u6743\u8861|\u8C03\u6574|\u91CD\u6784|\u517C\u5BB9|\u98CE\u9669|\u6027\u80FD|\u5B89\u5168|\u62C6\u5206|\u653E\u5F03|\u6539\u7528|\u91C7\u7528|\u53CD\u5BF9|\u5206\u6B67|trade-?off|schema|contract|breaking|refactor|migrate|decision|proposal|reject)/i;
+  const ROLE_CN = ${JSON.stringify(ROLE_LABELS)};
+  const KEY_RE = new RegExp(${JSON.stringify(KEY_DECISION_RE.source)}, "i");
 
   function isKeyMsg(m) {
     return m.stance === "disagree" || m.stance === "proposal" || m.kind === "contract" || m.kind === "bug" || m.kind === "human_interject" || KEY_RE.test(m.content || "");
@@ -13933,7 +13853,6 @@ var MCP_APP_ROOM_JS = `
     if (!run) {
       html += '<div class="card muted" style="text-align:center;padding:24px">\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u534F\u4F5C\u4EFB\u52A1\u3002\u53EF\u4EE5\u5728\u4E0A\u65B9\u53D1\u8D77\uFF0C\u6216\u76F4\u63A5\u5728 Codex \u5BF9\u8BDD\u4E2D\u4E0B\u8FBE\u76EE\u6807\u3002</div>';
       el.innerHTML = html;
-      bindRoomEvents();
       return;
     }
 
@@ -14036,54 +13955,44 @@ var MCP_APP_ROOM_JS = `
     }
     html += '</div>';
     el.innerHTML = html;
-    bindRoomEvents();
   }
 
-  function bindRoomEvents() {
+  document.getElementById("panel-room")?.addEventListener("click", async (ev) => {
+    const btn = ev.target?.closest?.("button");
+    if (!btn) return;
     const runId = state.snapshot?.run?.runId;
-    document.getElementById("btn-start")?.addEventListener("click", async () => {
+    if (btn.id === "btn-start") {
       const goal = document.getElementById("in-goal")?.value?.trim();
       const repo_root = document.getElementById("in-repo")?.value?.trim() || undefined;
       if (!goal) return setToast("\u8BF7\u5148\u586B\u5199\u5F00\u53D1\u76EE\u6807");
       await callTool("ai_team_start", { goal, repo_root, background: true });
       rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User started AI Team run: " + goal }] });
-    });
-    document.getElementById("btn-refresh")?.addEventListener("click", () => callTool("ai_team_status", { run_id: runId }));
-    document.getElementById("btn-pause")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "pause" }));
-    document.getElementById("btn-resume")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "resume" }));
-    document.getElementById("btn-stop")?.addEventListener("click", () => callTool("ai_team_control", { run_id: runId, action: "stop" }));
-    document.getElementById("btn-deliver")?.addEventListener("click", () => callTool("ai_team_deliver", { run_id: runId }));
-
-    document.querySelectorAll("[data-decide]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const decision_id = btn.getAttribute("data-decide");
-        const option = btn.getAttribute("data-opt");
-        const guidance = document.querySelector('[data-guide="' + decision_id + '"]')?.value || "";
-        await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, background: true });
-        rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User decided " + option + " on " + decision_id }] });
-      });
-    });
-
-    document.querySelectorAll("[data-interject-btn]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const thread_id = btn.getAttribute("data-interject-btn");
-        const input = document.querySelector('[data-interject-in="' + thread_id + '"]');
-        const content = input?.value?.trim();
-        if (!content) return;
-        await callTool("ai_team_interject", { run_id: runId, thread_id, content });
-        if (input) input.value = "";
-      });
-    });
-
-    document.querySelectorAll("[data-diff]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const rev = btn.getAttribute("data-diff");
-        if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(); return; }
-        const res = await callTool("ai_team_diff", { run_id: runId, revision_id: rev });
-        if (res?.diff != null) { state.diffs[rev] = res.diff || "(\u7A7A Diff)"; renderRoom(); }
-      });
-    });
-  }
+    } else if (btn.id === "btn-refresh") {
+      await callTool("ai_team_status", { run_id: runId });
+    } else if (btn.id === "btn-pause" || btn.id === "btn-resume" || btn.id === "btn-stop") {
+      await callTool("ai_team_control", { run_id: runId, action: btn.id.slice(4) });
+    } else if (btn.id === "btn-deliver") {
+      await callTool("ai_team_deliver", { run_id: runId });
+    } else if (btn.hasAttribute("data-decide")) {
+      const decision_id = btn.getAttribute("data-decide");
+      const option = btn.getAttribute("data-opt");
+      const guidance = document.querySelector('[data-guide="' + decision_id + '"]')?.value || "";
+      await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, background: true });
+      rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User decided " + option + " on " + decision_id }] });
+    } else if (btn.hasAttribute("data-interject-btn")) {
+      const thread_id = btn.getAttribute("data-interject-btn");
+      const input = document.querySelector('[data-interject-in="' + thread_id + '"]');
+      const content = input?.value?.trim();
+      if (!content) return;
+      await callTool("ai_team_interject", { run_id: runId, thread_id, content });
+      if (input) input.value = "";
+    } else if (btn.hasAttribute("data-diff")) {
+      const rev = btn.getAttribute("data-diff");
+      if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(); return; }
+      const res = await callTool("ai_team_diff", { run_id: runId, revision_id: rev });
+      if (res?.diff != null) { state.diffs[rev] = res.diff || "(\u7A7A Diff)"; renderRoom(); }
+    }
+  });
 `;
 
 // ts/src/codex-plugin/mcp-app-settings.ts
@@ -14323,8 +14232,6 @@ var MCP_APP_SETTINGS_JS = `
       '</div></details></div>' +
 
       '<div class="row" style="justify-content:flex-end"><button type="button" class="primary" id="btn-save-cfg">\u4FDD\u5B58\u5168\u90E8\u914D\u7F6E</button></div>';
-
-    bindSettingsEvents(d, apiSlots);
   }
 
   function syncDraftText(d) {
@@ -14336,108 +14243,91 @@ var MCP_APP_SETTINGS_JS = `
     });
   }
 
-  function bindSettingsEvents(d, apiSlots) {
-    document.querySelectorAll("[data-mopen]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        syncDraftText(d);
-        const id = btn.getAttribute("data-mopen");
-        state.openModelMenu = state.openModelMenu === id ? null : id;
-        state.modelSearch = "";
-        renderSettings();
-      });
-    });
-    document.querySelector("[data-msearch]")?.addEventListener("input", (e) => {
-      state.modelSearch = e.target.value || "";
+  const settingsPanelEl = document.getElementById("panel-settings");
+  settingsPanelEl?.addEventListener("input", (ev) => {
+    if (ev.target?.matches?.("[data-msearch]")) {
+      state.modelSearch = ev.target.value || "";
       renderSettings();
       const inp = document.querySelector("[data-msearch]");
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-    });
-    document.querySelectorAll("[data-mpick]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const pid = btn.getAttribute("data-mpick");
-        const val = btn.getAttribute("data-mval") || "";
-        if (pid === "default") d.models.default_slot_id = val;
-        else if (pid?.startsWith("role:")) {
-          const rk = pid.slice(5);
-          if (val) d.models.role_overrides[rk] = val;
-          else delete d.models.role_overrides[rk];
-        }
-        state.openModelMenu = null;
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-step]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const key = btn.getAttribute("data-step");
-        const delta = Number(btn.getAttribute("data-d"));
-        const min = Number(btn.getAttribute("data-min"));
-        const max = Number(btn.getAttribute("data-max"));
-        if (key?.startsWith("roles.")) {
-          const f = key.slice(6);
-          d.roles[f] = Math.max(min, Math.min(max, Number(d.roles[f] ?? min) + delta));
-        } else if (key?.startsWith("policy.")) {
-          const f = key.slice(7);
-          d.policy[f] = Math.max(min, Math.min(max, Number(d.policy[f] ?? min) + delta));
-        } else if (key?.startsWith("mod:")) {
-          const m = key.slice(4);
-          d.roles.module_overrides[m] = Math.max(min, Math.min(max, Number(d.roles.module_overrides[m] ?? d.roles.dev_per_module) + delta));
-        }
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-effort]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rk = btn.getAttribute("data-effort");
-        const ev = btn.getAttribute("data-eval") || "";
-        if (ev) d.models.role_reasoning_effort[rk] = ev;
-        else delete d.models.role_reasoning_effort[rk];
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-sw]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const k = btn.getAttribute("data-sw");
-        if (k?.startsWith("policy.")) {
-          const f = k.slice(7);
-          d.policy[f] = !d.policy[f];
-          renderSettings();
-        }
-      });
-    });
-    document.querySelectorAll("[data-bugfix]").forEach((b) => {
-      b.addEventListener("click", () => { d.roles.bugfix_mode = b.getAttribute("data-bugfix"); renderSettings(); });
-    });
-    document.querySelectorAll("[data-iso]").forEach((b) => {
-      b.addEventListener("click", () => { d.policy.isolation_mode = b.getAttribute("data-iso"); renderSettings(); });
-    });
-    document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const lk = btn.getAttribute("data-toggle-picker");
-        state.openPickers[lk] = !state.openPickers[lk];
-        renderSettings();
-      });
-    });
-    document.querySelectorAll("[data-chip]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftText(d);
-        const kind = btn.getAttribute("data-chip");
-        const lk = btn.getAttribute("data-lk");
-        const val = btn.getAttribute("data-val");
-        const alt = btn.getAttribute("data-alt");
-        const lo = ensureLoadout(d, lk);
-        const field = kind === "plugin" ? "enabled_plugins" : kind === "mcp" ? "mcp_servers" : kind === "req" ? "required_tool_prefixes" : "skills";
-        const arr = [...(lo[field] || [])];
-        const has = arr.includes(val) || (alt && arr.includes(alt));
-        lo[field] = has ? arr.filter((x) => x !== val && x !== alt) : [...arr, val];
-        renderSettings();
-      });
-    });
-    document.getElementById("sum-adv")?.addEventListener("click", () => { state.advOpen = !state.advOpen; });
-    document.getElementById("btn-add-mod")?.addEventListener("click", () => {
+    }
+  });
+  settingsPanelEl?.addEventListener("click", async (ev) => {
+    if (ev.target?.closest?.("#sum-adv")) { state.advOpen = !state.advOpen; return; }
+    const btn = ev.target?.closest?.("button");
+    if (!btn) return;
+    const d = getDraft();
+    if (!d) return;
+    const apiSlots = (state.globalCfg?.slots || []).filter((s) => s.kind === "openai_compatible");
+
+    if (btn.hasAttribute("data-mopen")) {
+      ev.stopPropagation();
+      syncDraftText(d);
+      const id = btn.getAttribute("data-mopen");
+      state.openModelMenu = state.openModelMenu === id ? null : id;
+      state.modelSearch = "";
+      renderSettings();
+    } else if (btn.hasAttribute("data-mpick")) {
+      ev.stopPropagation();
+      const pid = btn.getAttribute("data-mpick");
+      const val = btn.getAttribute("data-mval") || "";
+      if (pid === "default") d.models.default_slot_id = val;
+      else if (pid?.startsWith("role:")) {
+        const rk = pid.slice(5);
+        if (val) d.models.role_overrides[rk] = val;
+        else delete d.models.role_overrides[rk];
+      }
+      state.openModelMenu = null;
+      renderSettings();
+    } else if (btn.hasAttribute("data-step")) {
+      syncDraftText(d);
+      const key = btn.getAttribute("data-step");
+      const delta = Number(btn.getAttribute("data-d"));
+      const min = Number(btn.getAttribute("data-min"));
+      const max = Number(btn.getAttribute("data-max"));
+      if (key?.startsWith("roles.")) {
+        const f = key.slice(6);
+        d.roles[f] = Math.max(min, Math.min(max, Number(d.roles[f] ?? min) + delta));
+      } else if (key?.startsWith("policy.")) {
+        const f = key.slice(7);
+        d.policy[f] = Math.max(min, Math.min(max, Number(d.policy[f] ?? min) + delta));
+      } else if (key?.startsWith("mod:")) {
+        const m = key.slice(4);
+        d.roles.module_overrides[m] = Math.max(min, Math.min(max, Number(d.roles.module_overrides[m] ?? d.roles.dev_per_module) + delta));
+      }
+      renderSettings();
+    } else if (btn.hasAttribute("data-effort")) {
+      const rk = btn.getAttribute("data-effort");
+      const val = btn.getAttribute("data-eval") || "";
+      if (val) d.models.role_reasoning_effort[rk] = val;
+      else delete d.models.role_reasoning_effort[rk];
+      renderSettings();
+    } else if (btn.hasAttribute("data-sw")) {
+      const k = btn.getAttribute("data-sw");
+      if (k?.startsWith("policy.")) { d.policy[k.slice(7)] = !d.policy[k.slice(7)]; renderSettings(); }
+    } else if (btn.hasAttribute("data-bugfix")) {
+      d.roles.bugfix_mode = btn.getAttribute("data-bugfix");
+      renderSettings();
+    } else if (btn.hasAttribute("data-iso")) {
+      d.policy.isolation_mode = btn.getAttribute("data-iso");
+      renderSettings();
+    } else if (btn.hasAttribute("data-toggle-picker")) {
+      syncDraftText(d);
+      const lk = btn.getAttribute("data-toggle-picker");
+      state.openPickers[lk] = !state.openPickers[lk];
+      renderSettings();
+    } else if (btn.hasAttribute("data-chip")) {
+      syncDraftText(d);
+      const kind = btn.getAttribute("data-chip");
+      const lo = ensureLoadout(d, btn.getAttribute("data-lk"));
+      const val = btn.getAttribute("data-val");
+      const alt = btn.getAttribute("data-alt");
+      const field = kind === "plugin" ? "enabled_plugins" : kind === "mcp" ? "mcp_servers" : kind === "req" ? "required_tool_prefixes" : "skills";
+      const arr = [...(lo[field] || [])];
+      const has = arr.includes(val) || (alt && arr.includes(alt));
+      lo[field] = has ? arr.filter((x) => x !== val && x !== alt) : [...arr, val];
+      renderSettings();
+    } else if (btn.id === "btn-add-mod") {
       syncDraftText(d);
       const mod = document.getElementById("new-mod-id")?.value?.trim();
       if (!mod) return setToast("\u8BF7\u5148\u8F93\u5165\u6A21\u5757\u540D");
@@ -14445,16 +14335,12 @@ var MCP_APP_SETTINGS_JS = `
       ensureLoadout(d, "module:" + mod);
       state.openPickers["module:" + mod] = true;
       renderSettings();
-    });
-    document.querySelectorAll("[data-del-mod]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mod = btn.getAttribute("data-del-mod");
-        delete d.roles.module_overrides[mod];
-        delete d.role_loadouts["module:" + mod];
-        renderSettings();
-      });
-    });
-    document.getElementById("btn-add-role")?.addEventListener("click", () => {
+    } else if (btn.hasAttribute("data-del-mod")) {
+      const mod = btn.getAttribute("data-del-mod");
+      delete d.roles.module_overrides[mod];
+      delete d.role_loadouts["module:" + mod];
+      renderSettings();
+    } else if (btn.id === "btn-add-role") {
       syncDraftText(d);
       const role_id = document.getElementById("cr-id")?.value?.trim();
       const title = document.getElementById("cr-title")?.value?.trim();
@@ -14463,15 +14349,11 @@ var MCP_APP_SETTINGS_JS = `
       d.custom_roles.push({ role_id, title, stage: "review", count: 1, responsibility, write_scope: [], loadout: {} });
       state.advOpen = true;
       renderSettings();
-    });
-    document.querySelectorAll("[data-del-role]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const idx = Number(b.getAttribute("data-del-role"));
-        d.custom_roles = d.custom_roles.filter((_, i) => i !== idx);
-        renderSettings();
-      });
-    });
-    document.getElementById("btn-add-api")?.addEventListener("click", async () => {
+    } else if (btn.hasAttribute("data-del-role")) {
+      const idx = Number(btn.getAttribute("data-del-role"));
+      d.custom_roles = d.custom_roles.filter((_, i) => i !== idx);
+      renderSettings();
+    } else if (btn.id === "btn-add-api") {
       const slot_id = document.getElementById("api-id")?.value?.trim();
       const base_url = document.getElementById("api-url")?.value?.trim();
       const model = document.getElementById("api-model")?.value?.trim();
@@ -14480,15 +14362,11 @@ var MCP_APP_SETTINGS_JS = `
       state.advOpen = true;
       await callTool("ai_team_configure", { scope: "global", custom_api_slots: [...apiSlots, { slot_id, base_url, model, api_key_ref }] });
       await callTool("ai_team_list_models", {});
-    });
-    document.querySelectorAll("[data-del-api]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const idx = Number(b.getAttribute("data-del-api"));
-        await callTool("ai_team_configure", { scope: "global", custom_api_slots: apiSlots.filter((_, i) => i !== idx) });
-        await callTool("ai_team_list_models", {});
-      });
-    });
-    const saveAll = async () => {
+    } else if (btn.hasAttribute("data-del-api")) {
+      const idx = Number(btn.getAttribute("data-del-api"));
+      await callTool("ai_team_configure", { scope: "global", custom_api_slots: apiSlots.filter((_, i) => i !== idx) });
+      await callTool("ai_team_list_models", {});
+    } else if (btn.id === "btn-save-cfg" || btn.id === "btn-save-top") {
       syncDraftText(d);
       const res = await callTool("ai_team_configure", {
         scope: "global",
@@ -14499,14 +14377,11 @@ var MCP_APP_SETTINGS_JS = `
         custom_roles: d.custom_roles,
       });
       if (res?.ok) { state.draft = null; setToast("\u5DF2\u4FDD\u5B58\u914D\u7F6E"); }
-    };
-    document.getElementById("btn-save-cfg")?.addEventListener("click", saveAll);
-    document.getElementById("btn-save-top")?.addEventListener("click", saveAll);
-    document.getElementById("btn-reload-cfg")?.addEventListener("click", async () => {
+    } else if (btn.id === "btn-reload-cfg") {
       state.draft = null;
       await Promise.all([callTool("ai_team_list_models", {}), callTool("ai_team_get_config", {}), callTool("ai_team_inventory", {})]);
-    });
-  }
+    }
+  });
 `;
 
 // ts/src/codex-plugin/mcp-app-script.ts
@@ -14574,28 +14449,27 @@ var MCP_APP_CLIENT_JS = `
     }
   });
 
+  async function postToolHttp(name, args) {
+    const resp = await fetch("/api/tool", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, arguments: args || {} }),
+    });
+    return resp.json();
+  }
+
   async function callTool(name, args) {
     setToast("\u540C\u6B65\u4E2D...");
     try {
       let res;
       if (useHttpBridge) {
-        const resp = await fetch("/api/tool", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: args || {} }),
-        });
-        res = await resp.json();
+        res = await postToolHttp(name, args);
       } else {
         try {
           res = await rpcRequest("tools/call", { name, arguments: args || {} });
         } catch {
           useHttpBridge = true;
-          const resp = await fetch("/api/tool", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, arguments: args || {} }),
-          });
-          res = await resp.json();
+          res = await postToolHttp(name, args);
         }
       }
       const sc = res?.structuredContent;
@@ -14644,11 +14518,11 @@ ${MCP_APP_SETTINGS_JS}
     }
     el.innerHTML =
       '<div class="card"><h3>\u5DF2\u53D1\u73B0 Codex \u63D2\u4EF6 (' + (inv.plugins?.length || 0) + ')</h3>' +
-      (inv.plugins || []).map((p) => '<div class="msg"><strong>' + esc(p.displayName) + '</strong> <span class="badge">' + esc(p.pluginId) + '</span><div class="muted">' + esc(p.description) + '</div></div>').join("") +
+      (inv.plugins || []).map((p) => '<div class="brief-item"><strong>' + esc(p.displayName) + '</strong> <span class="badge">' + esc(p.pluginId) + '</span><div class="muted">' + esc(p.description) + '</div></div>').join("") +
       '</div><div class="card"><h3>\u5DF2\u53D1\u73B0 Skills (' + (inv.skills?.length || 0) + ')</h3>' +
-      (inv.skills || []).map((s) => '<div class="msg"><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.source) + '</span><div class="muted">' + esc(s.description) + '</div></div>').join("") +
+      (inv.skills || []).map((s) => '<div class="brief-item"><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.source) + '</span><div class="muted">' + esc(s.description) + '</div></div>').join("") +
       '</div><div class="card"><h3>\u5DF2\u53D1\u73B0 MCP \u670D\u52A1 (' + (inv.mcpServers?.length || 0) + ')</h3>' +
-      (inv.mcpServers || []).map((m) => '<div class="msg"><strong>' + esc(m.serverId) + '</strong> <span class="badge">' + esc(m.source) + '</span> <span class="muted">' + esc(m.transport) + '</span></div>').join("") +
+      (inv.mcpServers || []).map((m) => '<div class="brief-item"><strong>' + esc(m.serverId) + '</strong> <span class="badge">' + esc(m.source) + '</span> <span class="muted">' + esc(m.transport) + '</span></div>').join("") +
       '</div>';
   }
 
@@ -14995,40 +14869,25 @@ var LocalConsoleServer = class {
     return this.boundPort ? `http://127.0.0.1:${this.boundPort}` : null;
   }
   async start() {
-    if (this.server && this.boundPort) {
-      return `http://127.0.0.1:${this.boundPort}`;
-    }
-    const createSrv = () => http2.createServer((req, res) => {
+    if (this.server && this.boundPort) return `http://127.0.0.1:${this.boundPort}`;
+    const bound = await bindLoopbackServer((req, res) => {
       void this.handleRequest(req, res);
-    });
-    const tryListen = (port) => new Promise((resolve, reject) => {
-      const srv = createSrv();
-      srv.once("error", reject);
-      srv.listen(port, "127.0.0.1", () => {
-        srv.off("error", reject);
-        this.server = srv;
-        const addr = srv.address();
-        const actualPort = typeof addr === "object" && addr ? addr.port : port;
-        this.boundPort = actualPort;
-        resolve(actualPort);
-      });
-    });
-    try {
-      const p = await tryListen(this.preferredPort);
-      return `http://127.0.0.1:${p}`;
-    } catch {
-      const p = await tryListen(0);
-      return `http://127.0.0.1:${p}`;
-    }
+    }, this.preferredPort);
+    this.server = bound.server;
+    this.boundPort = bound.port;
+    return `http://127.0.0.1:${bound.port}`;
   }
   async stop() {
     const srv = this.server;
     this.server = null;
     this.boundPort = null;
-    if (!srv) return;
-    await new Promise((resolve) => srv.close(() => resolve()));
+    await closeHttpServer(srv);
   }
   async handleRequest(req, res) {
+    if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+      sendJson2(res, 403, { ok: false, error: "Forbidden origin" });
+      return;
+    }
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (req.method === "GET" && (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html")) {
       res.writeHead(200, {
@@ -15039,41 +14898,34 @@ var LocalConsoleServer = class {
       return;
     }
     if (req.method === "GET" && reqUrl.pathname === "/api/health") {
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: true, url: this.url }));
+      sendJson2(res, 200, { ok: true, url: this.url });
       return;
     }
     if (req.method === "POST" && reqUrl.pathname === "/api/tool") {
-      const chunks = [];
-      let total = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.length;
-        if (total > 1024 * 1024) {
-          res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ ok: false, error: "Payload too large" }));
-          return;
-        }
-        chunks.push(buf);
-      }
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const body = await readJsonBody(req);
         const rpc = await this.dispatcher.handleJsonRpc({
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: String(body.name ?? ""), arguments: body.arguments ?? {} }
+          params: {
+            name: String(body.name ?? ""),
+            arguments: typeof body.arguments === "object" && body.arguments !== null ? body.arguments : {}
+          }
         });
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(rpc?.result ?? { isError: true, structuredContent: { ok: false } }));
+        sendJson2(res, 200, rpc?.result ?? { isError: true, structuredContent: { ok: false } });
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            isError: true,
-            structuredContent: { ok: false, error: err instanceof Error ? err.message : String(err) }
-          })
-        );
+        if (err instanceof PayloadTooLargeError) {
+          sendJson2(res, 413, { ok: false, error: "Payload too large" });
+          return;
+        }
+        sendJson2(res, 400, {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        });
       }
       return;
     }
@@ -15083,13 +14935,6 @@ var LocalConsoleServer = class {
 };
 
 // ts/src/codex-plugin/progress-narrator.ts
-var ROLE_LABELS = {
-  architect: "\u67B6\u6784\u5E08",
-  developer: "\u5F00\u53D1",
-  dev: "\u5F00\u53D1",
-  qa: "\u6D4B\u8BD5 QA",
-  reviewer: "\u5BA1\u67E5"
-};
 var PLUMBING_TOOLS = /* @__PURE__ */ new Set([
   "write_handoff",
   "read_inbox",
@@ -15098,13 +14943,6 @@ var PLUMBING_TOOLS = /* @__PURE__ */ new Set([
   "list_threads",
   "mark_read"
 ]);
-var KEY_DECISION_RE = /(选型|架构|接口|契约|方案|权衡|调整|重构|兼容|风险|性能|安全|拆分|放弃|改用|采用|反对|分歧|trade-?off|schema|contract|breaking|refactor|migrate|architecture|decision|proposal|reject)/i;
-function isKeyDiscussionMessage(msg) {
-  if (msg.stance === "disagree" || msg.stance === "proposal" || msg.kind === "contract" || msg.kind === "bug" || msg.kind === "human_interject") {
-    return true;
-  }
-  return KEY_DECISION_RE.test(msg.content);
-}
 function cleanSnippet(raw, maxLen) {
   const cleaned = raw.replace(/```[\s\S]*?```/g, "[\u4EE3\u7801\u7247\u6BB5]").replace(/[#*`>_]+/g, " ").replace(/\s+/g, " ").trim();
   if (cleaned.length <= maxLen) return cleaned;
@@ -15380,65 +15218,10 @@ var CODEX_PLUGIN_TOOLS = [
 ];
 
 // ts/src/codex-plugin/server.ts
-function summarizeSnapshot(snap) {
-  const { run, agents, tickets, openDecisions, revisions, threads } = snap;
-  const latestRev = revisions.length > 0 ? revisions[revisions.length - 1].revId : 0;
-  const roleMap = {
-    architect: "\u67B6\u6784\u5E08",
-    developer: "\u5F00\u53D1",
-    dev: "\u5F00\u53D1",
-    qa: "\u6D4B\u8BD5 QA",
-    reviewer: "\u5BA1\u67E5"
-  };
-  const stateMap = {
-    Working: "\u8FDB\u884C\u4E2D",
-    Waiting: "\u7B49\u5F85\u534F\u4F5C",
-    Idle: "\u5F85\u547D",
-    Blocked_Human: "\u7B49\u5F85\u62CD\u677F",
-    Done: "\u5DF2\u5B8C\u6210",
-    Error: "\u5F02\u5E38"
-  };
-  const lines = [
-    `### AI Team \u8FDB\u5C55\u7B80\u62A5`,
-    `- **\u76EE\u6807**\uFF1A${run.goal}`,
-    `- **\u5F53\u524D\u8FDB\u5C55**\uFF1A${run.status} \xB7 \u96C6\u6210\u5206\u652F \`${run.integrationBranch}\`\uFF08\u5DF2\u901A\u8FC7\u9A8C\u6536 **${revisions.length}** \u4E2A\u7248\u672C${latestRev > 0 ? `\uFF0C\u6700\u65B0 v${latestRev}` : ""}\uFF09`
-  ];
-  if (agents.length > 0) {
-    lines.push(
-      `- **\u6210\u5458\u6982\u51B5**\uFF1A${agents.map((a) => `${roleMap[a.role] ?? a.role}(${a.moduleId ?? a.agentId})\uFF1A${stateMap[a.state] ?? a.state}`).join("\uFF1B")}`
-    );
-  }
-  if (tickets.length > 0) {
-    const merged = tickets.filter(
-      (t) => t.state === "Merged" || t.state === "Auto_Closed_Stale"
-    ).length;
-    lines.push(`- **\u4EFB\u52A1\u5B8C\u6210\u5EA6**\uFF1A${merged} / ${tickets.length} \u9879\u4EFB\u52A1\u5DF2\u9A8C\u6536\u5408\u5165`);
-  }
-  if (openDecisions.length > 0) {
-    lines.push("", "#### \u7B49\u5F85\u4F60\u62CD\u677F");
-    for (const d of openDecisions) {
-      lines.push(`- **${d.title}**\uFF08\u53EF\u9009\uFF1A${d.options.join(" / ")}\uFF09
-  ${d.summary}`);
-    }
-  }
-  const allMsgs = threads.flatMap((t) => t.messages);
-  const keyMsgs = allMsgs.filter((m) => isKeyDiscussionMessage(m));
-  const routineCount = allMsgs.length - keyMsgs.length;
-  if (keyMsgs.length > 0 || routineCount > 0) {
-    lines.push("", "#### \u5185\u90E8\u8BA8\u8BBA\u8981\u70B9");
-    for (const m of keyMsgs.slice(-5)) {
-      const to = m.recipientId ? ` \u2192 ${m.recipientId}` : "";
-      lines.push(`- **${m.senderId}${to}**\uFF1A${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
-    }
-    if (routineCount > 0) {
-      lines.push(`- *\u53E6\u6709 ${routineCount} \u6761\u5E38\u89C4\u8FDB\u5EA6\u540C\u6B65\u5DF2\u81EA\u52A8\u6982\u62EC\u7701\u7565\uFF08\u53EF\u5728\u534F\u4F5C\u7B80\u62A5\u9762\u677F\u5C55\u5F00\u67E5\u770B\uFF09\u3002*`);
-    }
-  }
-  return lines.join("\n");
-}
 var CodexPluginMcpServer = class {
   configStore;
   orchestrator;
+  tools;
   notify;
   requestClient;
   enableDesktopNotify;
@@ -15447,6 +15230,7 @@ var CodexPluginMcpServer = class {
   constructor(options) {
     this.configStore = options?.configStore ?? new LayeredConfigStore();
     this.orchestrator = options?.orchestrator ?? new TeamOrchestrator({ configStore: this.configStore });
+    this.tools = new ControlToolService(this.orchestrator, this.configStore);
     this.notify = options?.onNotification ?? (() => {
     });
     this.requestClient = options?.requestClient;
@@ -15480,112 +15264,79 @@ var CodexPluginMcpServer = class {
     });
   }
   async handleJsonRpc(msg) {
-    const id = msg.id ?? null;
     const method = String(msg.method ?? "");
+    const id = msg.id ?? null;
     const params = typeof msg.params === "object" && msg.params !== null ? msg.params : {};
-    if (id === null && method.startsWith("notifications/")) {
-      return null;
-    }
     if (method === "initialize") {
       const caps = typeof params.capabilities === "object" && params.capabilities !== null ? params.capabilities : {};
       this.clientSupportsElicitation = Boolean(caps.elicitation);
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
-          capabilities: {
-            tools: { listChanged: false },
-            resources: { listChanged: false }
-          },
-          serverInfo: {
-            name: "harness-team",
-            title: "AI Team \u534F\u4F5C\u5BA4",
-            version: "2.0.0"
-          }
-        }
-      };
+      return jsonRpcResult(id, {
+        protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
+        capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.0.0" }
+      });
     }
-    if (method === "ping") {
-      return { jsonrpc: "2.0", id, result: {} };
-    }
-    if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: CODEX_PLUGIN_TOOLS } };
-    }
-    if (method === "resources/list") {
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          resources: [
-            {
-              uri: CODEX_UI_RESOURCE_URI,
-              name: "AI Team \u534F\u4F5C\u5BA4\u4E0E\u8BBE\u7F6E\u9762\u677F",
-              description: "Interactive Live Collaboration Room, Git Diff inspector, and Role/Model Settings",
-              mimeType: CODEX_UI_MIME_TYPE
-            }
-          ]
-        }
-      };
-    }
-    if (method === "resources/read") {
-      const uri = String(params.uri ?? "");
-      if (uri !== CODEX_UI_RESOURCE_URI) {
-        return {
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32602, message: `Unknown resource URI: ${uri}` }
-        };
-      }
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          contents: [
-            {
-              uri: CODEX_UI_RESOURCE_URI,
-              mimeType: CODEX_UI_MIME_TYPE,
-              text: renderCodexLiveRoomHtml()
-            }
-          ]
-        }
-      };
-    }
-    if (method === "tools/call") {
-      const toolName = String(params.name ?? "");
-      const args = typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {};
-      const meta = typeof params._meta === "object" && params._meta !== null ? params._meta : {};
-      const rawToken = meta.progressToken;
-      const progressToken = typeof rawToken === "string" || typeof rawToken === "number" ? rawToken : void 0;
-      try {
-        const { text, structured } = await this.dispatchTool(toolName, args, progressToken);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text }],
-            structuredContent: structured,
-            isError: false
-          }
-        };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
+    const resp = await dispatchMcpJsonRpc(msg, {
+      serverName: "harness-team",
+      tools: CODEX_PLUGIN_TOOLS,
+      onToolCall: async (toolName, args, callParams) => {
+        const meta = typeof callParams._meta === "object" && callParams._meta !== null ? callParams._meta : {};
+        const rawToken = meta.progressToken;
+        const progressToken = typeof rawToken === "string" || typeof rawToken === "number" ? rawToken : void 0;
+        try {
+          const { text, structured } = await this.dispatchTool(toolName, args, progressToken);
+          return { content: [{ type: "text", text }], structuredContent: structured, isError: false };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
             content: [{ type: "text", text: `Error: ${message}` }],
             structuredContent: { ok: false, error: message },
             isError: true
+          };
+        }
+      },
+      onCustomMethod: async (m, p, reqId) => {
+        if (m === "resources/list") {
+          return jsonRpcResult(reqId, {
+            resources: [
+              {
+                uri: CODEX_UI_RESOURCE_URI,
+                name: "AI Team \u534F\u4F5C\u5BA4\u4E0E\u8BBE\u7F6E\u9762\u677F",
+                description: "Interactive Live Collaboration Room, Git Diff inspector, and Role/Model Settings",
+                mimeType: CODEX_UI_MIME_TYPE
+              }
+            ]
+          });
+        }
+        if (m === "resources/read") {
+          const uri = String(p.uri ?? "");
+          if (uri !== CODEX_UI_RESOURCE_URI) {
+            return jsonRpcError(reqId, -32602, `Unknown resource URI: ${uri}`);
           }
-        };
+          return jsonRpcResult(reqId, {
+            contents: [
+              {
+                uri: CODEX_UI_RESOURCE_URI,
+                mimeType: CODEX_UI_MIME_TYPE,
+                text: renderCodexLiveRoomHtml()
+              }
+            ]
+          });
+        }
+        return void 0;
       }
-    }
-    return {
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` }
-    };
+    });
+    return resp;
+  }
+  async runCheckpointFlow(initialSnap, background, emitNarrated) {
+    return background ? { snapshot: initialSnap, elicitedDecisions: 0, delivered: void 0 } : driveElicitationCheckpoints({
+      orchestrator: this.orchestrator,
+      initialSnapshot: initialSnap,
+      clientSupportsElicitation: this.clientSupportsElicitation,
+      requestClient: this.requestClient,
+      enableDesktopNotify: this.enableDesktopNotify,
+      onProgress: emitNarrated
+    });
   }
   async dispatchTool(toolName, args, progressToken) {
     const narrator = new RunProgressNarrator();
@@ -15608,219 +15359,183 @@ var CodexPluginMcpServer = class {
     }) : () => {
     };
     try {
-      if (toolName === "ai_team_open_room" || toolName === "ai_team_status") {
-        const runId = args.run_id ? String(args.run_id) : void 0;
-        const baseUrl = this.consoleUrl;
-        const settingsUrl = baseUrl ? `${baseUrl}/?tab=settings` : null;
-        const roomUrl = baseUrl ? `${baseUrl}/?tab=room` : null;
-        const urlBanner = settingsUrl ? `
+      switch (toolName) {
+        case "ai_team_open_room":
+        case "ai_team_status": {
+          const baseUrl = this.consoleUrl;
+          const settingsUrl = baseUrl ? `${baseUrl}/?tab=settings` : null;
+          const roomUrl = baseUrl ? `${baseUrl}/?tab=room` : null;
+          const urlBanner = settingsUrl ? `
 
 - **\u53EF\u89C6\u5316\u56E2\u961F\u4E0E\u6A21\u5757\u914D\u7F6E\u9875**: ${settingsUrl}
 - **\u5B9E\u65F6\u534F\u4F5C\u5BA4**: ${roomUrl}` : "";
-        if (!runId && !this.orchestrator.getLatestRunId()) {
+          const snap = this.tools.getStatus(args);
+          if (!snap) {
+            return {
+              text: `AI Team \u56E2\u961F\u914D\u7F6E\u4E0E\u534F\u4F5C\u5BA4\u5DF2\u5C31\u7EEA\uFF0C\u5F53\u524D\u6682\u65E0\u6D3B\u8DC3\u8FD0\u884C\u4EFB\u52A1\u3002${urlBanner}`,
+              structured: {
+                ok: true,
+                active: false,
+                snapshot: null,
+                runs: [],
+                console_url: baseUrl,
+                settings_url: settingsUrl,
+                room_url: roomUrl
+              }
+            };
+          }
           return {
-            text: `AI Team \u56E2\u961F\u914D\u7F6E\u4E0E\u534F\u4F5C\u5BA4\u5DF2\u5C31\u7EEA\uFF0C\u5F53\u524D\u6682\u65E0\u6D3B\u8DC3\u8FD0\u884C\u4EFB\u52A1\u3002${urlBanner}`,
+            text: `${summarizeRunSnapshot(snap)}${urlBanner}`,
             structured: {
               ok: true,
-              active: false,
-              snapshot: null,
-              runs: [],
+              active: true,
+              snapshot: snap,
+              runs: this.orchestrator.listRunIds(),
               console_url: baseUrl,
               settings_url: settingsUrl,
               room_url: roomUrl
             }
           };
         }
-        const snap = this.orchestrator.getSnapshot(runId);
-        return {
-          text: `${summarizeSnapshot(snap)}${urlBanner}`,
-          structured: {
-            ok: true,
-            active: true,
-            snapshot: snap,
-            runs: this.orchestrator.listRunIds(),
-            console_url: baseUrl,
-            settings_url: settingsUrl,
-            room_url: roomUrl
-          }
-        };
-      }
-      if (toolName === "ai_team_list_models") {
-        const cfg = this.configStore.loadGlobalConfig();
-        const catalog = await collectModelCatalog({
-          slots: cfg.slots,
-          probeHttp: Boolean(args.probe_http)
-        });
-        const lines = catalog.entries.map(
-          (e) => `- \`${e.slot_id}\` \u2014 ${e.model_name} (${e.platform}${e.runnable ? "" : ", \u4E0D\u53EF\u6267\u884C"})`
-        );
-        return {
-          text: `### \u53EF\u7528\u6A21\u578B\u5217\u8868 (${catalog.entries.length})
+        case "ai_team_list_models": {
+          const catalog = await this.tools.listModels(args);
+          const entries = catalog.entries;
+          const lines = entries.map(
+            (e) => `- \`${e.slot_id}\` \u2014 ${e.model_name} (${e.platform}${e.runnable ? "" : ", \u4E0D\u53EF\u6267\u884C"})`
+          );
+          return {
+            text: `### \u53EF\u7528\u6A21\u578B\u5217\u8868 (${entries.length})
 ${lines.join("\n")}`,
-          structured: { ok: true, ...catalog }
-        };
-      }
-      if (toolName === "ai_team_get_config") {
-        const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
-        const globalCfg = this.configStore.loadGlobalConfig();
-        const effectiveProfile = this.configStore.loadProfile(repoRoot);
-        const structured = {
-          ok: true,
-          global_path: this.configStore.globalConfigPath,
-          global: globalCfg,
-          effective_profile: effectiveProfile
-        };
-        return { text: JSON.stringify(structured, null, 2), structured };
-      }
-      if (toolName === "ai_team_configure") {
-        const scope = args.scope === "project" ? "project" : "global";
-        const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
-        const patch = {};
-        for (const k of [
-          "roles",
-          "models",
-          "policy",
-          "custom_roles",
-          "custom_api_slots",
-          "mcp_registry",
-          "role_loadouts"
-        ]) {
-          if (args[k] !== void 0) patch[k] = args[k];
+            structured: catalog
+          };
         }
-        const saved = this.configStore.applyPatch(patch, { scope, repoRoot });
-        const effectiveProfile = this.configStore.loadProfile(repoRoot);
-        return {
-          text: `\u5DF2\u66F4\u65B0 AI Team \u914D\u7F6E (scope=${scope})\u3002\u9ED8\u8BA4\u6A21\u578B: \`${effectiveProfile.models.default_slot_id}\`\uFF0C\u9694\u79BB\u6A21\u5F0F: \`${effectiveProfile.policy.isolation_mode}\`\u3002`,
-          structured: { ok: true, scope, global: saved, config: saved, effective_profile: effectiveProfile }
-        };
-      }
-      if (toolName === "ai_team_inventory") {
-        const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
-        const profile = this.configStore.loadProfile(repoRoot);
-        const inv = discoverHostInventory({ repoRoot, registeredMcps: profile.mcp_registry });
-        return {
-          text: `\u53D1\u73B0 ${inv.plugins.length} \u4E2A Codex \u63D2\u4EF6\u3001${inv.skills.length} \u4E2A Skills \u4E0E ${inv.mcpServers.length} \u4E2A MCP \u670D\u52A1\u3002`,
-          structured: { ok: true, ...inv }
-        };
-      }
-      if (toolName === "ai_team_start") {
-        const goal = String(args.goal ?? "").trim();
-        if (!goal) throw new Error("`goal` is required");
-        const repoRoot = path21.resolve(String(args.repo_root ?? process.cwd()));
-        const background = args.background === true;
-        emitNarrated(`\u{1F3D7}\uFE0F \u6B63\u5728\u521D\u59CB\u5316\u9694\u79BB\u5DE5\u4F5C\u533A\u4E0E AI \u56E2\u961F: ${goal}`);
-        const initialSnap = await this.orchestrator.startRun({
-          goal,
-          repoRoot,
-          autoDrain: !background,
-          runInBackground: background,
-          startHttpMcp: true
-        });
-        const flow = background ? { snapshot: initialSnap, elicitedDecisions: 0 } : await driveElicitationCheckpoints({
-          orchestrator: this.orchestrator,
-          initialSnapshot: initialSnap,
-          clientSupportsElicitation: this.clientSupportsElicitation,
-          requestClient: this.requestClient,
-          enableDesktopNotify: this.enableDesktopNotify,
-          onProgress: emitNarrated
-        });
-        const baseUrl = this.consoleUrl;
-        const urlNote = baseUrl ? `
+        case "ai_team_get_config": {
+          const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
+          const structured = {
+            ok: true,
+            global_path: this.configStore.globalConfigPath,
+            global: this.configStore.loadGlobalConfig(),
+            effective_profile: this.configStore.loadProfile(repoRoot)
+          };
+          return { text: JSON.stringify(structured, null, 2), structured };
+        }
+        case "ai_team_configure": {
+          const res = this.tools.configure(args);
+          const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
+          const effectiveProfile = this.configStore.loadProfile(repoRoot);
+          const saved = { profile: res.profile, slots: res.slots };
+          return {
+            text: `\u5DF2\u66F4\u65B0 AI Team \u914D\u7F6E (scope=${String(res.scope)})\u3002\u9ED8\u8BA4\u6A21\u578B: \`${effectiveProfile.models.default_slot_id}\`\uFF0C\u9694\u79BB\u6A21\u5F0F: \`${effectiveProfile.policy.isolation_mode}\`\u3002`,
+            structured: {
+              ok: true,
+              scope: res.scope,
+              global: saved,
+              config: saved,
+              effective_profile: effectiveProfile
+            }
+          };
+        }
+        case "ai_team_inventory": {
+          const inv = this.tools.getInventory(args);
+          const plugins = inv.plugins;
+          const skills = inv.skills;
+          const mcpServers = inv.mcpServers;
+          return {
+            text: `\u53D1\u73B0 ${plugins.length} \u4E2A Codex \u63D2\u4EF6\u3001${skills.length} \u4E2A Skills \u4E0E ${mcpServers.length} \u4E2A MCP \u670D\u52A1\u3002`,
+            structured: inv
+          };
+        }
+        case "ai_team_start": {
+          const goal = String(args.goal ?? "").trim();
+          if (!goal) throw new Error("`goal` is required");
+          const background = args.background === true;
+          emitNarrated(`\u{1F3D7}\uFE0F \u6B63\u5728\u521D\u59CB\u5316\u9694\u79BB\u5DE5\u4F5C\u533A\u4E0E AI \u56E2\u961F: ${goal}`);
+          const initialSnap = await this.orchestrator.startRun({
+            goal,
+            repoRoot: path22.resolve(String(args.repo_root ?? process.cwd())),
+            autoDrain: !background,
+            runInBackground: background,
+            startHttpMcp: true
+          });
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          const baseUrl = this.consoleUrl;
+          const urlNote = baseUrl ? `
 
 - \u5B9E\u65F6\u534F\u4F5C\u5BA4: ${baseUrl}/?tab=room` : "";
-        return {
-          text: `${summarizeSnapshot(flow.snapshot)}${urlNote}`,
-          structured: {
-            ok: true,
-            run_id: flow.snapshot.run.runId,
-            elicited_decisions: flow.elicitedDecisions,
-            delivered: flow.delivered ?? null,
-            console_url: baseUrl,
-            room_url: baseUrl ? `${baseUrl}/?tab=room` : null,
-            snapshot: flow.snapshot
-          }
-        };
-      }
-      if (toolName === "ai_team_decide") {
-        const background = args.background === true;
-        emitNarrated(`\u{1F44D} \u6B63\u5728\u5E94\u7528\u4F60\u7684\u88C1\u51B3 (${String(args.option ?? "")}) \u5E76\u5524\u9192\u56E2\u961F...`);
-        const initialSnap = await this.orchestrator.resolveDecision({
-          runId: args.run_id ? String(args.run_id) : void 0,
-          decisionId: String(args.decision_id ?? ""),
-          chosenOption: String(args.option ?? ""),
-          humanGuidance: args.guidance ? String(args.guidance) : null,
-          autoDrain: !background
-        });
-        const flow = background ? { snapshot: initialSnap, elicitedDecisions: 0 } : await driveElicitationCheckpoints({
-          orchestrator: this.orchestrator,
-          initialSnapshot: initialSnap,
-          clientSupportsElicitation: this.clientSupportsElicitation,
-          requestClient: this.requestClient,
-          enableDesktopNotify: this.enableDesktopNotify,
-          onProgress: emitNarrated
-        });
-        return {
-          text: summarizeSnapshot(flow.snapshot),
-          structured: {
-            ok: true,
-            elicited_decisions: flow.elicitedDecisions,
-            delivered: flow.delivered ?? null,
-            snapshot: flow.snapshot
-          }
-        };
-      }
-      if (toolName === "ai_team_interject") {
-        const snap = await this.orchestrator.interjectHuman({
-          runId: args.run_id ? String(args.run_id) : void 0,
-          threadId: String(args.thread_id ?? ""),
-          content: String(args.content ?? "")
-        });
-        return {
-          text: summarizeSnapshot(snap),
-          structured: { ok: true, snapshot: snap }
-        };
-      }
-      if (toolName === "ai_team_diff") {
-        const rawRev = String(args.revision_id ?? "").trim().replace(/^v/i, "");
-        const revNum = Number(rawRev);
-        if (!Number.isInteger(revNum) || revNum <= 0) {
-          throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
+          return {
+            text: `${summarizeRunSnapshot(flow.snapshot)}${urlNote}`,
+            structured: {
+              ok: true,
+              run_id: flow.snapshot.run.runId,
+              elicited_decisions: flow.elicitedDecisions,
+              delivered: flow.delivered ?? null,
+              console_url: baseUrl,
+              room_url: baseUrl ? `${baseUrl}/?tab=room` : null,
+              snapshot: flow.snapshot
+            }
+          };
         }
-        const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : void 0);
-        const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
-        return {
-          text: `### Revision \`v${revNum}\` Diff
+        case "ai_team_decide": {
+          const background = args.background === true;
+          emitNarrated(`\u{1F44D} \u6B63\u5728\u5E94\u7528\u4F60\u7684\u88C1\u51B3 (${String(args.option ?? "")}) \u5E76\u5524\u9192\u56E2\u961F...`);
+          const initialSnap = await this.orchestrator.resolveDecision({
+            runId: args.run_id ? String(args.run_id) : void 0,
+            decisionId: String(args.decision_id ?? ""),
+            chosenOption: String(args.option ?? ""),
+            humanGuidance: args.guidance ? String(args.guidance) : null,
+            autoDrain: !background
+          });
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          return {
+            text: summarizeRunSnapshot(flow.snapshot),
+            structured: {
+              ok: true,
+              elicited_decisions: flow.elicitedDecisions,
+              delivered: flow.delivered ?? null,
+              snapshot: flow.snapshot
+            }
+          };
+        }
+        case "ai_team_interject": {
+          const snap = await this.tools.interject(args);
+          return { text: summarizeRunSnapshot(snap), structured: { ok: true, snapshot: snap } };
+        }
+        case "ai_team_diff": {
+          const revNum = Number(String(args.revision_id ?? "").trim().replace(/^v/i, ""));
+          if (!Number.isInteger(revNum) || revNum <= 0) {
+            throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
+          }
+          const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : void 0);
+          const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
+          return {
+            text: `### Revision \`v${revNum}\` Diff
 \`\`\`diff
 ${diff || "(empty diff)"}
 \`\`\``,
-          structured: { ok: true, revision_id: `v${revNum}`, rev_id: revNum, diff }
-        };
-      }
-      if (toolName === "ai_team_control") {
-        const action = String(args.action ?? "");
-        const runId = args.run_id ? String(args.run_id) : void 0;
-        let snap;
-        if (action === "pause") snap = await this.orchestrator.pauseRun(runId);
-        else if (action === "resume") snap = await this.orchestrator.resumeRun(runId, true);
-        else if (action === "stop") snap = await this.orchestrator.stopRun(runId);
-        else throw new Error(`Unsupported control action: ${action}`);
-        return {
-          text: summarizeSnapshot(snap),
-          structured: { ok: true, action, snapshot: snap }
-        };
-      }
-      if (toolName === "ai_team_deliver") {
-        const { deliveredSha, snapshot } = await this.orchestrator.deliverToMain(
-          args.run_id ? String(args.run_id) : void 0
-        );
-        return {
-          text: `\u5DF2\u5C06\u96C6\u6210\u5206\u652F\u4EA4\u4ED8\u81F3 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})\u3002
+            structured: { ok: true, revision_id: `v${revNum}`, rev_id: revNum, diff }
+          };
+        }
+        case "ai_team_control": {
+          const { action, snapshot } = await this.tools.controlRun(args);
+          return { text: summarizeRunSnapshot(snapshot), structured: { ok: true, action, snapshot } };
+        }
+        case "ai_team_deliver": {
+          const { deliveredSha, snapshot } = await this.tools.deliver(args);
+          return {
+            text: `\u5DF2\u5C06\u96C6\u6210\u5206\u652F\u4EA4\u4ED8\u81F3 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})\u3002
 
-${summarizeSnapshot(snapshot)}`,
-          structured: { ok: true, delivered_sha: deliveredSha, target_branch: snapshot.run.sourceBranch, snapshot }
-        };
+${summarizeRunSnapshot(snapshot)}`,
+            structured: {
+              ok: true,
+              delivered_sha: deliveredSha,
+              target_branch: snapshot.run.sourceBranch,
+              snapshot
+            }
+          };
+        }
+        default:
+          throw new Error(`Unknown tool: ${toolName}`);
       }
-      throw new Error(`Unknown tool: ${toolName}`);
     } finally {
       unsub();
     }
@@ -15862,10 +15577,8 @@ async function runCodexPluginMcpServer(configDir) {
       try {
         parsed = JSON.parse(trimmed);
       } catch {
-        process.stdout.write(
-          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}
-`
-        );
+        process.stdout.write(`${JSON.stringify(jsonRpcError(null, -32700, "Parse error"))}
+`);
         return;
       }
       const hasId = parsed.id !== void 0 && parsed.id !== null;
@@ -15877,7 +15590,9 @@ async function runCodexPluginMcpServer(configDir) {
           pendingClientReqs.delete(key);
           clearTimeout(pending.timer);
           if (parsed.error && typeof parsed.error === "object") {
-            pending.reject(new Error(String(parsed.error.message ?? "Client error")));
+            pending.reject(
+              new Error(String(parsed.error.message ?? "Client error"))
+            );
           } else {
             pending.resolve(
               typeof parsed.result === "object" && parsed.result !== null ? parsed.result : {}
@@ -15887,16 +15602,12 @@ async function runCodexPluginMcpServer(configDir) {
         return;
       }
       const task = server.handleJsonRpc(parsed).then((resp) => {
-        if (resp) {
-          process.stdout.write(`${JSON.stringify(resp)}
+        if (resp) process.stdout.write(`${JSON.stringify(resp)}
 `);
-        }
       }).catch((err) => {
         if (hasId) {
-          process.stdout.write(
-            `${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32603, message: String(err) } })}
-`
-          );
+          process.stdout.write(`${JSON.stringify(jsonRpcError(parsed.id, -32603, String(err)))}
+`);
         }
       }).finally(() => {
         inflight.delete(task);
@@ -15914,7 +15625,7 @@ async function runCodexPluginMcpServer(configDir) {
   }
   await server.close();
 }
-var isMain = process.argv[1] !== void 0 && path21.resolve(process.argv[1]) === path21.resolve(fileURLToPath(import.meta.url));
+var isMain = process.argv[1] !== void 0 && path22.resolve(process.argv[1]) === path22.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
     process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}

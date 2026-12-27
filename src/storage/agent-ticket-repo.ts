@@ -1,8 +1,8 @@
 /** Agent and Ticket repository operations with optimistic locking and event logging. */
 
+import type { DatabaseSync } from "node:sqlite";
+
 import {
-  OptimisticLockError,
-  RecordNotFoundError,
   redactText,
   type AgentRecord,
   type AgentRole,
@@ -12,7 +12,7 @@ import {
   type TicketState,
 } from "../domain/index.js";
 import { CoreRepository } from "./core-repo.js";
-import { rowToAgent, rowToTicket, utcNowIso, type SqlRow } from "./mappers.js";
+import { rowToAgent, rowToTicket, utcNowIso } from "./mappers.js";
 
 export interface CreateAgentInput {
   agentId: string;
@@ -115,77 +115,67 @@ export class AgentTicketRepository extends CoreRepository {
     return this.getAgent(input.agentId);
   }
 
+  protected getAgentInTx(conn: DatabaseSync, agentId: string): AgentRecord {
+    return this.queryOneOrThrow(
+      "SELECT * FROM agents WHERE agent_id = ?",
+      [agentId],
+      rowToAgent,
+      `Agent not found: ${agentId}`,
+      conn,
+    );
+  }
+
+  protected getTicketInTx(conn: DatabaseSync, ticketId: string): TicketRecord {
+    return this.queryOneOrThrow(
+      "SELECT * FROM tickets WHERE ticket_id = ?",
+      [ticketId],
+      rowToTicket,
+      `Ticket not found: ${ticketId}`,
+      conn,
+    );
+  }
+
   getAgent(agentId: string): AgentRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM agents WHERE agent_id = ?")
-      .get(agentId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Agent not found: ${agentId}`);
-    }
-    return rowToAgent(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM agents WHERE agent_id = ?",
+      [agentId],
+      rowToAgent,
+      `Agent not found: ${agentId}`,
+    );
   }
 
   listAgents(runId: string): AgentRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare("SELECT * FROM agents WHERE run_id = ? ORDER BY agent_id ASC")
-      .all(runId) as SqlRow[];
-    return rows.map(rowToAgent);
+    return this.queryAll(
+      "SELECT * FROM agents WHERE run_id = ? ORDER BY agent_id ASC",
+      [runId],
+      rowToAgent,
+    );
   }
 
   listAgentsWithActiveTurn(runId: string): AgentRecord[] {
-    const rows = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM agents
-         WHERE run_id = ? AND active_run_token IS NOT NULL
-         ORDER BY agent_id ASC`,
-      )
-      .all(runId) as SqlRow[];
-    return rows.map(rowToAgent);
+    return this.queryAll(
+      `SELECT * FROM agents
+       WHERE run_id = ? AND active_run_token IS NOT NULL
+       ORDER BY agent_id ASC`,
+      [runId],
+      rowToAgent,
+    );
   }
 
   updateAgentWorkspace(agentId: string, input: UpdateAgentWorkspaceInput): AgentRecord {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
-      const res =
-        input.expectedVersion !== undefined
-          ? conn
-              .prepare(
-                `UPDATE agents
-                 SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
-                     last_green_sha = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ? AND version = ?`,
-              )
-              .run(
-                input.worktreePath,
-                input.branchName,
-                input.currentRevId,
-                input.lastGreenSha,
-                now,
-                agentId,
-                input.expectedVersion,
-              )
-          : conn
-              .prepare(
-                `UPDATE agents
-                 SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
-                     last_green_sha = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ?`,
-              )
-              .run(
-                input.worktreePath,
-                input.branchName,
-                input.currentRevId,
-                input.lastGreenSha,
-                now,
-                agentId,
-              );
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Agent version conflict: ${agentId}`);
-      }
+      const agent = this.getAgentInTx(conn, agentId);
+      this.runVersionedUpdate(
+        conn,
+        `UPDATE agents
+         SET worktree_path = ?, branch_name = ?, current_rev_id = ?,
+             last_green_sha = ?, version = version + 1, updated_at = ?
+         WHERE agent_id = ?`,
+        [input.worktreePath, input.branchName, input.currentRevId, input.lastGreenSha, now, agentId],
+        input.expectedVersion,
+        `Agent version conflict: ${agentId}`,
+      );
       this.appendEventInTx(conn, {
         runId: agent.runId,
         eventType: "AgentWorkspaceUpdated",
@@ -201,27 +191,17 @@ export class AgentTicketRepository extends CoreRepository {
 
   setAgentTurnState(agentId: string, input: SetAgentTurnStateInput): AgentRecord {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
-      const res =
-        input.expectedVersion !== undefined
-          ? conn
-              .prepare(
-                `UPDATE agents
-                 SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ? AND version = ?`,
-              )
-              .run(input.state, input.activeRunToken, now, agentId, input.expectedVersion)
-          : conn
-              .prepare(
-                `UPDATE agents
-                 SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
-                 WHERE agent_id = ?`,
-              )
-              .run(input.state, input.activeRunToken, now, agentId);
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Agent version conflict: ${agentId}`);
-      }
+      const agent = this.getAgentInTx(conn, agentId);
+      this.runVersionedUpdate(
+        conn,
+        `UPDATE agents
+         SET state = ?, active_run_token = ?, version = version + 1, updated_at = ?
+         WHERE agent_id = ?`,
+        [input.state, input.activeRunToken, now, agentId],
+        input.expectedVersion,
+        `Agent version conflict: ${agentId}`,
+      );
       this.appendEventInTx(conn, {
         runId: agent.runId,
         eventType: "AgentStateChanged",
@@ -240,8 +220,8 @@ export class AgentTicketRepository extends CoreRepository {
     actor = "scheduler",
   ): AgentRecord {
     const now = utcNowIso();
-    const agent = this.getAgent(agentId);
     this.db.immediateTransaction((conn) => {
+      const agent = this.getAgentInTx(conn, agentId);
       conn
         .prepare(
           `UPDATE agents
@@ -306,73 +286,89 @@ export class AgentTicketRepository extends CoreRepository {
   }
 
   getTicket(ticketId: string): TicketRecord {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM tickets WHERE ticket_id = ?")
-      .get(ticketId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Ticket not found: ${ticketId}`);
-    }
-    return rowToTicket(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM tickets WHERE ticket_id = ?",
+      [ticketId],
+      rowToTicket,
+      `Ticket not found: ${ticketId}`,
+    );
   }
 
   listTickets(runId: string, assigneeAgentId?: string): TicketRecord[] {
-    const conn = this.db.requireConn();
-    const rows =
-      assigneeAgentId !== undefined
-        ? (conn
-            .prepare(
-              `SELECT * FROM tickets
-               WHERE run_id = ? AND assignee_agent_id = ?
-               ORDER BY created_at ASC`,
-            )
-            .all(runId, assigneeAgentId) as SqlRow[])
-        : (conn
-            .prepare("SELECT * FROM tickets WHERE run_id = ? ORDER BY created_at ASC")
-            .all(runId) as SqlRow[]);
-    return rows.map(rowToTicket);
+    return assigneeAgentId !== undefined
+      ? this.queryAll(
+          `SELECT * FROM tickets
+           WHERE run_id = ? AND assignee_agent_id = ?
+           ORDER BY created_at ASC`,
+          [runId, assigneeAgentId],
+          rowToTicket,
+        )
+      : this.queryAll(
+          "SELECT * FROM tickets WHERE run_id = ? ORDER BY created_at ASC",
+          [runId],
+          rowToTicket,
+        );
   }
 
   updateTicketState(ticketId: string, input: UpdateTicketStateInput): TicketRecord {
     const now = utcNowIso();
-    const ticket = this.getTicket(ticketId);
-    const newFails = input.resetFails
-      ? 0
-      : ticket.consecutiveFails + (input.incrementFails ? 1 : 0);
-    const safeLog =
-      input.failureLog !== undefined && input.failureLog !== null
-        ? redactText(input.failureLog)
-        : ticket.lastFailureLog;
-    const newSha = input.candidateSha !== undefined ? input.candidateSha : ticket.candidateSha;
-
     this.db.immediateTransaction((conn) => {
-      const res =
-        input.expectedVersion !== undefined
-          ? conn
-              .prepare(
-                `UPDATE tickets
-                 SET state = ?, candidate_sha = ?, consecutive_fails = ?,
-                     last_failure_log = ?, version = version + 1, updated_at = ?
-                 WHERE ticket_id = ? AND version = ?`,
-              )
-              .run(input.state, newSha, newFails, safeLog, now, ticketId, input.expectedVersion)
-          : conn
-              .prepare(
-                `UPDATE tickets
-                 SET state = ?, candidate_sha = ?, consecutive_fails = ?,
-                     last_failure_log = ?, version = version + 1, updated_at = ?
-                 WHERE ticket_id = ?`,
-              )
-              .run(input.state, newSha, newFails, safeLog, now, ticketId);
-      if (res.changes === 0) {
-        throw new OptimisticLockError(`Ticket version conflict: ${ticketId}`);
-      }
+      const ticket = this.getTicketInTx(conn, ticketId);
+      const newFails = input.resetFails
+        ? 0
+        : ticket.consecutiveFails + (input.incrementFails ? 1 : 0);
+      const safeLog =
+        input.failureLog !== undefined && input.failureLog !== null
+          ? redactText(input.failureLog)
+          : ticket.lastFailureLog;
+      const newSha = input.candidateSha !== undefined ? input.candidateSha : ticket.candidateSha;
+      this.runVersionedUpdate(
+        conn,
+        `UPDATE tickets
+         SET state = ?, candidate_sha = ?, consecutive_fails = ?,
+             last_failure_log = ?, version = version + 1, updated_at = ?
+         WHERE ticket_id = ?`,
+        [input.state, newSha, newFails, safeLog, now, ticketId],
+        input.expectedVersion,
+        `Ticket version conflict: ${ticketId}`,
+      );
       this.appendEventInTx(conn, {
         runId: ticket.runId,
         eventType: "TicketStateChanged",
         actor: input.actor ?? "system",
         agentId: ticket.assigneeAgentId,
         payload: { ticket_id: ticketId, state: input.state, consecutive_fails: newFails },
+        createdAt: now,
+      });
+    });
+    return this.getTicket(ticketId);
+  }
+
+  updateTicketHumanGuidance(
+    ticketId: string,
+    humanGuidance: string,
+    state: TicketState,
+    resetFails = false,
+    actor = "human",
+  ): TicketRecord {
+    const now = utcNowIso();
+    this.db.immediateTransaction((conn) => {
+      const ticket = this.getTicketInTx(conn, ticketId);
+      const newFails = resetFails ? 0 : ticket.consecutiveFails;
+      conn
+        .prepare(
+          `UPDATE tickets
+           SET state = ?, human_guidance = ?, consecutive_fails = ?,
+               version = version + 1, updated_at = ?
+           WHERE ticket_id = ?`,
+        )
+        .run(state, redactText(humanGuidance), newFails, now, ticketId);
+      this.appendEventInTx(conn, {
+        runId: ticket.runId,
+        eventType: "TicketHumanGuidanceInjected",
+        actor,
+        agentId: ticket.assigneeAgentId,
+        payload: { ticket_id: ticketId, state, reset_fails: resetFails },
         createdAt: now,
       });
     });

@@ -16,6 +16,10 @@ import {
 } from "../domain/index.js";
 import { RUNTIME_DIR_NAME } from "../git-plane/index.js";
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
 function deepMergeProfile(
   base: Record<string, unknown>,
   override: Record<string, unknown>,
@@ -23,21 +27,10 @@ function deepMergeProfile(
   const merged: Record<string, unknown> = { ...base };
   for (const [key, val] of Object.entries(override)) {
     if (key === "$schema") continue;
-    if (
-      val !== null &&
-      typeof val === "object" &&
-      !Array.isArray(val) &&
-      merged[key] !== null &&
-      typeof merged[key] === "object" &&
-      !Array.isArray(merged[key])
-    ) {
-      merged[key] = {
-        ...(merged[key] as Record<string, unknown>),
-        ...(val as Record<string, unknown>),
-      };
-    } else {
-      merged[key] = val;
-    }
+    merged[key] =
+      isPlainObject(val) && isPlainObject(merged[key])
+        ? deepMergeProfile(merged[key], val)
+        : val;
   }
   return merged;
 }
@@ -87,20 +80,19 @@ export class LayeredConfigStore {
     return normalized;
   }
 
-  loadProfile(repoRoot?: string): TeamProfile {
-    const globalProfile = this.loadGlobalConfig().profile;
+  private mergeProjectProfile(globalProfile: TeamProfile, repoRoot?: string): TeamProfile {
     if (!repoRoot) return globalProfile;
     const projPath = this.profilePath(repoRoot);
     if (!fs.existsSync(projPath)) return globalProfile;
     const raw = JSON.parse(fs.readFileSync(projPath, "utf8")) as unknown;
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-      throw new Error(`Expected JSON object in ${projPath}`);
-    }
-    const merged = deepMergeProfile(
-      globalProfile as unknown as Record<string, unknown>,
-      raw as Record<string, unknown>,
+    if (!isPlainObject(raw)) throw new Error(`Expected JSON object in ${projPath}`);
+    return TeamProfileSchema.parse(
+      deepMergeProfile(globalProfile as unknown as Record<string, unknown>, raw),
     );
-    return TeamProfileSchema.parse(merged);
+  }
+
+  loadProfile(repoRoot?: string): TeamProfile {
+    return this.mergeProjectProfile(this.loadGlobalConfig().profile, repoRoot);
   }
 
   saveProfile(repoRoot: string, profile: TeamProfile): TeamProfile {
@@ -161,9 +153,9 @@ export class LayeredConfigStore {
     slots: ExecutorSlot[];
     snapshotJson: string;
   } {
-    const profile = this.loadProfile(repoRoot);
-    const slots = this.loadGlobalConfig().slots;
-    const snapshotJson = redactText(JSON.stringify({ profile, slots }));
-    return { profile, slots, snapshotJson };
+    const globalCfg = this.loadGlobalConfig();
+    const profile = this.mergeProjectProfile(globalCfg.profile, repoRoot);
+    const snapshotJson = redactText(JSON.stringify({ profile, slots: globalCfg.slots }));
+    return { profile, slots: globalCfg.slots, snapshotJson };
   }
 }

@@ -13,39 +13,9 @@ import { CodexCliAdapter } from "./codex-cli.js";
 import { DeepSeekHarnessAdapter } from "./deepseek-harness.js";
 import { MockAdapter } from "./mock-adapter.js";
 import { OpenAICompatibleAdapter } from "./openai-compatible.js";
+import { parseDynamicSlotId, type ParsedDynamicSlot } from "./shared.js";
 
-export interface ParsedDynamicSlot {
-  readonly platform: string;
-  readonly providerId: string;
-  readonly modelId: string;
-}
-
-/** Parse dynamic `<prefix>:<provider>/<model>` slot IDs (supports both short `dsh:`/`openai:` and full names). */
-export function parseDynamicSlotId(slotId: string): ParsedDynamicSlot | null {
-  const colonIdx = slotId.indexOf(":");
-  if (colonIdx <= 0) return null;
-  const rawPrefix = slotId.slice(0, colonIdx).trim();
-  const rest = slotId.slice(colonIdx + 1).trim();
-  const slashIdx = rest.indexOf("/");
-  if (slashIdx <= 0) return null;
-  const providerId = rest.slice(0, slashIdx).trim();
-  const modelId = rest.slice(slashIdx + 1).trim();
-  if (!rawPrefix || !providerId || !modelId) return null;
-
-  const prefixMap: Record<string, string> = {
-    dsh: "deepseek_harness",
-    deepseek_harness: "deepseek_harness",
-    openai: "openai_compatible",
-    openai_compatible: "openai_compatible",
-    claude: "claude_code",
-    claude_code: "claude_code",
-    codex: "codex_cli",
-    codex_cli: "codex_cli",
-  };
-  const platform = prefixMap[rawPrefix];
-  if (!platform) return null;
-  return { platform, providerId, modelId };
-}
+export { parseDynamicSlotId, type ParsedDynamicSlot };
 
 export function buildAdapterForSlot(slot: ExecutorSlot, mcpCaller: McpToolCaller): HarnessAdapter {
   if (slot.kind === "mock") {

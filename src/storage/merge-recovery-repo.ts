@@ -1,14 +1,16 @@
 /** Serialized merge queue and crash recovery reconciliation repository operations. */
 
+import type { DatabaseSync } from "node:sqlite";
+
 import {
-  RecordNotFoundError,
   redactText,
   type AgentRecord,
+  type CompleteMergeInput,
   type MergeQueueEntry,
   type RevisionRecord,
 } from "../domain/index.js";
 import { AgentTicketRepository } from "./agent-ticket-repo.js";
-import { rowToMergeEntry, utcNowIso, type SqlRow } from "./mappers.js";
+import { rowToAgent, rowToMergeEntry, utcNowIso, type SqlRow } from "./mappers.js";
 
 export interface EnqueueMergeInput {
   runId: string;
@@ -22,18 +24,7 @@ export interface EnqueueMergeInput {
   actor?: string;
 }
 
-export interface CompleteMergeSuccessInput {
-  queueId: number;
-  mergedSha: string;
-  parentSha: string | null;
-  summary: string;
-  rationale?: string;
-  moduleId?: string | null;
-  fixedBugIds?: readonly string[];
-  filesChanged?: readonly string[];
-  diffStat?: string;
-  actor?: string;
-}
+export type CompleteMergeSuccessInput = CompleteMergeInput;
 
 export class MergeRecoveryRepository extends AgentTicketRepository {
   enqueueMerge(input: EnqueueMergeInput): MergeQueueEntry {
@@ -75,26 +66,22 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
   }
 
   getMergeEntry(queueId: number): MergeQueueEntry {
-    const row = this.db
-      .requireConn()
-      .prepare("SELECT * FROM merge_queue WHERE queue_id = ?")
-      .get(queueId) as SqlRow | undefined;
-    if (!row) {
-      throw new RecordNotFoundError(`Merge queue entry not found: ${queueId}`);
-    }
-    return rowToMergeEntry(row);
+    return this.queryOneOrThrow(
+      "SELECT * FROM merge_queue WHERE queue_id = ?",
+      [queueId],
+      rowToMergeEntry,
+      `Merge queue entry not found: ${queueId}`,
+    );
   }
 
   listInFlightMerges(runId: string): MergeQueueEntry[] {
-    const rows = this.db
-      .requireConn()
-      .prepare(
-        `SELECT * FROM merge_queue
-         WHERE run_id = ? AND status IN ('verifying', 'merging')
-         ORDER BY queue_id ASC`,
-      )
-      .all(runId) as SqlRow[];
-    return rows.map(rowToMergeEntry);
+    return this.queryAll(
+      `SELECT * FROM merge_queue
+       WHERE run_id = ? AND status IN ('verifying', 'merging')
+       ORDER BY queue_id ASC`,
+      [runId],
+      rowToMergeEntry,
+    );
   }
 
   /** Atomically claim the head queued merge item (`queued -> verifying`). */
@@ -145,10 +132,20 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
     return claimedId === null ? null : this.getMergeEntry(claimedId);
   }
 
+  private getMergeEntryInTx(conn: DatabaseSync, queueId: number): MergeQueueEntry {
+    return this.queryOneOrThrow(
+      "SELECT * FROM merge_queue WHERE queue_id = ?",
+      [queueId],
+      rowToMergeEntry,
+      `Merge queue entry not found: ${queueId}`,
+      conn,
+    );
+  }
+
   markMergeMerging(queueId: number, actor = "merge_gate"): void {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn.prepare("UPDATE merge_queue SET status = 'merging' WHERE queue_id = ?").run(queueId);
       this.appendEventInTx(conn, {
         runId: entry.runId,
@@ -163,34 +160,27 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
 
   /** Atomically record revision, mark ticket Merged, mark queue merged, and log event. */
   completeMergeSuccess(input: CompleteMergeSuccessInput): RevisionRecord {
-    const entry = this.getMergeEntry(input.queueId);
     const now = utcNowIso();
     const revId = this.db.immediateTransaction((conn) => {
-      const revRes = conn
-        .prepare(
-          `INSERT INTO revisions (
-            run_id, git_sha, parent_sha, contract_epoch, source_ticket_id,
-            source_agent_id, module_id, summary, rationale,
-            fixed_bug_ids_json, files_changed_json, diff_stat, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          entry.runId,
-          input.mergedSha,
-          input.parentSha,
-          entry.contractEpoch,
-          entry.ticketId,
-          entry.agentId,
-          input.moduleId ?? null,
-          input.summary,
-          input.rationale ?? "",
-          JSON.stringify([...(input.fixedBugIds ?? [])]),
-          JSON.stringify([...(input.filesChanged ?? [])]),
-          input.diffStat ?? "",
-          now,
-        );
-      const id = Number(revRes.lastInsertRowid);
-
+      const entry = this.getMergeEntryInTx(conn, input.queueId);
+      const id = this.insertRevisionInTx(
+        conn,
+        {
+          runId: entry.runId,
+          gitSha: input.mergedSha,
+          parentSha: input.parentSha,
+          contractEpoch: entry.contractEpoch,
+          sourceTicketId: entry.ticketId,
+          sourceAgentId: entry.agentId,
+          moduleId: input.moduleId ?? null,
+          summary: input.summary,
+          rationale: input.rationale,
+          fixedBugIds: input.fixedBugIds,
+          filesChanged: input.filesChanged,
+          diffStat: input.diffStat,
+        },
+        now,
+      );
       conn
         .prepare(
           `UPDATE merge_queue
@@ -225,10 +215,10 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
   }
 
   markMergeRejected(queueId: number, error: string, actor = "merge_gate"): void {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     const safeErr = redactText(error);
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn
         .prepare(
           `UPDATE merge_queue
@@ -256,9 +246,9 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
   }
 
   markMergeStale(queueId: number, reason: string, actor = "merge_gate"): void {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn
         .prepare(
           `UPDATE merge_queue
@@ -285,9 +275,9 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
   }
 
   requeueMerge(queueId: number, reason: string, actor = "merge_gate"): void {
-    const entry = this.getMergeEntry(queueId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const entry = this.getMergeEntryInTx(conn, queueId);
       conn
         .prepare(
           `UPDATE merge_queue
@@ -312,9 +302,9 @@ export class MergeRecoveryRepository extends AgentTicketRepository {
     resetSha: string | null,
     actor = "recovery",
   ): AgentRecord {
-    const agent = this.getAgent(agentId);
     const now = utcNowIso();
     this.db.immediateTransaction((conn) => {
+      const agent = this.getAgentInTx(conn, agentId);
       conn
         .prepare(
           `UPDATE agents

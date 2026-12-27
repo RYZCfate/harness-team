@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { ZodError } from "zod";
 
 import { AiTeamError, UnauthorizedTokenError } from "../domain/index.js";
+import { dispatchMcpJsonRpc, jsonRpcError } from "./jsonrpc.js";
 import { MCP_TOOL_DEFINITIONS } from "./schemas.js";
 import type { McpCollaborationServer } from "./server.js";
 
@@ -103,11 +104,7 @@ export class McpHttpBridge {
       return;
     }
 
-    const authHdr = req.headers.authorization ?? "";
-    let token = authHdr.startsWith("Bearer ") ? authHdr.slice("Bearer ".length).trim() : "";
-    if (!token) {
-      token = url.searchParams.get("token")?.trim() ?? "";
-    }
+    const token = (req.headers.authorization ?? "").trim() || (url.searchParams.get("token")?.trim() ?? "");
 
     try {
       this.mcpServer.tokens.resolve(token);
@@ -121,108 +118,47 @@ export class McpHttpBridge {
 
     let payload: Record<string, unknown>;
     try {
-      const raw = await readRequestBody(req);
-      const parsed = JSON.parse(raw) as unknown;
+      const parsed = JSON.parse(await readRequestBody(req)) as unknown;
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        sendJson(res, 400, {
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32700, message: "Invalid JSON payload" },
-        });
-        return;
+        throw new Error("not-object");
       }
       payload = parsed as Record<string, unknown>;
     } catch {
-      sendJson(res, 400, {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: "Invalid JSON payload" },
-      });
+      sendJson(res, 400, jsonRpcError(null, -32700, "Invalid JSON payload"));
       return;
     }
 
-    const method = String(payload.method ?? "");
     const reqId = payload.id ?? null;
-    const params =
-      typeof payload.params === "object" && payload.params !== null
-        ? (payload.params as Record<string, unknown>)
-        : {};
-
-    if (reqId === null && method.startsWith("notifications/")) {
-      res.writeHead(202);
-      res.end();
-      return;
-    }
-
-    if (method === "initialize") {
-      const proto = String(params.protocolVersion ?? "2025-03-26");
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: reqId,
-        result: {
-          protocolVersion: proto,
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "ai-team-collaboration", version: "2.0.0" },
+    try {
+      const reply = await dispatchMcpJsonRpc(payload, {
+        serverName: "ai-team-collaboration",
+        tools: MCP_TOOL_DEFINITIONS,
+        onToolCall: async (toolName, args) => {
+          try {
+            const resp = await this.mcpServer.callTool(token, toolName, args);
+            return {
+              content: [{ type: "text", text: JSON.stringify(resp) }],
+              isError: !resp.ok,
+            };
+          } catch (err) {
+            if (err instanceof ZodError || err instanceof AiTeamError) {
+              return {
+                content: [{ type: "text", text: JSON.stringify({ ok: false, error: err.message }) }],
+                isError: true,
+              };
+            }
+            throw err;
+          }
         },
       });
-      return;
-    }
-
-    if (method === "ping") {
-      sendJson(res, 200, { jsonrpc: "2.0", id: reqId, result: {} });
-      return;
-    }
-
-    if (method === "tools/list") {
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: reqId,
-        result: { tools: MCP_TOOL_DEFINITIONS },
-      });
-      return;
-    }
-
-    if (method === "tools/call") {
-      const toolName = String(params.name ?? "");
-      const args =
-        typeof params.arguments === "object" && params.arguments !== null
-          ? (params.arguments as Record<string, unknown>)
-          : {};
-      try {
-        const resp = await this.mcpServer.callTool(token, toolName, args);
-        sendJson(res, 200, {
-          jsonrpc: "2.0",
-          id: reqId,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(resp) }],
-            isError: !resp.ok,
-          },
-        });
-      } catch (err) {
-        if (err instanceof ZodError || err instanceof AiTeamError) {
-          sendJson(res, 200, {
-            jsonrpc: "2.0",
-            id: reqId,
-            result: {
-              content: [{ type: "text", text: JSON.stringify({ ok: false, error: err.message }) }],
-              isError: true,
-            },
-          });
-          return;
-        }
-        sendJson(res, 500, {
-          jsonrpc: "2.0",
-          id: reqId,
-          error: { code: -32603, message: String(err) },
-        });
+      if (reply === null) {
+        res.writeHead(202);
+        res.end();
+        return;
       }
-      return;
+      sendJson(res, 200, reply);
+    } catch (err) {
+      sendJson(res, 500, jsonRpcError(reqId, -32603, String(err)));
     }
-
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: reqId,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    });
   }
 }

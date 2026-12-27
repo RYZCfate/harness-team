@@ -1,12 +1,12 @@
 /** Standard HarnessAdapter for OpenAI Codex CLI (`codex exec --json` + `resume`). */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import readline from "node:readline";
 
 import {
   redactText,
   renderWakeupPrompt,
-  resolvePortableSpawn,
+  resolveSecretEnvRefs,
   type AdapterCapabilities,
   type HarnessCliSlot,
   type NormalizedEvent,
@@ -15,7 +15,7 @@ import {
 } from "../domain/index.js";
 import type { HarnessAdapter } from "./base.js";
 import { buildCodexExecArgs, normalizeCodexJsonEvent } from "./codex-cli-args.js";
-import { resolveSecretEnvRefs } from "./deepseek-harness.js";
+import { probeCliHealthcheck, spawnPortable } from "./shared.js";
 
 export { buildCodexExecArgs, normalizeCodexJsonEvent } from "./codex-cli-args.js";
 export type { CodexExecArgsOptions } from "./codex-cli-args.js";
@@ -69,15 +69,9 @@ export class CodexCliAdapter implements HarnessAdapter {
       extraArgs: this.slot.extra_args,
     });
 
-    const spawnSpec = resolvePortableSpawn(this.slot.command, codexArgs);
-    const secretOverlay = resolveSecretEnvRefs(this.slot.env_refs);
-    const child = spawn(spawnSpec.command, [...spawnSpec.args], {
+    const child = spawnPortable(this.slot.command, codexArgs, {
       cwd: worktree,
-      env: { ...process.env, ...spawnSpec.envOverlay, ...secretOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
-      stdio: ["pipe", "pipe", "pipe"],
+      envOverlay: resolveSecretEnvRefs(this.slot.env_refs),
     });
     this.activeProcesses.set(ctx.turnToken, child);
 
@@ -175,27 +169,6 @@ export class CodexCliAdapter implements HarnessAdapter {
   }
 
   async healthcheck(): Promise<boolean> {
-    const spec = resolvePortableSpawn(this.slot.command, ["--version"]);
-    return new Promise<boolean>((resolve) => {
-      const child = spawn(spec.command, [...spec.args], {
-        env: { ...process.env, ...spec.envOverlay },
-        shell: false,
-        windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: "ignore",
-      });
-      const timer = setTimeout(() => {
-        child.kill();
-        resolve(false);
-      }, 5000);
-      child.once("error", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-      child.once("close", (code) => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
-    });
+    return probeCliHealthcheck(this.slot.command, 5_000);
   }
 }

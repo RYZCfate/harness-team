@@ -12,6 +12,7 @@
 import {
   redactText,
   renderWakeupPrompt,
+  resolveSecretEnvRefs,
   type AdapterCapabilities,
   type HarnessCliSlot,
   type NormalizedEvent,
@@ -26,7 +27,6 @@ import {
   evaluateCommandApproval,
   evaluateFileChangeApproval,
 } from "./codex-approval-guard.js";
-import { resolveSecretEnvRefs } from "./deepseek-harness.js";
 
 interface ActiveTurnState {
   readonly runId: string;
@@ -296,27 +296,25 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       disabledHostPlugins: policy.disabledHostPlugins,
     });
 
+    const baseThreadParams = {
+      cwd: worktree,
+      model: this.slot.model,
+      sandbox,
+      approvalPolicy: "on-request",
+      config: configOverlay,
+    };
+
     let threadId = existingThreadId;
     try {
       if (isResume && existingThreadId) {
         const res = await this.client.request("thread/resume", {
+          ...baseThreadParams,
           threadId: existingThreadId,
-          cwd: worktree,
-          model: this.slot.model,
-          sandbox,
-          approvalPolicy: "on-request",
-          config: configOverlay,
         });
         const t = res.thread as Record<string, unknown> | undefined;
         threadId = typeof t?.id === "string" ? t.id : existingThreadId;
       } else {
-        const res = await this.client.request("thread/start", {
-          cwd: worktree,
-          model: this.slot.model,
-          sandbox,
-          approvalPolicy: "on-request",
-          config: configOverlay,
-        });
+        const res = await this.client.request("thread/start", baseThreadParams);
         const t = res.thread as Record<string, unknown> | undefined;
         if (!t || typeof t.id !== "string") {
           throw new Error("thread/start returned no thread.id");

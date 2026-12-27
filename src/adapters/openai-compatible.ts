@@ -4,10 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
-  matchesScopePattern,
+  COLLABORATION_MCP_TOOL_NAMES,
+  isLoopbackUrl,
   normalizePosixRelpath,
   redactText,
   renderWakeupPrompt,
+  resolveSecretEnvRef,
   type AdapterCapabilities,
   type NormalizedEvent,
   type OpenAICompatibleSlot,
@@ -15,22 +17,9 @@ import {
   type WakeupContextPack,
 } from "../domain/index.js";
 import type { HarnessAdapter, McpToolCaller } from "./base.js";
+import { evaluateFileChangeApproval } from "./codex-approval-guard.js";
 
-const MCP_TOOL_NAMES = new Set<string>([
-  "propose_plan",
-  "delegate",
-  "ask",
-  "reply",
-  "submit_work",
-  "request_review",
-  "submit_review",
-  "report_bug",
-  "propose_contract_change",
-  "run_verification",
-  "signoff_qa",
-  "write_handoff",
-  "escalate_to_human",
-]);
+const MCP_TOOL_NAMES = new Set<string>(COLLABORATION_MCP_TOOL_NAMES);
 
 function buildToolSpecs(): Record<string, unknown>[] {
   const specs: Record<string, unknown>[] = [
@@ -106,17 +95,13 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
 
   private resolveApiKey(): string {
     const ref = this.slot.api_key_ref;
-    if (ref.startsWith("env:")) {
-      const varName = ref.slice("env:".length);
-      const val = this.sourceEnv[varName];
-      if (val) return val;
-      const host = new URL(this.slot.base_url).hostname.toLowerCase();
-      if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
-        return "local-no-key";
-      }
-      throw new Error(`Env var "${varName}" is not set for slot "${this.slot.slot_id}"`);
+    if (!ref.startsWith("env:")) {
+      throw new Error(`Unsupported SecretRef scheme for runtime resolution: "${ref}"`);
     }
-    throw new Error(`Unsupported SecretRef scheme for runtime resolution: "${ref}"`);
+    const val = resolveSecretEnvRef(ref, this.sourceEnv);
+    if (val) return val;
+    if (isLoopbackUrl(this.slot.base_url)) return "local-no-key";
+    throw new Error(`Env var "${ref.slice("env:".length)}" is not set for slot "${this.slot.slot_id}"`);
   }
 
   private execWorkspaceTool(
@@ -140,9 +125,8 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
       };
     }
 
-    const inScope = policy.writeScope.some((pat) => matchesScopePattern(rel, pat));
-    const isFrozen = policy.frozenPaths.some((pat) => matchesScopePattern(rel, pat));
-    if (!inScope || isFrozen) {
+    const verdict = evaluateFileChangeApproval([rel], { ...policy, worktreeRoot: wtResolved });
+    if (verdict.decision === "decline") {
       throw new Error(`Write denied outside write_scope or frozen path: ${rel}`);
     }
 

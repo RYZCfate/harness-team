@@ -2,19 +2,13 @@
 
 import type {
   AdapterCapabilities,
-  McpToolResponse,
+  McpToolCaller,
   NormalizedEvent,
   SecurityPolicy,
   WakeupContextPack,
 } from "../domain/index.js";
 
-export interface McpToolCaller {
-  callTool(
-    turnToken: string,
-    toolName: string,
-    argumentsObj: Readonly<Record<string, unknown>>,
-  ): Promise<McpToolResponse>;
-}
+export type { McpToolCaller };
 
 export interface HarnessAdapter {
   readonly capabilities: AdapterCapabilities;

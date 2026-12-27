@@ -1,6 +1,6 @@
 /** Standard HarnessAdapter for DeepSeek Harness (`dsh`) with `--session-id` incremental resume. */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +9,7 @@ import readline from "node:readline";
 import {
   redactText,
   renderWakeupPrompt,
-  resolvePortableSpawn,
+  resolveSecretEnvRefs,
   type AdapterCapabilities,
   type ExternalMcpServerConfig,
   type HarnessCliSlot,
@@ -19,6 +19,7 @@ import {
   type WakeupContextPack,
 } from "../domain/index.js";
 import type { HarnessAdapter } from "./base.js";
+import { probeCliHealthcheck, resolveMcpServerEntries, spawnPortable } from "./shared.js";
 
 const DISABLED_NATIVE_SUBAGENT_IDS: readonly string[] = [
   "subagent",
@@ -33,23 +34,7 @@ const DISABLED_NATIVE_SUBAGENT_IDS: readonly string[] = [
   "tool-workflow",
 ];
 
-/** Resolve `env:VAR_NAME` references from host environment into a subprocess env overlay. */
-export function resolveSecretEnvRefs(
-  envRefs: Readonly<Record<string, string>>,
-  sourceEnv: NodeJS.ProcessEnv = process.env,
-): Record<string, string> {
-  const resolved: Record<string, string> = {};
-  for (const [targetVar, ref] of Object.entries(envRefs)) {
-    if (ref.startsWith("env:")) {
-      const srcVar = ref.slice("env:".length);
-      const val = sourceEnv[srcVar];
-      if (val) {
-        resolved[targetVar] = val;
-      }
-    }
-  }
-  return resolved;
-}
+export { resolveSecretEnvRefs };
 
 export interface DshPatchOptions {
   model: string;
@@ -105,11 +90,14 @@ export function buildDshPatchYaml(options: DshPatchOptions): string {
     }
   }
 
-  const hasBusMcp =
-    options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://");
-  const extraMcps = options.extraMcpServers ?? [];
+  const mcpEntries = resolveMcpServerEntries({
+    mcpEndpoint: options.mcpEndpoint,
+    turnToken: options.turnToken,
+    extraMcpServers: options.extraMcpServers,
+    sourceEnv: options.sourceEnv,
+  });
 
-  if (hasBusMcp || extraMcps.length > 0) {
+  if (mcpEntries.length > 0) {
     lines.push(
       "- insert:",
       "    - id: mcp-manager",
@@ -119,40 +107,23 @@ export function buildDshPatchYaml(options: DshPatchOptions): string {
       "      config:",
       "        servers:",
     );
-    if (hasBusMcp) {
-      lines.push(
-        "          ai_team:",
-        "            transport: streamable-http",
-        `            url: "${options.mcpEndpoint}"`,
-        "            headers:",
-        `              Authorization: "Bearer ${options.turnToken}"`,
-      );
-    }
-    for (const srv of extraMcps) {
-      lines.push(`          ${srv.server_id}:`);
-      if (srv.transport === "stdio") {
-        lines.push("            transport: stdio");
-        lines.push(`            command: ${JSON.stringify(srv.command ?? "")}`);
-        if (srv.args.length > 0) {
-          lines.push(`            args: ${JSON.stringify(srv.args)}`);
-        }
-        if (srv.cwd) {
-          lines.push(`            cwd: ${JSON.stringify(srv.cwd)}`);
-        }
-        const resolvedEnv = resolveSecretEnvRefs(srv.env_refs, options.sourceEnv);
-        if (Object.keys(resolvedEnv).length > 0) {
+    for (const entry of mcpEntries) {
+      lines.push(`          ${entry.serverId}:`);
+      if (entry.transport === "stdio") {
+        lines.push("            transport: stdio", `            command: ${JSON.stringify(entry.command)}`);
+        if (entry.args.length > 0) lines.push(`            args: ${JSON.stringify(entry.args)}`);
+        if (entry.cwd) lines.push(`            cwd: ${JSON.stringify(entry.cwd)}`);
+        if (Object.keys(entry.env).length > 0) {
           lines.push("            env:");
-          for (const [k, v] of Object.entries(resolvedEnv)) {
+          for (const [k, v] of Object.entries(entry.env)) {
             lines.push(`              ${k}: ${JSON.stringify(v)}`);
           }
         }
       } else {
-        lines.push("            transport: streamable-http");
-        lines.push(`            url: "${srv.url ?? ""}"`);
-        const resolvedHdrs = resolveSecretEnvRefs(srv.header_refs, options.sourceEnv);
-        if (Object.keys(resolvedHdrs).length > 0) {
+        lines.push("            transport: streamable-http", `            url: "${entry.url}"`);
+        if (Object.keys(entry.headers).length > 0) {
           lines.push("            headers:");
-          for (const [k, v] of Object.entries(resolvedHdrs)) {
+          for (const [k, v] of Object.entries(entry.headers)) {
             lines.push(`              ${k}: ${JSON.stringify(v)}`);
           }
         }
@@ -284,10 +255,8 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     mcpEndpoint: string,
     policy: SecurityPolicy,
   ): AsyncIterable<NormalizedEvent> {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...resolveSecretEnvRefs(this.slot.env_refs),
-    };
+    const secretOverlay = resolveSecretEnvRefs(this.slot.env_refs);
+    const env: NodeJS.ProcessEnv = { ...process.env, ...secretOverlay };
     const useApiKey = Boolean(env.DEEPSEEK_API_KEY);
 
     const patchYaml = buildDshPatchYaml({
@@ -311,13 +280,9 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     fs.writeFileSync(patchPath, patchYaml, "utf8");
 
     const args = this.buildCliArgs(ctx, patchPath);
-    const spec = resolvePortableSpawn(this.slot.command, args);
-    const child = spawn(spec.command, [...spec.args], {
+    const child = spawnPortable(this.slot.command, args, {
       cwd: worktree,
-      env: { ...env, ...spec.envOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      envOverlay: secretOverlay,
       stdio: ["ignore", "pipe", "pipe"],
     });
     this.activeProcs.set(ctx.turnToken, child);
@@ -394,27 +359,6 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
   }
 
   async healthcheck(): Promise<boolean> {
-    const spec = resolvePortableSpawn(this.slot.command, ["--version"]);
-    return new Promise<boolean>((resolve) => {
-      const child = spawn(spec.command, [...spec.args], {
-        env: { ...process.env, ...spec.envOverlay },
-        shell: false,
-        windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: "ignore",
-      });
-      const timer = setTimeout(() => {
-        child.kill();
-        resolve(false);
-      }, 10_000);
-      child.once("error", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-      child.once("close", (code) => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
-    });
+    return probeCliHealthcheck(this.slot.command, 10_000);
   }
 }

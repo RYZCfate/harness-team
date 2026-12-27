@@ -1,9 +1,9 @@
 /** Persistent JSON-RPC 2.0 stdio transport for `codex app-server` (domain-only imports). */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import readline from "node:readline";
 
-import { resolvePortableSpawn } from "../domain/index.js";
+import { spawnPortable } from "./shared.js";
 
 export type AppServerNotificationHandler = (method: string, params: Record<string, unknown>) => void;
 export type AppServerRequestHandler = (
@@ -58,13 +58,8 @@ export class CodexAppServerClient {
   }
 
   private async spawnAndInitialize(): Promise<void> {
-    const spec = resolvePortableSpawn(this.command, ["app-server"]);
-    const child = spawn(spec.command, [...spec.args], {
-      env: { ...process.env, ...spec.envOverlay, ...this.envOverlay },
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-      stdio: ["pipe", "pipe", "pipe"],
+    const child = spawnPortable(this.command, ["app-server"], {
+      envOverlay: this.envOverlay,
     });
     this.child = child;
 

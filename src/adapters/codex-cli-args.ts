@@ -6,6 +6,7 @@ import {
   type NormalizedEvent,
   type NormalizedEventKind,
 } from "../domain/index.js";
+import { resolveMcpServerEntries } from "./shared.js";
 
 export interface CodexExecArgsOptions {
   readonly model: string;
@@ -26,58 +27,35 @@ function tomlStr(value: string): string {
   return JSON.stringify(value);
 }
 
-function resolveEnvValue(ref: string, sourceEnv: NodeJS.ProcessEnv): string | null {
-  if (!ref.startsWith("env:")) return null;
-  const val = sourceEnv[ref.slice("env:".length)];
-  return val && val.length > 0 ? val : null;
+function tomlInlineMap(entries: Readonly<Record<string, string>>): string {
+  return `{${Object.entries(entries)
+    .map(([k, v]) => `${JSON.stringify(k)}=${tomlStr(v)}`)
+    .join(",")}}`;
 }
 
-function appendMcpConfigFlags(
-  args: string[],
-  options: CodexExecArgsOptions,
-): void {
-  const sourceEnv = options.sourceEnv ?? process.env;
-  const hasBusMcp =
-    options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://");
+function appendMcpConfigFlags(args: string[], options: CodexExecArgsOptions): void {
+  const entries = resolveMcpServerEntries({
+    mcpEndpoint: options.mcpEndpoint,
+    turnToken: options.turnToken,
+    extraMcpServers: options.extraMcpServers,
+    sourceEnv: options.sourceEnv,
+  });
 
-  if (hasBusMcp) {
-    args.push(
-      "-c",
-      `mcp_servers.ai_team.url=${tomlStr(options.mcpEndpoint)}`,
-      "-c",
-      `mcp_servers.ai_team.http_headers={Authorization=${tomlStr(`Bearer ${options.turnToken}`)}}`,
-      "-c",
-      "mcp_servers.ai_team.enabled=true",
-    );
-  }
-
-  for (const srv of options.extraMcpServers ?? []) {
-    const prefix = `mcp_servers.${srv.server_id}`;
-    if (srv.transport === "streamable_http" && srv.url) {
-      args.push("-c", `${prefix}.url=${tomlStr(srv.url)}`, "-c", `${prefix}.enabled=true`);
-      const hdrPairs: string[] = [];
-      for (const [k, ref] of Object.entries(srv.header_refs ?? {})) {
-        const val = resolveEnvValue(ref, sourceEnv);
-        if (val) hdrPairs.push(`${JSON.stringify(k)}=${tomlStr(val)}`);
+  for (const entry of entries) {
+    const prefix = `mcp_servers.${entry.serverId}`;
+    if (entry.transport === "streamable_http") {
+      args.push("-c", `${prefix}.url=${tomlStr(entry.url)}`, "-c", `${prefix}.enabled=true`);
+      if (Object.keys(entry.headers).length > 0) {
+        args.push("-c", `${prefix}.http_headers=${tomlInlineMap(entry.headers)}`);
       }
-      if (hdrPairs.length > 0) {
-        args.push("-c", `${prefix}.http_headers={${hdrPairs.join(",")}}`);
+    } else {
+      args.push("-c", `${prefix}.command=${tomlStr(entry.command)}`, "-c", `${prefix}.enabled=true`);
+      if (entry.args.length > 0) {
+        args.push("-c", `${prefix}.args=[${entry.args.map(tomlStr).join(",")}]`);
       }
-    } else if (srv.transport === "stdio" && srv.command) {
-      args.push("-c", `${prefix}.command=${tomlStr(srv.command)}`, "-c", `${prefix}.enabled=true`);
-      if (srv.args.length > 0) {
-        args.push("-c", `${prefix}.args=[${srv.args.map(tomlStr).join(",")}]`);
-      }
-      if (srv.cwd) {
-        args.push("-c", `${prefix}.cwd=${tomlStr(srv.cwd)}`);
-      }
-      const envPairs: string[] = [];
-      for (const [k, ref] of Object.entries(srv.env_refs ?? {})) {
-        const val = resolveEnvValue(ref, sourceEnv);
-        if (val) envPairs.push(`${JSON.stringify(k)}=${tomlStr(val)}`);
-      }
-      if (envPairs.length > 0) {
-        args.push("-c", `${prefix}.env={${envPairs.join(",")}}`);
+      if (entry.cwd) args.push("-c", `${prefix}.cwd=${tomlStr(entry.cwd)}`);
+      if (Object.keys(entry.env).length > 0) {
+        args.push("-c", `${prefix}.env=${tomlInlineMap(entry.env)}`);
       }
     }
   }

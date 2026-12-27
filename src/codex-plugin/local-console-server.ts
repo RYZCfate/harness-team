@@ -1,7 +1,15 @@
 /** Lightweight loopback-only HTTP console serving the identical AI Team Settings & Live Room UI. */
 
-import http from "node:http";
+import type http from "node:http";
 
+import {
+  PayloadTooLargeError,
+  bindLoopbackServer,
+  closeHttpServer,
+  isAllowedLoopbackOrigin,
+  readJsonBody,
+  sendJson,
+} from "../runtime/index.js";
 import { renderCodexLiveRoomHtml } from "./mcp-app-ui.js";
 
 export const DEFAULT_CODEX_CONSOLE_PORT = 47892;
@@ -26,50 +34,31 @@ export class LocalConsoleServer {
   }
 
   async start(): Promise<string> {
-    if (this.server && this.boundPort) {
-      return `http://127.0.0.1:${this.boundPort}`;
-    }
-
-    const createSrv = () =>
-      http.createServer((req, res) => {
-        void this.handleRequest(req, res);
-      });
-
-    const tryListen = (port: number): Promise<number> =>
-      new Promise<number>((resolve, reject) => {
-        const srv = createSrv();
-        srv.once("error", reject);
-        srv.listen(port, "127.0.0.1", () => {
-          srv.off("error", reject);
-          this.server = srv;
-          const addr = srv.address();
-          const actualPort = typeof addr === "object" && addr ? addr.port : port;
-          this.boundPort = actualPort;
-          resolve(actualPort);
-        });
-      });
-
-    try {
-      const p = await tryListen(this.preferredPort);
-      return `http://127.0.0.1:${p}`;
-    } catch {
-      const p = await tryListen(0);
-      return `http://127.0.0.1:${p}`;
-    }
+    if (this.server && this.boundPort) return `http://127.0.0.1:${this.boundPort}`;
+    const bound = await bindLoopbackServer((req, res) => {
+      void this.handleRequest(req, res);
+    }, this.preferredPort);
+    this.server = bound.server;
+    this.boundPort = bound.port;
+    return `http://127.0.0.1:${bound.port}`;
   }
 
   async stop(): Promise<void> {
     const srv = this.server;
     this.server = null;
     this.boundPort = null;
-    if (!srv) return;
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    await closeHttpServer(srv);
   }
 
   private async handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
+    if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+      sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+      return;
+    }
+
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
 
     if (req.method === "GET" && (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html")) {
@@ -82,45 +71,38 @@ export class LocalConsoleServer {
     }
 
     if (req.method === "GET" && reqUrl.pathname === "/api/health") {
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: true, url: this.url }));
+      sendJson(res, 200, { ok: true, url: this.url });
       return;
     }
 
     if (req.method === "POST" && reqUrl.pathname === "/api/tool") {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.length;
-        if (total > 1024 * 1024) {
-          res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ ok: false, error: "Payload too large" }));
-          return;
-        }
-        chunks.push(buf);
-      }
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-          name?: string;
-          arguments?: Record<string, unknown>;
-        };
+        const body = await readJsonBody(req);
         const rpc = await this.dispatcher.handleJsonRpc({
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: String(body.name ?? ""), arguments: body.arguments ?? {} },
+          params: {
+            name: String(body.name ?? ""),
+            arguments:
+              typeof body.arguments === "object" && body.arguments !== null
+                ? (body.arguments as Record<string, unknown>)
+                : {},
+          },
         });
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(rpc?.result ?? { isError: true, structuredContent: { ok: false } }));
+        sendJson(res, 200, rpc?.result ?? { isError: true, structuredContent: { ok: false } });
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            isError: true,
-            structuredContent: { ok: false, error: err instanceof Error ? err.message : String(err) },
-          }),
-        );
+        if (err instanceof PayloadTooLargeError) {
+          sendJson(res, 413, { ok: false, error: "Payload too large" });
+          return;
+        }
+        sendJson(res, 400, {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
       }
       return;
     }

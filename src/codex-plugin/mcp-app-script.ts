@@ -67,28 +67,27 @@ export const MCP_APP_CLIENT_JS = `
     }
   });
 
+  async function postToolHttp(name, args) {
+    const resp = await fetch("/api/tool", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, arguments: args || {} }),
+    });
+    return resp.json();
+  }
+
   async function callTool(name, args) {
     setToast("同步中...");
     try {
       let res;
       if (useHttpBridge) {
-        const resp = await fetch("/api/tool", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: args || {} }),
-        });
-        res = await resp.json();
+        res = await postToolHttp(name, args);
       } else {
         try {
           res = await rpcRequest("tools/call", { name, arguments: args || {} });
         } catch {
           useHttpBridge = true;
-          const resp = await fetch("/api/tool", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, arguments: args || {} }),
-          });
-          res = await resp.json();
+          res = await postToolHttp(name, args);
         }
       }
       const sc = res?.structuredContent;
@@ -137,11 +136,11 @@ ${MCP_APP_SETTINGS_JS}
     }
     el.innerHTML =
       '<div class="card"><h3>已发现 Codex 插件 (' + (inv.plugins?.length || 0) + ')</h3>' +
-      (inv.plugins || []).map((p) => '<div class="msg"><strong>' + esc(p.displayName) + '</strong> <span class="badge">' + esc(p.pluginId) + '</span><div class="muted">' + esc(p.description) + '</div></div>').join("") +
+      (inv.plugins || []).map((p) => '<div class="brief-item"><strong>' + esc(p.displayName) + '</strong> <span class="badge">' + esc(p.pluginId) + '</span><div class="muted">' + esc(p.description) + '</div></div>').join("") +
       '</div><div class="card"><h3>已发现 Skills (' + (inv.skills?.length || 0) + ')</h3>' +
-      (inv.skills || []).map((s) => '<div class="msg"><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.source) + '</span><div class="muted">' + esc(s.description) + '</div></div>').join("") +
+      (inv.skills || []).map((s) => '<div class="brief-item"><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.source) + '</span><div class="muted">' + esc(s.description) + '</div></div>').join("") +
       '</div><div class="card"><h3>已发现 MCP 服务 (' + (inv.mcpServers?.length || 0) + ')</h3>' +
-      (inv.mcpServers || []).map((m) => '<div class="msg"><strong>' + esc(m.serverId) + '</strong> <span class="badge">' + esc(m.source) + '</span> <span class="muted">' + esc(m.transport) + '</span></div>').join("") +
+      (inv.mcpServers || []).map((m) => '<div class="brief-item"><strong>' + esc(m.serverId) + '</strong> <span class="badge">' + esc(m.source) + '</span> <span class="muted">' + esc(m.transport) + '</span></div>').join("") +
       '</div>';
   }
 

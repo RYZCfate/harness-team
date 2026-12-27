@@ -10,24 +10,19 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { collectModelCatalog } from "../adapters/index.js";
+import { dispatchMcpJsonRpc, jsonRpcError, jsonRpcResult } from "../mcp/index.js";
 import {
+  ControlToolService,
   LayeredConfigStore,
   TeamOrchestrator,
-  discoverHostInventory,
+  summarizeRunSnapshot,
   type LiveUpdateEvent,
   type RunSnapshot,
 } from "../runtime/index.js";
-import {
-  driveElicitationCheckpoints,
-  type ClientRequestFn,
-} from "./elicitation-flow.js";
+import { driveElicitationCheckpoints, type ClientRequestFn } from "./elicitation-flow.js";
 import { LocalConsoleServer } from "./local-console-server.js";
 import { renderCodexLiveRoomHtml } from "./mcp-app-ui.js";
-import {
-  RunProgressNarrator,
-  isKeyDiscussionMessage,
-} from "./progress-narrator.js";
+import { RunProgressNarrator } from "./progress-narrator.js";
 import {
   CODEX_PLUGIN_TOOLS,
   CODEX_UI_MIME_TYPE,
@@ -36,72 +31,10 @@ import {
 
 export type NotificationSink = (notification: Record<string, unknown>) => void;
 
-function summarizeSnapshot(snap: RunSnapshot): string {
-  const { run, agents, tickets, openDecisions, revisions, threads } = snap;
-  const latestRev = revisions.length > 0 ? revisions[revisions.length - 1]!.revId : 0;
-  const roleMap: Record<string, string> = {
-    architect: "架构师",
-    developer: "开发",
-    dev: "开发",
-    qa: "测试 QA",
-    reviewer: "审查",
-  };
-  const stateMap: Record<string, string> = {
-    Working: "进行中",
-    Waiting: "等待协作",
-    Idle: "待命",
-    Blocked_Human: "等待拍板",
-    Done: "已完成",
-    Error: "异常",
-  };
-
-  const lines: string[] = [
-    `### AI Team 进展简报`,
-    `- **目标**：${run.goal}`,
-    `- **当前进展**：${run.status} · 集成分支 \`${run.integrationBranch}\`（已通过验收 **${revisions.length}** 个版本${latestRev > 0 ? `，最新 v${latestRev}` : ""}）`,
-  ];
-
-  if (agents.length > 0) {
-    lines.push(
-      `- **成员概况**：${agents
-        .map((a) => `${roleMap[a.role] ?? a.role}(${a.moduleId ?? a.agentId})：${stateMap[a.state] ?? a.state}`)
-        .join("；")}`,
-    );
-  }
-  if (tickets.length > 0) {
-    const merged = tickets.filter(
-      (t) => t.state === "Merged" || t.state === "Auto_Closed_Stale",
-    ).length;
-    lines.push(`- **任务完成度**：${merged} / ${tickets.length} 项任务已验收合入`);
-  }
-
-  if (openDecisions.length > 0) {
-    lines.push("", "#### 等待你拍板");
-    for (const d of openDecisions) {
-      lines.push(`- **${d.title}**（可选：${d.options.join(" / ")}）\n  ${d.summary}`);
-    }
-  }
-
-  const allMsgs = threads.flatMap((t) => t.messages);
-  const keyMsgs = allMsgs.filter((m) => isKeyDiscussionMessage(m));
-  const routineCount = allMsgs.length - keyMsgs.length;
-  if (keyMsgs.length > 0 || routineCount > 0) {
-    lines.push("", "#### 内部讨论要点");
-    for (const m of keyMsgs.slice(-5)) {
-      const to = m.recipientId ? ` → ${m.recipientId}` : "";
-      lines.push(`- **${m.senderId}${to}**：${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
-    }
-    if (routineCount > 0) {
-      lines.push(`- *另有 ${routineCount} 条常规进度同步已自动概括省略（可在协作简报面板展开查看）。*`);
-    }
-  }
-
-  return lines.join("\n");
-}
-
 export class CodexPluginMcpServer {
   private readonly configStore: LayeredConfigStore;
   private readonly orchestrator: TeamOrchestrator;
+  private readonly tools: ControlToolService;
   private readonly notify: NotificationSink;
   private readonly requestClient?: ClientRequestFn;
   private readonly enableDesktopNotify: boolean;
@@ -118,6 +51,7 @@ export class CodexPluginMcpServer {
     this.configStore = options?.configStore ?? new LayeredConfigStore();
     this.orchestrator =
       options?.orchestrator ?? new TeamOrchestrator({ configStore: this.configStore });
+    this.tools = new ControlToolService(this.orchestrator, this.configStore);
     this.notify = options?.onNotification ?? (() => {});
     this.requestClient = options?.requestClient;
     this.enableDesktopNotify = options?.enableDesktopNotify ?? true;
@@ -160,16 +94,12 @@ export class CodexPluginMcpServer {
   }
 
   async handleJsonRpc(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-    const id = msg.id ?? null;
     const method = String(msg.method ?? "");
+    const id = msg.id ?? null;
     const params =
       typeof msg.params === "object" && msg.params !== null
         ? (msg.params as Record<string, unknown>)
         : {};
-
-    if (id === null && method.startsWith("notifications/")) {
-      return null;
-    }
 
     if (method === "initialize") {
       const caps =
@@ -177,117 +107,86 @@ export class CodexPluginMcpServer {
           ? (params.capabilities as Record<string, unknown>)
           : {};
       this.clientSupportsElicitation = Boolean(caps.elicitation);
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
-          capabilities: {
-            tools: { listChanged: false },
-            resources: { listChanged: false },
-          },
-          serverInfo: {
-            name: "harness-team",
-            title: "AI Team 协作室",
-            version: "2.0.0",
-          },
-        },
-      };
+      return jsonRpcResult(id, {
+        protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
+        capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.0.0" },
+      }) as unknown as Record<string, unknown>;
     }
 
-    if (method === "ping") {
-      return { jsonrpc: "2.0", id, result: {} };
-    }
-
-    if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: CODEX_PLUGIN_TOOLS } };
-    }
-
-    if (method === "resources/list") {
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          resources: [
-            {
-              uri: CODEX_UI_RESOURCE_URI,
-              name: "AI Team 协作室与设置面板",
-              description: "Interactive Live Collaboration Room, Git Diff inspector, and Role/Model Settings",
-              mimeType: CODEX_UI_MIME_TYPE,
-            },
-          ],
-        },
-      };
-    }
-
-    if (method === "resources/read") {
-      const uri = String(params.uri ?? "");
-      if (uri !== CODEX_UI_RESOURCE_URI) {
-        return {
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32602, message: `Unknown resource URI: ${uri}` },
-        };
-      }
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          contents: [
-            {
-              uri: CODEX_UI_RESOURCE_URI,
-              mimeType: CODEX_UI_MIME_TYPE,
-              text: renderCodexLiveRoomHtml(),
-            },
-          ],
-        },
-      };
-    }
-
-    if (method === "tools/call") {
-      const toolName = String(params.name ?? "");
-      const args =
-        typeof params.arguments === "object" && params.arguments !== null
-          ? (params.arguments as Record<string, unknown>)
-          : {};
-      const meta =
-        typeof params._meta === "object" && params._meta !== null
-          ? (params._meta as Record<string, unknown>)
-          : {};
-      const rawToken = meta.progressToken;
-      const progressToken =
-        typeof rawToken === "string" || typeof rawToken === "number" ? rawToken : undefined;
-
-      try {
-        const { text, structured } = await this.dispatchTool(toolName, args, progressToken);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text }],
-            structuredContent: structured,
-            isError: false,
-          },
-        };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
+    const resp = await dispatchMcpJsonRpc(msg, {
+      serverName: "harness-team",
+      tools: CODEX_PLUGIN_TOOLS,
+      onToolCall: async (toolName, args, callParams) => {
+        const meta =
+          typeof callParams._meta === "object" && callParams._meta !== null
+            ? (callParams._meta as Record<string, unknown>)
+            : {};
+        const rawToken = meta.progressToken;
+        const progressToken =
+          typeof rawToken === "string" || typeof rawToken === "number" ? rawToken : undefined;
+        try {
+          const { text, structured } = await this.dispatchTool(toolName, args, progressToken);
+          return { content: [{ type: "text", text }], structuredContent: structured, isError: false };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
             content: [{ type: "text", text: `Error: ${message}` }],
             structuredContent: { ok: false, error: message },
             isError: true,
-          },
-        };
-      }
-    }
+          };
+        }
+      },
+      onCustomMethod: async (m, p, reqId) => {
+        if (m === "resources/list") {
+          return jsonRpcResult(reqId, {
+            resources: [
+              {
+                uri: CODEX_UI_RESOURCE_URI,
+                name: "AI Team 协作室与设置面板",
+                description:
+                  "Interactive Live Collaboration Room, Git Diff inspector, and Role/Model Settings",
+                mimeType: CODEX_UI_MIME_TYPE,
+              },
+            ],
+          });
+        }
+        if (m === "resources/read") {
+          const uri = String(p.uri ?? "");
+          if (uri !== CODEX_UI_RESOURCE_URI) {
+            return jsonRpcError(reqId, -32602, `Unknown resource URI: ${uri}`);
+          }
+          return jsonRpcResult(reqId, {
+            contents: [
+              {
+                uri: CODEX_UI_RESOURCE_URI,
+                mimeType: CODEX_UI_MIME_TYPE,
+                text: renderCodexLiveRoomHtml(),
+              },
+            ],
+          });
+        }
+        return undefined;
+      },
+    });
+    return resp as unknown as Record<string, unknown> | null;
+  }
 
-    return {
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    };
+  private async runCheckpointFlow(
+    initialSnap: RunSnapshot,
+    background: boolean,
+    emitNarrated: (message: string) => void,
+  ) {
+    return background
+      ? { snapshot: initialSnap, elicitedDecisions: 0, delivered: undefined }
+      : driveElicitationCheckpoints({
+          orchestrator: this.orchestrator,
+          initialSnapshot: initialSnap,
+          clientSupportsElicitation: this.clientSupportsElicitation,
+          requestClient: this.requestClient,
+          enableDesktopNotify: this.enableDesktopNotify,
+          onProgress: emitNarrated,
+        });
   }
 
   private async dispatchTool(
@@ -319,225 +218,185 @@ export class CodexPluginMcpServer {
         : () => {};
 
     try {
-      if (toolName === "ai_team_open_room" || toolName === "ai_team_status") {
-        const runId = args.run_id ? String(args.run_id) : undefined;
-        const baseUrl = this.consoleUrl;
-        const settingsUrl = baseUrl ? `${baseUrl}/?tab=settings` : null;
-        const roomUrl = baseUrl ? `${baseUrl}/?tab=room` : null;
-        const urlBanner = settingsUrl
-          ? `\n\n- **可视化团队与模块配置页**: ${settingsUrl}\n- **实时协作室**: ${roomUrl}`
-          : "";
-        if (!runId && !this.orchestrator.getLatestRunId()) {
+      switch (toolName) {
+        case "ai_team_open_room":
+        case "ai_team_status": {
+          const baseUrl = this.consoleUrl;
+          const settingsUrl = baseUrl ? `${baseUrl}/?tab=settings` : null;
+          const roomUrl = baseUrl ? `${baseUrl}/?tab=room` : null;
+          const urlBanner = settingsUrl
+            ? `\n\n- **可视化团队与模块配置页**: ${settingsUrl}\n- **实时协作室**: ${roomUrl}`
+            : "";
+          const snap = this.tools.getStatus(args);
+          if (!snap) {
+            return {
+              text: `AI Team 团队配置与协作室已就绪，当前暂无活跃运行任务。${urlBanner}`,
+              structured: {
+                ok: true,
+                active: false,
+                snapshot: null,
+                runs: [],
+                console_url: baseUrl,
+                settings_url: settingsUrl,
+                room_url: roomUrl,
+              },
+            };
+          }
           return {
-            text: `AI Team 团队配置与协作室已就绪，当前暂无活跃运行任务。${urlBanner}`,
+            text: `${summarizeRunSnapshot(snap)}${urlBanner}`,
             structured: {
               ok: true,
-              active: false,
-              snapshot: null,
-              runs: [],
+              active: true,
+              snapshot: snap,
+              runs: this.orchestrator.listRunIds(),
               console_url: baseUrl,
               settings_url: settingsUrl,
               room_url: roomUrl,
             },
           };
         }
-        const snap = this.orchestrator.getSnapshot(runId);
-        return {
-          text: `${summarizeSnapshot(snap)}${urlBanner}`,
-          structured: {
-            ok: true,
-            active: true,
-            snapshot: snap,
-            runs: this.orchestrator.listRunIds(),
-            console_url: baseUrl,
-            settings_url: settingsUrl,
-            room_url: roomUrl,
-          },
-        };
-      }
 
-      if (toolName === "ai_team_list_models") {
-        const cfg = this.configStore.loadGlobalConfig();
-        const catalog = await collectModelCatalog({
-          slots: cfg.slots,
-          probeHttp: Boolean(args.probe_http),
-        });
-        const lines = catalog.entries.map(
-          (e) => `- \`${e.slot_id}\` — ${e.model_name} (${e.platform}${e.runnable ? "" : ", 不可执行"})`,
-        );
-        return {
-          text: `### 可用模型列表 (${catalog.entries.length})\n${lines.join("\n")}`,
-          structured: { ok: true, ...catalog },
-        };
-      }
-
-      if (toolName === "ai_team_get_config") {
-        const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
-        const globalCfg = this.configStore.loadGlobalConfig();
-        const effectiveProfile = this.configStore.loadProfile(repoRoot);
-        const structured = {
-          ok: true,
-          global_path: this.configStore.globalConfigPath,
-          global: globalCfg,
-          effective_profile: effectiveProfile,
-        };
-        return { text: JSON.stringify(structured, null, 2), structured };
-      }
-
-      if (toolName === "ai_team_configure") {
-        const scope = args.scope === "project" ? "project" : "global";
-        const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
-        const patch: Record<string, unknown> = {};
-        for (const k of [
-          "roles",
-          "models",
-          "policy",
-          "custom_roles",
-          "custom_api_slots",
-          "mcp_registry",
-          "role_loadouts",
-        ]) {
-          if (args[k] !== undefined) patch[k] = args[k];
+        case "ai_team_list_models": {
+          const catalog = await this.tools.listModels(args);
+          const entries = catalog.entries as { slot_id: string; model_name: string; platform: string; runnable: boolean }[];
+          const lines = entries.map(
+            (e) => `- \`${e.slot_id}\` — ${e.model_name} (${e.platform}${e.runnable ? "" : ", 不可执行"})`,
+          );
+          return {
+            text: `### 可用模型列表 (${entries.length})\n${lines.join("\n")}`,
+            structured: catalog,
+          };
         }
-        const saved = this.configStore.applyPatch(patch, { scope, repoRoot });
-        const effectiveProfile = this.configStore.loadProfile(repoRoot);
-        return {
-          text: `已更新 AI Team 配置 (scope=${scope})。默认模型: \`${effectiveProfile.models.default_slot_id}\`，隔离模式: \`${effectiveProfile.policy.isolation_mode}\`。`,
-          structured: { ok: true, scope, global: saved, config: saved, effective_profile: effectiveProfile },
-        };
-      }
 
-      if (toolName === "ai_team_inventory") {
-        const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
-        const profile = this.configStore.loadProfile(repoRoot);
-        const inv = discoverHostInventory({ repoRoot, registeredMcps: profile.mcp_registry });
-        return {
-          text: `发现 ${inv.plugins.length} 个 Codex 插件、${inv.skills.length} 个 Skills 与 ${inv.mcpServers.length} 个 MCP 服务。`,
-          structured: { ok: true, ...inv },
-        };
-      }
-
-      if (toolName === "ai_team_start") {
-        const goal = String(args.goal ?? "").trim();
-        if (!goal) throw new Error("`goal` is required");
-        const repoRoot = path.resolve(String(args.repo_root ?? process.cwd()));
-        const background = args.background === true;
-        emitNarrated(`🏗️ 正在初始化隔离工作区与 AI 团队: ${goal}`);
-        const initialSnap = await this.orchestrator.startRun({
-          goal,
-          repoRoot,
-          autoDrain: !background,
-          runInBackground: background,
-          startHttpMcp: true,
-        });
-        const flow = background
-          ? { snapshot: initialSnap, elicitedDecisions: 0 }
-          : await driveElicitationCheckpoints({
-              orchestrator: this.orchestrator,
-              initialSnapshot: initialSnap,
-              clientSupportsElicitation: this.clientSupportsElicitation,
-              requestClient: this.requestClient,
-              enableDesktopNotify: this.enableDesktopNotify,
-              onProgress: emitNarrated,
-            });
-        const baseUrl = this.consoleUrl;
-        const urlNote = baseUrl ? `\n\n- 实时协作室: ${baseUrl}/?tab=room` : "";
-        return {
-          text: `${summarizeSnapshot(flow.snapshot)}${urlNote}`,
-          structured: {
+        case "ai_team_get_config": {
+          const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
+          const structured = {
             ok: true,
-            run_id: flow.snapshot.run.runId,
-            elicited_decisions: flow.elicitedDecisions,
-            delivered: flow.delivered ?? null,
-            console_url: baseUrl,
-            room_url: baseUrl ? `${baseUrl}/?tab=room` : null,
-            snapshot: flow.snapshot,
-          },
-        };
-      }
-
-      if (toolName === "ai_team_decide") {
-        const background = args.background === true;
-        emitNarrated(`👍 正在应用你的裁决 (${String(args.option ?? "")}) 并唤醒团队...`);
-        const initialSnap = await this.orchestrator.resolveDecision({
-          runId: args.run_id ? String(args.run_id) : undefined,
-          decisionId: String(args.decision_id ?? ""),
-          chosenOption: String(args.option ?? ""),
-          humanGuidance: args.guidance ? String(args.guidance) : null,
-          autoDrain: !background,
-        });
-        const flow = background
-          ? { snapshot: initialSnap, elicitedDecisions: 0 }
-          : await driveElicitationCheckpoints({
-              orchestrator: this.orchestrator,
-              initialSnapshot: initialSnap,
-              clientSupportsElicitation: this.clientSupportsElicitation,
-              requestClient: this.requestClient,
-              enableDesktopNotify: this.enableDesktopNotify,
-              onProgress: emitNarrated,
-            });
-        return {
-          text: summarizeSnapshot(flow.snapshot),
-          structured: {
-            ok: true,
-            elicited_decisions: flow.elicitedDecisions,
-            delivered: flow.delivered ?? null,
-            snapshot: flow.snapshot,
-          },
-        };
-      }
-
-      if (toolName === "ai_team_interject") {
-        const snap = await this.orchestrator.interjectHuman({
-          runId: args.run_id ? String(args.run_id) : undefined,
-          threadId: String(args.thread_id ?? ""),
-          content: String(args.content ?? ""),
-        });
-        return {
-          text: summarizeSnapshot(snap),
-          structured: { ok: true, snapshot: snap },
-        };
-      }
-
-      if (toolName === "ai_team_diff") {
-        const rawRev = String(args.revision_id ?? "").trim().replace(/^v/i, "");
-        const revNum = Number(rawRev);
-        if (!Number.isInteger(revNum) || revNum <= 0) {
-          throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
+            global_path: this.configStore.globalConfigPath,
+            global: this.configStore.loadGlobalConfig(),
+            effective_profile: this.configStore.loadProfile(repoRoot),
+          };
+          return { text: JSON.stringify(structured, null, 2), structured };
         }
-        const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : undefined);
-        const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
-        return {
-          text: `### Revision \`v${revNum}\` Diff\n\`\`\`diff\n${diff || "(empty diff)"}\n\`\`\``,
-          structured: { ok: true, revision_id: `v${revNum}`, rev_id: revNum, diff },
-        };
-      }
 
-      if (toolName === "ai_team_control") {
-        const action = String(args.action ?? "");
-        const runId = args.run_id ? String(args.run_id) : undefined;
-        let snap: RunSnapshot;
-        if (action === "pause") snap = await this.orchestrator.pauseRun(runId);
-        else if (action === "resume") snap = await this.orchestrator.resumeRun(runId, true);
-        else if (action === "stop") snap = await this.orchestrator.stopRun(runId);
-        else throw new Error(`Unsupported control action: ${action}`);
-        return {
-          text: summarizeSnapshot(snap),
-          structured: { ok: true, action, snapshot: snap },
-        };
-      }
+        case "ai_team_configure": {
+          const res = this.tools.configure(args);
+          const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
+          const effectiveProfile = this.configStore.loadProfile(repoRoot);
+          const saved = { profile: res.profile, slots: res.slots };
+          return {
+            text: `已更新 AI Team 配置 (scope=${String(res.scope)})。默认模型: \`${effectiveProfile.models.default_slot_id}\`，隔离模式: \`${effectiveProfile.policy.isolation_mode}\`。`,
+            structured: {
+              ok: true,
+              scope: res.scope,
+              global: saved,
+              config: saved,
+              effective_profile: effectiveProfile,
+            },
+          };
+        }
 
-      if (toolName === "ai_team_deliver") {
-        const { deliveredSha, snapshot } = await this.orchestrator.deliverToMain(
-          args.run_id ? String(args.run_id) : undefined,
-        );
-        return {
-          text: `已将集成分支交付至 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})。\n\n${summarizeSnapshot(snapshot)}`,
-          structured: { ok: true, delivered_sha: deliveredSha, target_branch: snapshot.run.sourceBranch, snapshot },
-        };
-      }
+        case "ai_team_inventory": {
+          const inv = this.tools.getInventory(args);
+          const plugins = inv.plugins as unknown[];
+          const skills = inv.skills as unknown[];
+          const mcpServers = inv.mcpServers as unknown[];
+          return {
+            text: `发现 ${plugins.length} 个 Codex 插件、${skills.length} 个 Skills 与 ${mcpServers.length} 个 MCP 服务。`,
+            structured: inv,
+          };
+        }
 
-      throw new Error(`Unknown tool: ${toolName}`);
+        case "ai_team_start": {
+          const goal = String(args.goal ?? "").trim();
+          if (!goal) throw new Error("`goal` is required");
+          const background = args.background === true;
+          emitNarrated(`🏗️ 正在初始化隔离工作区与 AI 团队: ${goal}`);
+          const initialSnap = await this.orchestrator.startRun({
+            goal,
+            repoRoot: path.resolve(String(args.repo_root ?? process.cwd())),
+            autoDrain: !background,
+            runInBackground: background,
+            startHttpMcp: true,
+          });
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          const baseUrl = this.consoleUrl;
+          const urlNote = baseUrl ? `\n\n- 实时协作室: ${baseUrl}/?tab=room` : "";
+          return {
+            text: `${summarizeRunSnapshot(flow.snapshot)}${urlNote}`,
+            structured: {
+              ok: true,
+              run_id: flow.snapshot.run.runId,
+              elicited_decisions: flow.elicitedDecisions,
+              delivered: flow.delivered ?? null,
+              console_url: baseUrl,
+              room_url: baseUrl ? `${baseUrl}/?tab=room` : null,
+              snapshot: flow.snapshot,
+            },
+          };
+        }
+
+        case "ai_team_decide": {
+          const background = args.background === true;
+          emitNarrated(`👍 正在应用你的裁决 (${String(args.option ?? "")}) 并唤醒团队...`);
+          const initialSnap = await this.orchestrator.resolveDecision({
+            runId: args.run_id ? String(args.run_id) : undefined,
+            decisionId: String(args.decision_id ?? ""),
+            chosenOption: String(args.option ?? ""),
+            humanGuidance: args.guidance ? String(args.guidance) : null,
+            autoDrain: !background,
+          });
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          return {
+            text: summarizeRunSnapshot(flow.snapshot),
+            structured: {
+              ok: true,
+              elicited_decisions: flow.elicitedDecisions,
+              delivered: flow.delivered ?? null,
+              snapshot: flow.snapshot,
+            },
+          };
+        }
+
+        case "ai_team_interject": {
+          const snap = await this.tools.interject(args);
+          return { text: summarizeRunSnapshot(snap), structured: { ok: true, snapshot: snap } };
+        }
+
+        case "ai_team_diff": {
+          const revNum = Number(String(args.revision_id ?? "").trim().replace(/^v/i, ""));
+          if (!Number.isInteger(revNum) || revNum <= 0) {
+            throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
+          }
+          const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : undefined);
+          const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
+          return {
+            text: `### Revision \`v${revNum}\` Diff\n\`\`\`diff\n${diff || "(empty diff)"}\n\`\`\``,
+            structured: { ok: true, revision_id: `v${revNum}`, rev_id: revNum, diff },
+          };
+        }
+
+        case "ai_team_control": {
+          const { action, snapshot } = await this.tools.controlRun(args);
+          return { text: summarizeRunSnapshot(snapshot), structured: { ok: true, action, snapshot } };
+        }
+
+        case "ai_team_deliver": {
+          const { deliveredSha, snapshot } = await this.tools.deliver(args);
+          return {
+            text: `已将集成分支交付至 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})。\n\n${summarizeRunSnapshot(snapshot)}`,
+            structured: {
+              ok: true,
+              delivered_sha: deliveredSha,
+              target_branch: snapshot.run.sourceBranch,
+              snapshot,
+            },
+          };
+        }
+
+        default:
+          throw new Error(`Unknown tool: ${toolName}`);
+      }
     } finally {
       unsub();
     }
@@ -590,13 +449,10 @@ export async function runCodexPluginMcpServer(configDir?: string): Promise<void>
       try {
         parsed = JSON.parse(trimmed) as Record<string, unknown>;
       } catch {
-        process.stdout.write(
-          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
-        );
+        process.stdout.write(`${JSON.stringify(jsonRpcError(null, -32700, "Parse error"))}\n`);
         return;
       }
 
-      // Bidirectional JSON-RPC: correlate client response to server->client `elicitation/create`
       const hasId = parsed.id !== undefined && parsed.id !== null;
       const hasMethod = typeof parsed.method === "string" && parsed.method.length > 0;
       if (hasId && !hasMethod) {
@@ -606,7 +462,9 @@ export async function runCodexPluginMcpServer(configDir?: string): Promise<void>
           pendingClientReqs.delete(key);
           clearTimeout(pending.timer);
           if (parsed.error && typeof parsed.error === "object") {
-            pending.reject(new Error(String((parsed.error as Record<string, unknown>).message ?? "Client error")));
+            pending.reject(
+              new Error(String((parsed.error as Record<string, unknown>).message ?? "Client error")),
+            );
           } else {
             pending.resolve(
               typeof parsed.result === "object" && parsed.result !== null
@@ -621,15 +479,11 @@ export async function runCodexPluginMcpServer(configDir?: string): Promise<void>
       const task = server
         .handleJsonRpc(parsed)
         .then((resp) => {
-          if (resp) {
-            process.stdout.write(`${JSON.stringify(resp)}\n`);
-          }
+          if (resp) process.stdout.write(`${JSON.stringify(resp)}\n`);
         })
         .catch((err) => {
           if (hasId) {
-            process.stdout.write(
-              `${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32603, message: String(err) } })}\n`,
-            );
+            process.stdout.write(`${JSON.stringify(jsonRpcError(parsed.id, -32603, String(err)))}\n`);
           }
         })
         .finally(() => {

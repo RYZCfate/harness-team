@@ -1,5 +1,24 @@
 /** Operational result records for Git Plane, Shadow Verifier, and Crash Recovery. */
 
+import { randomUUID } from "node:crypto";
+
+export function shortId(prefix: string, len = 8): string {
+  return `${prefix}-${randomUUID().replace(/-/g, "").slice(0, len)}`;
+}
+
+export interface CompleteMergeInput {
+  queueId: number;
+  mergedSha: string;
+  parentSha: string | null;
+  summary: string;
+  rationale?: string;
+  moduleId?: string | null;
+  fixedBugIds?: readonly string[];
+  filesChanged?: readonly string[];
+  diffStat?: string;
+  actor?: string;
+}
+
 export interface WorktreeInfo {
   readonly path: string;
   readonly headSha: string | null;

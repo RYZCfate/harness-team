@@ -1,0 +1,253 @@
+/** Live Room state, SSE/polling sync, and unified HTTP action helpers for `LiveCollabRoom`. */
+
+import { useEffect, useState } from "react";
+
+export interface AgentView {
+  agentId: string;
+  role: string;
+  moduleId: string | null;
+  state: string;
+  writeScope: string[];
+}
+
+export interface MessageView {
+  msgId: number;
+  senderId: string;
+  kind: string;
+  stance: string | null;
+  content: string;
+}
+
+export interface ThreadView {
+  threadId: string;
+  topic: string;
+  state: string;
+  debateRound: number;
+  maxRounds: number;
+  messages: MessageView[];
+}
+
+export interface DecisionView {
+  decisionId: string;
+  title: string;
+  summary: string;
+  options: string[];
+}
+
+export interface RevisionView {
+  revId: number;
+  summary: string;
+}
+
+export interface SnapshotView {
+  run: {
+    runId: string;
+    goal: string;
+    status: string;
+    totalTokens: number;
+    totalCostUsd: number;
+  };
+  agents: AgentView[];
+  threads: ThreadView[];
+  openDecisions: DecisionView[];
+  revisions: RevisionView[];
+}
+
+const TOOL_ACTION_LABEL: Record<string, string> = {
+  read: "读取代码",
+  write: "编写文件",
+  edit: "修改代码",
+  patch: "更新代码",
+  pwsh: "运行命令",
+  bash: "运行命令",
+  glob: "检索文件",
+  grep: "搜索代码",
+  mcp__ai_team__propose_plan: "提交模块拆分方案",
+  mcp__ai_team__run_verification: "执行隐藏验证测试",
+  mcp__ai_team__submit_work: "提交代码进入审查",
+  mcp__ai_team__submit_review: "提交代码审查结论",
+  mcp__ai_team__signoff_qa: "签署 QA 验收结论",
+  mcp__ai_team__report_bug: "提报缺陷并派发修复",
+  mcp__ai_team__reply: "回复协作讨论",
+  mcp__ai_team__ask: "发起协作问询",
+  mcp__ai_team__write_handoff: "保存交接记录",
+};
+
+export function formatAgentDisplay(agentId: string): string {
+  if (agentId === "human") return "我";
+  if (agentId === "system") return "系统";
+  if (agentId.startsWith("architect")) return "架构师";
+  if (agentId.startsWith("qa")) return "测试";
+  if (agentId.startsWith("reviewer")) return "审查";
+  const devMatch = /^dev-(.+)-\d+$/.exec(agentId);
+  return devMatch?.[1] ? `开发 · ${devMatch[1]}` : agentId;
+}
+
+function formatLiveActivity(agentId: string, kind: string, summary: string): string | null {
+  if (!summary || kind === "usage") return null;
+  if (summary.startsWith("tool_result:") || summary.startsWith("dsh session started:")) return null;
+  const actor = formatAgentDisplay(agentId);
+  if (summary.startsWith("tool_call:")) {
+    const mapped = TOOL_ACTION_LABEL[summary.slice("tool_call:".length).trim()];
+    return mapped ? `${actor}：${mapped}` : null;
+  }
+  if (kind === "done") return `${actor}：完成本轮工作`;
+  if (kind === "error") return `${actor}：遇到异常，正在处理`;
+  return null;
+}
+
+export function useLiveRoom(apiBaseUrl: string) {
+  const [snapshot, setSnapshot] = useState<SnapshotView | null>(null);
+  const [liveFeed, setLiveFeed] = useState<string[]>([]);
+  const [expandedDiffRev, setExpandedDiffRev] = useState<number | null>(null);
+  const [diffByRev, setDiffByRev] = useState<Record<number, string>>({});
+  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [starting, setStarting] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadLatest = async () => {
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/runs/latest`);
+        const body = (await res.json()) as { snapshot?: SnapshotView | null };
+        if (active && body.snapshot) setSnapshot(body.snapshot);
+      } catch {
+        // Host live room may not have an active run yet.
+      }
+    };
+    void loadLatest();
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      es = new EventSource(`${apiBaseUrl}/api/events`);
+      es.addEventListener("snapshot", (ev: Event) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent<string>).data) as { snapshot?: SnapshotView };
+          if (active && parsed.snapshot) {
+            setSnapshot(parsed.snapshot);
+            setStatusMsg("");
+          }
+        } catch {
+          // Ignore malformed SSE frame.
+        }
+      });
+      es.addEventListener("agent_event", (ev: Event) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+            agentId?: string;
+            event?: { kind?: string; summary?: string };
+          };
+          const line = formatLiveActivity(
+            parsed.agentId ?? "成员",
+            parsed.event?.kind ?? "",
+            parsed.event?.summary ?? "",
+          );
+          if (active && line) setLiveFeed((prev) => [line, ...prev.slice(0, 24)]);
+        } catch {
+          // Ignore malformed SSE frame.
+        }
+      });
+    }
+
+    const pollTimer = setInterval(() => void loadLatest(), 4000);
+    return () => {
+      active = false;
+      clearInterval(pollTimer);
+      es?.close();
+    };
+  }, [apiBaseUrl]);
+
+  const postAction = async (
+    url: string,
+    opts: {
+      body?: Record<string, unknown>;
+      pendingMsg?: string;
+      okMsg: string;
+      failPrefix: string;
+      fallbackError?: string;
+    },
+  ): Promise<boolean> => {
+    if (opts.pendingMsg) setStatusMsg(opts.pendingMsg);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        ...(opts.body
+          ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.body) }
+          : {}),
+      });
+      const data = (await res.json()) as { ok?: boolean; snapshot?: SnapshotView; error?: string };
+      if (data.ok && data.snapshot) {
+        setSnapshot(data.snapshot);
+        setStatusMsg(opts.okMsg);
+        return true;
+      }
+      setStatusMsg(`${opts.failPrefix}：${data.error ?? opts.fallbackError ?? "未知错误"}`);
+      return false;
+    } catch (err) {
+      setStatusMsg(`${opts.failPrefix}：${String(err)}`);
+      return false;
+    }
+  };
+
+  const runUrl = (suffix: string) =>
+    `${apiBaseUrl}/api/runs/${encodeURIComponent(snapshot!.run.runId)}${suffix}`;
+
+  const toggleDiff = async (revId: number) => {
+    if (!snapshot) return;
+    if (expandedDiffRev === revId) {
+      setExpandedDiffRev(null);
+      return;
+    }
+    setExpandedDiffRev(revId);
+    if (diffByRev[revId] !== undefined) return;
+    try {
+      const res = await fetch(runUrl(`/revisions/${revId}/diff`));
+      const body = (await res.json()) as { ok?: boolean; diff?: string };
+      setDiffByRev((prev) => ({
+        ...prev,
+        [revId]: body.ok ? (body.diff || "（该版本无代码文本改动）") : "（暂无法读取改动详情）",
+      }));
+    } catch (err) {
+      setDiffByRev((prev) => ({ ...prev, [revId]: `读取失败：${String(err)}` }));
+    }
+  };
+
+  const quickStart = async (repoRoot: string, goal: string) => {
+    if (!repoRoot || !goal) {
+      setStatusMsg("请填写项目 Git 目录和要完成的任务描述。");
+      return;
+    }
+    setStarting(true);
+    try {
+      await postAction(`${apiBaseUrl}/api/runs/start`, {
+        body: { repoRoot, goal },
+        pendingMsg: "正在启动团队，架构师即将开始分析项目...",
+        okMsg: "已启动，正在实时同步成员进展。",
+        failPrefix: "启动失败",
+        fallbackError: "请确认目录是有效的 Git 仓库",
+      });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const resetView = () => {
+    setSnapshot(null);
+    setLiveFeed([]);
+    setStatusMsg("");
+  };
+
+  return {
+    snapshot,
+    liveFeed,
+    expandedDiffRev,
+    diffByRev,
+    statusMsg,
+    starting,
+    runUrl,
+    postAction,
+    toggleDiff,
+    quickStart,
+    resetView,
+  };
+}

@@ -66,7 +66,7 @@ const pluginPkg = {
   homepage: "https://github.com/RYZCfate/harness-team",
   repository: {
     type: "git",
-    url: "https://github.com/RYZCfate/harness-team.git",
+    url: "git+https://github.com/RYZCfate/harness-team.git",
   },
   bugs: {
     url: "https://github.com/RYZCfate/harness-team/issues",

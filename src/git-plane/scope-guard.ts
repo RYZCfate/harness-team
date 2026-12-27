@@ -4,9 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
-  isIgnoredControlPath,
   matchesScopePattern,
-  normalizePosixRelpath,
   redactText,
   type ScopeCheckResult,
 } from "../domain/index.js";
@@ -41,37 +39,19 @@ export class ScopeGuard {
 
   /** Collect union of tracked diffs and untracked files, normalized & cache-filtered. */
   async collectChangedFiles(wtPath: string, baseSha: string): Promise<readonly string[]> {
-    const diffRes = await this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath });
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: wtPath,
-    });
-    const found = new Set<string>();
-    for (const output of [diffRes.stdout, untrackedRes.stdout]) {
-      for (const line of output.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const norm = normalizePosixRelpath(line);
-        if (!isIgnoredControlPath(norm)) {
-          found.add(norm);
-        }
-      }
-    }
-    return [...found].sort();
+    const [diffRes, untracked] = await Promise.all([
+      this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath }),
+      this.runner.listUntrackedFiles(wtPath),
+    ]);
+    return [...new Set([...this.runner.parsePathList(diffRes.stdout, true), ...untracked])].sort();
   }
 
   /** Write a redacted diff + untracked summary under `.ai_team/recovery_snapshots/`. */
   async exportSnapshot(input: ExportSnapshotInput): Promise<string> {
-    const diffRes = await this.runner.run(["diff", input.baseSha], {
-      cwd: input.wtPath,
-      check: false,
-    });
-    const untrackedRes = await this.runner.run(["ls-files", "--others", "--exclude-standard"], {
-      cwd: input.wtPath,
-      check: false,
-    });
-    const untrackedFiles = untrackedRes.stdout
-      .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0 && !isIgnoredControlPath(line))
-      .map((line) => normalizePosixRelpath(line));
+    const [diffRes, untrackedFiles] = await Promise.all([
+      this.runner.run(["diff", input.baseSha], { cwd: input.wtPath, check: false }),
+      this.runner.listUntrackedFiles(input.wtPath, false),
+    ]);
 
     const ts = new Date().toISOString().replace(/[-:.]/g, "");
     const snapDir = path.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
@@ -154,8 +134,7 @@ export class ScopeGuard {
     }
 
     await this.runner.run(["add", "--", ...check.changedFiles], { cwd: input.wtPath });
-    const status = await this.runner.run(["status", "--porcelain"], { cwd: input.wtPath });
-    if (status.stdout.trim().length > 0) {
+    if (!(await this.runner.isClean(input.wtPath))) {
       await this.runner.run(["commit", "-m", input.commitMessage], {
         cwd: input.wtPath,
         withIdentity: true,

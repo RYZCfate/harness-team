@@ -19,6 +19,44 @@ export interface DiscoverDshOptions {
   readonly existsSync?: (target: string) => boolean;
 }
 
+function collectEnvCandidates(env: NodeJS.ProcessEnv, keys: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const key of keys) {
+    const val = env[key]?.trim();
+    if (val) out.push(val);
+  }
+  return out;
+}
+
+function collectPathCandidates(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  binNames: readonly string[],
+): string[] {
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const out: string[] = [];
+  for (const dir of rawPath.split(sep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const bin of binNames) out.push(path.join(trimmed, bin));
+  }
+  return out;
+}
+
+function firstExistingCandidate(
+  candidates: readonly string[],
+  exists: (target: string) => boolean,
+): string | null {
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    if (exists(cand)) return cand;
+  }
+  return null;
+}
+
 /**
  * Discover the DeepSeek Harness CLI (`dsh` / `dsh.cmd`) across Windows, macOS, and Linux
  * without any machine-specific hardcoded paths.
@@ -30,13 +68,7 @@ export function discoverDshExecutable(options?: DiscoverDshOptions): string | nu
   const execPath = options?.execPath ?? process.execPath;
   const exists = options?.existsSync ?? fs.existsSync;
 
-  const candidates: string[] = [];
-
-  // 1. Explicit user override environment variables
-  for (const key of ["DSH_BIN", "DEEPSEEK_HARNESS_CLI"]) {
-    const val = env[key]?.trim();
-    if (val) candidates.push(val);
-  }
+  const candidates: string[] = collectEnvCandidates(env, ["DSH_BIN", "DEEPSEEK_HARNESS_CLI"]);
 
   // 2. Relative to current Electron/Node runtime (auto-detects ANY custom DSH install drive/folder)
   if (execPath) {
@@ -51,16 +83,13 @@ export function discoverDshExecutable(options?: DiscoverDshOptions): string | nu
   }
 
   // 3. System PATH lookup
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const pathSep = platform === "win32" ? ";" : ":";
-  const binNames = platform === "win32" ? ["dsh.cmd", "dsh.exe", "dsh"] : ["dsh"];
-  for (const dir of rawPath.split(pathSep)) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const bin of binNames) {
-      candidates.push(path.join(trimmed, bin));
-    }
-  }
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["dsh.cmd", "dsh.exe", "dsh"] : ["dsh"],
+    ),
+  );
 
   // 4. Standard OS install locations
   if (platform === "win32") {
@@ -91,13 +120,7 @@ export function discoverDshExecutable(options?: DiscoverDshOptions): string | nu
     );
   }
 
-  const seen = new Set<string>();
-  for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
-    if (exists(cand)) return cand;
-  }
-  return null;
+  return firstExistingCandidate(candidates, exists);
 }
 
 export interface DiscoverCodexOptions {
@@ -121,13 +144,7 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
   const readFile = options?.readFileSync ?? fs.readFileSync;
   const readDir = options?.readdirSync ?? ((dir: string) => fs.readdirSync(dir));
 
-  const candidates: string[] = [];
-
-  // 1. Explicit user override environment variables
-  for (const key of ["CODEX_BIN", "CODEX_CLI_PATH"]) {
-    const val = env[key]?.trim();
-    if (val) candidates.push(val);
-  }
+  const candidates: string[] = collectEnvCandidates(env, ["CODEX_BIN", "CODEX_CLI_PATH"]);
 
   // 2. Codex Desktop App recorded `CODEX_CLI_PATH` in `~/.codex/config.toml`
   const codexHome = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
@@ -146,16 +163,13 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
   }
 
   // 3. System PATH lookup
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const pathSep = platform === "win32" ? ";" : ":";
-  const binNames = platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"];
-  for (const dir of rawPath.split(pathSep)) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const bin of binNames) {
-      candidates.push(path.join(trimmed, bin));
-    }
-  }
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"],
+    ),
+  );
 
   // 4. Standard OS install locations (including Codex Desktop App WindowsApps bundle)
   if (platform === "win32") {
@@ -204,13 +218,7 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
     );
   }
 
-  const seen = new Set<string>();
-  for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
-    if (exists(cand)) return cand;
-  }
-  return null;
+  return firstExistingCandidate(candidates, exists);
 }
 
 /**
@@ -284,19 +292,8 @@ function resolveBareWindowsCommand(
   if (/[\\/]/.test(command) || /\.[a-z0-9]+$/i.test(command)) {
     return command;
   }
-  const rawPath = env.PATH ?? env.Path ?? "";
-  const exts = [".exe", ".com", ".cmd", ".bat"];
-  for (const dir of rawPath.split(";")) {
-    const trimmed = dir.trim();
-    if (!trimmed) continue;
-    for (const ext of exts) {
-      const candidate = path.join(trimmed, `${command}${ext}`);
-      if (exists(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return command;
+  const bins = [".exe", ".com", ".cmd", ".bat"].map((ext) => `${command}${ext}`);
+  return firstExistingCandidate(collectPathCandidates(env, "win32", bins), exists) ?? command;
 }
 
 /**

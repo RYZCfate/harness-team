@@ -1,31 +1,32 @@
 /** Row-to-domain mappers and UTC timestamp utilities for SQLite rows. */
 
-import type {
-  AgentRecord,
-  AgentRole,
-  AgentState,
-  DecisionStatus,
-  DecisionTargetType,
-  DecisionTriggerReason,
-  EventRecord,
-  HumanDecisionRecord,
-  MergeQueueEntry,
-  MergeQueueStatus,
-  MessageKind,
-  MessageRecord,
-  MessageStance,
-  ModuleRecord,
-  RevisionRecord,
-  RunRecord,
-  RunStatus,
-  ThreadKind,
-  ThreadRecord,
-  ThreadState,
-  TicketKind,
-  TicketRecord,
-  TicketState,
-  WaitEdgeRecord,
-  WaitEdgeState,
+import {
+  StorageError,
+  type AgentRecord,
+  type AgentRole,
+  type AgentState,
+  type DecisionStatus,
+  type DecisionTargetType,
+  type DecisionTriggerReason,
+  type EventRecord,
+  type HumanDecisionRecord,
+  type MergeQueueEntry,
+  type MergeQueueStatus,
+  type MessageKind,
+  type MessageRecord,
+  type MessageStance,
+  type ModuleRecord,
+  type RevisionRecord,
+  type RunRecord,
+  type RunStatus,
+  type ThreadKind,
+  type ThreadRecord,
+  type ThreadState,
+  type TicketKind,
+  type TicketRecord,
+  type TicketState,
+  type WaitEdgeRecord,
+  type WaitEdgeState,
 } from "../domain/index.js";
 
 export type SqlRow = Record<string, unknown>;
@@ -50,19 +51,22 @@ function asNullableNum(val: unknown): number | null {
   return val === null || val === undefined ? null : Number(val);
 }
 
-function loadStrArray(raw: unknown): readonly string[] {
-  const parsed = JSON.parse(asStr(raw) || "[]") as unknown;
-  if (!Array.isArray(parsed)) {
-    return [];
+function parseJsonColumn(raw: unknown, fallback: string): unknown {
+  try {
+    return JSON.parse(asStr(raw) || fallback) as unknown;
+  } catch (err) {
+    throw new StorageError(`Corrupted JSON column in SQLite row: ${String(err)}`);
   }
-  return parsed.map((item) => String(item));
+}
+
+function loadStrArray(raw: unknown): readonly string[] {
+  const parsed = parseJsonColumn(raw, "[]");
+  return Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
 }
 
 function loadRecord(raw: unknown): Readonly<Record<string, unknown>> {
-  const parsed = JSON.parse(asStr(raw) || "{}") as unknown;
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return {};
-  }
+  const parsed = parseJsonColumn(raw, "{}");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
   return parsed as Record<string, unknown>;
 }
 

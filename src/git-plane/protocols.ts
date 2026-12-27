@@ -2,6 +2,7 @@
 
 import type {
   AgentRecord,
+  CompleteMergeInput,
   MergeQueueEntry,
   RevisionRecord,
   RunRecord,
@@ -9,18 +10,7 @@ import type {
   VerificationResult,
 } from "../domain/index.js";
 
-export interface CompleteMergeInput {
-  queueId: number;
-  mergedSha: string;
-  parentSha: string | null;
-  summary: string;
-  rationale?: string;
-  moduleId?: string | null;
-  fixedBugIds?: readonly string[];
-  filesChanged?: readonly string[];
-  diffStat?: string;
-  actor?: string;
-}
+export type { CompleteMergeInput };
 
 export interface MergeStorePort {
   getRun(runId: string): RunRecord;

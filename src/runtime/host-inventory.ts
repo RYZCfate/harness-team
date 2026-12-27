@@ -99,6 +99,34 @@ function scanSkillsDir(
   }
 }
 
+const IGNORED_MCP_IDS = new Set(["ai_team", "ai-team"]);
+
+function parseDshYamlMcpBlock(sid: string, seg: string): DiscoveredMcpServer {
+  const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
+  const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
+  const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
+  const argsJsonMatch = /args:\s*(\[[^\r\n]+\])/.exec(seg);
+  let args: string[] | undefined;
+  if (argsJsonMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(argsJsonMatch[1]) as unknown;
+      if (Array.isArray(parsed)) args = parsed.map(String);
+    } catch {
+      // Ignore non-JSON args syntax.
+    }
+  }
+  const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
+  return {
+    serverId: sid,
+    transport: isHttp ? "streamable_http" : "stdio",
+    command: cmdMatch?.[1]?.trim(),
+    args,
+    url: urlMatch?.[1]?.trim(),
+    description: "DeepSeek Harness 已安装 MCP",
+    source: "dsh",
+  };
+}
+
 /** Parse MCP server definitions from DSH Cordis `cordis.patch.yml` (both mcp-manager & mcp-client). */
 function scanDshCordisPatchMcps(
   patchPath: string,
@@ -116,69 +144,30 @@ function scanDshCordisPatchMcps(
   const clientRegex = /dsh-mcp-client[\s\S]*?(?=\r?\n-\s+(?:id:|insert:)|$)/g;
   for (const m of text.matchAll(clientRegex)) {
     const seg = m[0];
-    const nameMatch = /serverName:\s*["']?([a-zA-Z0-9_.-]+)["']?/.exec(seg);
-    const sid = nameMatch?.[1]?.trim();
-    if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;
-    const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
-    const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
-    const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
-    const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
-    out.set(sid, {
-      serverId: sid,
-      transport: isHttp ? "streamable_http" : "stdio",
-      command: cmdMatch?.[1]?.trim(),
-      url: urlMatch?.[1]?.trim(),
-      description: "DeepSeek Harness 已安装 MCP",
-      source: "dsh",
-    });
+    const sid = /serverName:\s*["']?([a-zA-Z0-9_.-]+)["']?/.exec(seg)?.[1]?.trim();
+    if (!sid || IGNORED_MCP_IDS.has(sid) || out.has(sid)) continue;
+    out.set(sid, parseDshYamlMcpBlock(sid, seg));
   }
 
-  // 2. `@deepseek-ai/dsh-mcp-manager` `servers:` map entries with command/args/url extraction
+  // 2. `@deepseek-ai/dsh-mcp-manager` `servers:` map entries
   const mgrMatch = /servers:\s*\r?\n((?:[ \t]+.+\r?\n?)*)/.exec(text);
   if (mgrMatch?.[1]) {
-    const lines = mgrMatch[1].split(/\r?\n/);
     let baseIndent: number | null = null;
     let currentId: string | null = null;
     let currentBuf: string[] = [];
 
     const flushServer = (): void => {
-      if (!currentId || currentId === "ai_team" || currentId === "ai-team" || out.has(currentId)) {
-        return;
-      }
-      const seg = currentBuf.join("\n");
-      const transportMatch = /transport:\s*["']?([a-zA-Z0-9_-]+)["']?/.exec(seg);
-      const urlMatch = /url:\s*["']?([^\s"']+)["']?/.exec(seg);
-      const cmdMatch = /command:\s*["']?([^\r\n"']+)["']?/.exec(seg);
-      const argsJsonMatch = /args:\s*(\[[^\r\n]+\])/.exec(seg);
-      let args: string[] | undefined;
-      if (argsJsonMatch?.[1]) {
-        try {
-          const parsed = JSON.parse(argsJsonMatch[1]) as unknown;
-          if (Array.isArray(parsed)) args = parsed.map(String);
-        } catch {
-          // Ignore non-JSON args syntax.
-        }
-      }
-      const isHttp = transportMatch?.[1]?.includes("http") || Boolean(urlMatch?.[1]);
-      out.set(currentId, {
-        serverId: currentId,
-        transport: isHttp ? "streamable_http" : "stdio",
-        command: cmdMatch?.[1]?.trim(),
-        args,
-        url: urlMatch?.[1]?.trim(),
-        description: "DeepSeek Harness 已安装 MCP",
-        source: "dsh",
-      });
+      if (!currentId || IGNORED_MCP_IDS.has(currentId) || out.has(currentId)) return;
+      out.set(currentId, parseDshYamlMcpBlock(currentId, currentBuf.join("\n")));
     };
 
-    for (const line of lines) {
+    for (const line of mgrMatch[1].split(/\r?\n/)) {
       if (!line.trim() || line.trim().startsWith("#")) continue;
       const indent = line.length - line.trimStart().length;
       if (baseIndent === null) baseIndent = indent;
       if (indent === baseIndent) {
         flushServer();
-        const keyMatch = /^([a-zA-Z0-9_.-]+):\s*$/.exec(line.trim());
-        currentId = keyMatch?.[1] ?? null;
+        currentId = /^([a-zA-Z0-9_.-]+):\s*$/.exec(line.trim())?.[1] ?? null;
         currentBuf = [];
       } else if (currentId) {
         currentBuf.push(line);
@@ -195,7 +184,7 @@ function scanClaudeJsonMcps(jsonPath: string, out: Map<string, DiscoveredMcpServ
     const servers = raw.mcpServers as Record<string, unknown> | undefined;
     if (!servers || typeof servers !== "object") return;
     for (const [sid, cfg] of Object.entries(servers)) {
-      if (!sid || sid === "ai_team" || sid === "ai-team" || out.has(sid)) continue;
+      if (!sid || IGNORED_MCP_IDS.has(sid) || out.has(sid)) continue;
       const rec = (typeof cfg === "object" && cfg !== null ? cfg : {}) as Record<string, unknown>;
       const url = typeof rec.url === "string" ? rec.url : undefined;
       const command = typeof rec.command === "string" ? rec.command : undefined;
@@ -386,33 +375,20 @@ export function discoverHostInventory(options?: {
 
 /** Convert a host-discovered MCP server into an executable `ExternalMcpServerConfig` if launchable. */
 export function discoveredMcpToConfig(srv: DiscoveredMcpServer): ExternalMcpServerConfig | null {
-  if (srv.transport === "stdio" && srv.command?.trim()) {
-    return {
-      server_id: srv.serverId,
-      transport: "stdio",
-      command: srv.command.trim(),
-      args: [...(srv.args ?? [])],
-      url: null,
-      env_refs: {},
-      header_refs: {},
-      cwd: null,
-      description: srv.description,
-    };
-  }
-  if (srv.transport === "streamable_http" && srv.url?.trim()) {
-    return {
-      server_id: srv.serverId,
-      transport: "streamable_http",
-      command: null,
-      args: [],
-      url: srv.url.trim(),
-      env_refs: {},
-      header_refs: {},
-      cwd: null,
-      description: srv.description,
-    };
-  }
-  return null;
+  const isStdio = srv.transport === "stdio" && Boolean(srv.command?.trim());
+  const isHttp = srv.transport === "streamable_http" && Boolean(srv.url?.trim());
+  if (!isStdio && !isHttp) return null;
+  return {
+    server_id: srv.serverId,
+    transport: srv.transport,
+    command: isStdio ? srv.command!.trim() : null,
+    args: isStdio ? [...(srv.args ?? [])] : [],
+    url: isHttp ? srv.url!.trim() : null,
+    env_refs: {},
+    header_refs: {},
+    cwd: null,
+    description: srv.description,
+  };
 }
 
 /** Resolve MCP server IDs against BOTH profile `mcp_registry` and live host-installed MCPs. */

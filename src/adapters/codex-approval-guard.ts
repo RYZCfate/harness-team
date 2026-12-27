@@ -9,7 +9,7 @@ import {
   type ExternalMcpServerConfig,
   type SecurityPolicy,
 } from "../domain/index.js";
-import { resolveSecretEnvRefs } from "./deepseek-harness.js";
+import { resolveMcpServerEntries } from "./shared.js";
 
 export interface FileApprovalVerdict {
   readonly decision: "accept" | "decline";
@@ -128,33 +128,21 @@ export function buildCodexAppServerConfigOverlay(options: {
   readonly disabledHostPlugins?: readonly string[];
   readonly sourceEnv?: NodeJS.ProcessEnv;
 }): Record<string, unknown> {
-  const sourceEnv = options.sourceEnv ?? process.env;
   const mcpServers: Record<string, Record<string, unknown>> = {};
-
-  if (options.mcpEndpoint.startsWith("http://") || options.mcpEndpoint.startsWith("https://")) {
-    mcpServers.ai_team = {
-      url: options.mcpEndpoint,
-      http_headers: { Authorization: `Bearer ${options.turnToken}` },
-      enabled: true,
-    };
-  }
-
-  for (const srv of options.extraMcpServers ?? []) {
-    if (srv.transport === "streamable_http" && srv.url) {
-      const headers = resolveSecretEnvRefs(srv.header_refs ?? {}, sourceEnv);
-      mcpServers[srv.server_id] = {
-        url: srv.url,
+  for (const entry of resolveMcpServerEntries(options)) {
+    if (entry.transport === "streamable_http") {
+      mcpServers[entry.serverId] = {
+        url: entry.url,
         enabled: true,
-        ...(Object.keys(headers).length > 0 ? { http_headers: headers } : {}),
+        ...(Object.keys(entry.headers).length > 0 ? { http_headers: entry.headers } : {}),
       };
-    } else if (srv.transport === "stdio" && srv.command) {
-      const envMap = resolveSecretEnvRefs(srv.env_refs ?? {}, sourceEnv);
-      mcpServers[srv.server_id] = {
-        command: srv.command,
-        args: [...srv.args],
+    } else {
+      mcpServers[entry.serverId] = {
+        command: entry.command,
+        args: [...entry.args],
         enabled: true,
-        ...(srv.cwd ? { cwd: srv.cwd } : {}),
-        ...(Object.keys(envMap).length > 0 ? { env: envMap } : {}),
+        ...(entry.cwd ? { cwd: entry.cwd } : {}),
+        ...(Object.keys(entry.env).length > 0 ? { env: entry.env } : {}),
       };
     }
   }
