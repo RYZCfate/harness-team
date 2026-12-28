@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { MockAdapter, type HarnessAdapter } from "../../src/adapters/index.js";
+import { startInteractiveDemo } from "../../src/cli/demo-runner.js";
 import { CodexPluginMcpServer, renderCodexLiveRoomHtml } from "../../src/codex-plugin/index.js";
 import type { SecurityPolicy } from "../../src/domain/index.js";
 import { removeDirRecursive } from "../../src/git-plane/index.js";
@@ -249,5 +250,53 @@ describe("v2.3.0 peer-benchmarked features & audit fixes", () => {
     const text = new TextDecoder().decode(chunk.value);
     expect(text).toContain(": connected");
     controller.abort();
+  });
+
+  it("starts a $0 interactive sandbox demo with 2 modules, review back-and-forth, PR diff, and live rework", async () => {
+    const demo = await startInteractiveDemo({ port: 0, openBrowser: false });
+    try {
+      expect(demo.snapshot.run.status).toBe("awaiting_delivery");
+      expect(demo.snapshot.modules).toHaveLength(2);
+      expect(demo.snapshot.revisions.length).toBeGreaterThanOrEqual(3);
+      // Verify live workbench HTTP serves HTML & summary PR diff
+      const pageRes = await fetch(demo.roomUrl);
+      expect(pageRes.status).toBe(200);
+      const diffResp = await fetch(`${demo.url}/api/tool`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "ai_team_diff",
+          arguments: { run_id: demo.runId, revision_id: "summary" },
+        }),
+      });
+      const diffBody = (await diffResp.json()) as {
+        structuredContent?: { ok?: boolean; files_changed?: string[] };
+      };
+      expect(diffBody.structuredContent?.ok).toBe(true);
+      expect(diffBody.structuredContent?.files_changed).toContain("src/auth/login.js");
+      expect(diffBody.structuredContent?.files_changed).toContain("src/billing/invoice.js");
+
+      // Verify interactive rework button works live in demo mode at $0 cost
+      const rwResp = await fetch(`${demo.url}/api/tool`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "ai_team_request_rework",
+          arguments: {
+            run_id: demo.runId,
+            module_id: "auth",
+            feedback: "Add comment noting demo rework",
+            background: false,
+          },
+        }),
+      });
+      const rwBody = (await rwResp.json()) as {
+        structuredContent?: { ok?: boolean; snapshot?: { run?: { status?: string } } };
+      };
+      expect(rwBody.structuredContent?.ok).toBe(true);
+      expect(rwBody.structuredContent?.snapshot?.run?.status).toBe("awaiting_delivery");
+    } finally {
+      await demo.close();
+    }
   });
 });

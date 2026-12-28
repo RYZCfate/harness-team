@@ -81,6 +81,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  ai-team install-dsh [--dsh <path>]             Register built TS v2 plugin into DeepSeek Harness",
         "  ai-team install-codex [--codex <path>]         Register built Codex App plugin marketplace & install",
         "  ai-team console [--port <port>]                Launch standalone 127.0.0.1 visual Config & Live Room UI",
+        "  ai-team demo [--port <port>] [--no-open]       Launch $0 interactive multi-agent demo in a temp Git repo",
         "  ai-team mcp                                    Start universal stdio MCP server (Claude/Codex/Linux)",
       ].join("\n"),
     );
@@ -216,6 +217,28 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     await new Promise<void>((resolve) => {
       const stop = () => {
         void srv.close().finally(() => resolve());
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    return 0;
+  }
+
+  if (cmd === "demo") {
+    const portArg = readFlag(allArgs, "--port");
+    const port = portArg && Number.isFinite(Number(portArg)) ? Number(portArg) : 47892;
+    const openBrowser = !allArgs.includes("--no-open");
+    const { startInteractiveDemo } = await import("./demo-runner.js");
+    const handle = await startInteractiveDemo({ port, openBrowser });
+    console.log("");
+    console.log("Harness Team interactive demo is live ($0 API cost, isolated temp Git repo):");
+    console.log(`  Workbench: ${handle.roomUrl}`);
+    console.log(`  Temp repo: ${handle.repoDir}`);
+    console.log("  Try: inspect the Work-Progress Group Chat, click any Agent card, review the PR Diff, or click '打回返工修改'!");
+    console.log("  Press Ctrl+C to stop and clean up the temporary repo.");
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        void handle.close().finally(() => resolve());
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);

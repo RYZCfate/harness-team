@@ -242,7 +242,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.3.1" },
+          appInfo: { name: "harness-team-room", version: "2.3.2" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });

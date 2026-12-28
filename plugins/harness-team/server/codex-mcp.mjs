@@ -7995,7 +7995,21 @@ var WorktreeManager = class {
   }
   /** Project an agent's tracked diff and untracked files onto a full shadow worktree. */
   async applyWorktreeChanges(agentWtPath, baseSha, shadowWtPath) {
-    const diffRes = await this.runner.run(["diff", "--binary", baseSha], { cwd: agentWtPath });
+    let effectiveBase = baseSha;
+    const shadowHeadRes = await this.runner.run(["rev-parse", "HEAD"], {
+      cwd: shadowWtPath,
+      check: false
+    });
+    if (shadowHeadRes.exitCode === 0 && shadowHeadRes.stdout.trim()) {
+      const mbRes = await this.runner.run(["merge-base", "HEAD", shadowHeadRes.stdout.trim()], {
+        cwd: agentWtPath,
+        check: false
+      });
+      if (mbRes.exitCode === 0 && mbRes.stdout.trim()) {
+        effectiveBase = mbRes.stdout.trim();
+      }
+    }
+    const diffRes = await this.runner.run(["diff", "--binary", effectiveBase], { cwd: agentWtPath });
     const conflicts = [];
     if (diffRes.stdout.trim().length > 0) {
       const applyRes = await this.runner.run(["apply", "--whitespace=nowarn", "-"], {
@@ -8004,7 +8018,7 @@ var WorktreeManager = class {
         check: false
       });
       if (applyRes.exitCode !== 0) {
-        const namesRes = await this.runner.run(["diff", "--name-only", baseSha], {
+        const namesRes = await this.runner.run(["diff", "--name-only", effectiveBase], {
           cwd: agentWtPath,
           check: false
         });
@@ -16433,7 +16447,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.3.1" },
+          appInfo: { name: "harness-team-room", version: "2.3.2" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -17407,7 +17421,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.3.1" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.3.2" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
