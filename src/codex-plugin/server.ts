@@ -8,7 +8,6 @@
 
 import path from "node:path";
 import readline from "node:readline";
-import { fileURLToPath } from "node:url";
 
 import { dispatchMcpJsonRpc, jsonRpcError, jsonRpcResult } from "../mcp/index.js";
 import {
@@ -118,7 +117,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.4.0" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.4.1" },
       }) as unknown as Record<string, unknown>;
     }
 
@@ -596,15 +595,4 @@ export async function runCodexPluginMcpServer(
     pendingClientReqs.delete(k);
   }
   await server.close();
-}
-
-const isMain =
-  process.argv[1] !== undefined &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-
-if (isMain) {
-  runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
-    process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}\n`);
-    process.exitCode = 1;
-  });
 }

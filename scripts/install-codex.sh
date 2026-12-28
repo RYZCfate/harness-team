@@ -6,14 +6,20 @@ CODEX_BIN_ARG="${1:-${CODEX_BIN:-}}"
 
 cd "$ROOT_DIR"
 
+if command -v pnpm >/dev/null 2>&1; then
+  PKG_MGR="pnpm"
+else
+  PKG_MGR="npm"
+fi
+
 if [ ! -d "$ROOT_DIR/node_modules" ]; then
-  echo "Installing dependencies..."
-  pnpm install
+  echo "Installing dependencies with $PKG_MGR..."
+  "$PKG_MGR" install
 fi
 
 echo "Building harness-team (OpenAI Codex App native plugin)..."
-pnpm run build
-pnpm run build:codex-plugin
+"$PKG_MGR" run build
+"$PKG_MGR" run build:codex-plugin
 
 if [ -n "$CODEX_BIN_ARG" ]; then
   node "$ROOT_DIR/dist/cli/ai-team.js" install-codex --enable-mcp-apps --codex "$CODEX_BIN_ARG"

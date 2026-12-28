@@ -5,14 +5,9 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// ts/src/claude-plugin/server.ts
-import path24 from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-
 // ts/src/codex-plugin/server.ts
 import path23 from "node:path";
 import readline5 from "node:readline";
-import { fileURLToPath } from "node:url";
 
 // ts/src/mcp/http-bridge.ts
 import http from "node:http";
@@ -495,8 +490,8 @@ function getErrorMap() {
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path25, errorMaps, issueData } = params;
-  const fullPath = [...path25, ...issueData.path || []];
+  const { data, path: path24, errorMaps, issueData } = params;
+  const fullPath = [...path24, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -612,11 +607,11 @@ var errorUtil;
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path25, key) {
+  constructor(parent, value, path24, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path25;
+    this._path = path24;
     this._key = key;
   }
   get path() {
@@ -9923,14 +9918,14 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
     adj.set(edge.waiterAgentId, list);
   }
   const visited = /* @__PURE__ */ new Set();
-  const path25 = [waiterAgentId];
+  const path24 = [waiterAgentId];
   function dfs(node) {
-    path25.push(node);
+    path24.push(node);
     if (node === waiterAgentId) {
-      return [...path25];
+      return [...path24];
     }
     if (visited.has(node)) {
-      path25.pop();
+      path24.pop();
       return null;
     }
     visited.add(node);
@@ -9940,7 +9935,7 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
         return found;
       }
     }
-    path25.pop();
+    path24.pop();
     return null;
   }
   return dfs(targetAgentId);
@@ -17020,7 +17015,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.4.0" },
+          appInfo: { name: "harness-team-room", version: "2.4.1" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -17994,7 +17989,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.0" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.1" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
@@ -18426,27 +18421,15 @@ async function runCodexPluginMcpServer(configDir, options) {
   }
   await server.close();
 }
-var isMain = process.argv[1] !== void 0 && path23.resolve(process.argv[1]) === path23.resolve(fileURLToPath(import.meta.url));
-if (isMain) {
-  runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
-    process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}
-`);
-    process.exitCode = 1;
-  });
-}
 
 // ts/src/claude-plugin/server.ts
 async function runClaudePluginMcpServer(configDir) {
   return runCodexPluginMcpServer(configDir, { preferredPlatform: "claude_code" });
 }
-var isMain2 = process.argv[1] !== void 0 && path24.resolve(process.argv[1]) === path24.resolve(fileURLToPath2(import.meta.url));
-if (isMain2) {
-  runClaudePluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
-    process.stderr.write(`Claude Code plugin MCP fatal error: ${String(err)}
+
+// ts/src/claude-plugin/bin.ts
+runClaudePluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
+  process.stderr.write(`Claude Code plugin MCP fatal error: ${String(err)}
 `);
-    process.exitCode = 1;
-  });
-}
-export {
-  runClaudePluginMcpServer
-};
+  process.exitCode = 1;
+});

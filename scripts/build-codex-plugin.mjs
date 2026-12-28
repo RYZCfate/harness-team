@@ -29,7 +29,7 @@ fs.mkdirSync(path.join(PLUGIN_ROOT, "assets"), { recursive: true });
 
 // 1. Single-file Node 24 esbuild bundle for the Codex App Plugin MCP + MCP Apps server
 await esbuild.build({
-  entryPoints: [path.join(PROJECT_ROOT, "src", "codex-plugin", "server.ts")],
+  entryPoints: [path.join(PROJECT_ROOT, "src", "codex-plugin", "bin.ts")],
   outfile: path.join(PLUGIN_ROOT, "server", "codex-mcp.mjs"),
   bundle: true,
   platform: "node",
@@ -106,7 +106,7 @@ const interfaceBlock = {
 
 const sharedManifest = {
   name: "harness-team",
-  version: "2.4.0",
+  version: "2.4.1",
   description:
     "Isolated multi-agent engineering orchestration for Codex: Git Worktree ScopeGuard rollback, hidden Shadow Verification, independent QA sign-off, serialized merge gating, and clean main delivery.",
   author: {

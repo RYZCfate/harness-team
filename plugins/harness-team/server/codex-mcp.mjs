@@ -8,7 +8,6 @@ var __export = (target, all) => {
 // ts/src/codex-plugin/server.ts
 import path23 from "node:path";
 import readline5 from "node:readline";
-import { fileURLToPath } from "node:url";
 
 // ts/src/mcp/http-bridge.ts
 import http from "node:http";
@@ -17016,7 +17015,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.4.0" },
+          appInfo: { name: "harness-team-room", version: "2.4.1" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -17990,7 +17989,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.0" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.1" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
@@ -18422,15 +18421,10 @@ async function runCodexPluginMcpServer(configDir, options) {
   }
   await server.close();
 }
-var isMain = process.argv[1] !== void 0 && path23.resolve(process.argv[1]) === path23.resolve(fileURLToPath(import.meta.url));
-if (isMain) {
-  runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
-    process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}
+
+// ts/src/codex-plugin/bin.ts
+runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
+  process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}
 `);
-    process.exitCode = 1;
-  });
-}
-export {
-  CodexPluginMcpServer,
-  runCodexPluginMcpServer
-};
+  process.exitCode = 1;
+});

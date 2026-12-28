@@ -20,7 +20,7 @@ Want to see the workbench, Work-Progress Group Chat, per-agent control drawer, a
 ```bash
 git clone https://github.com/RYZCfate/harness-team.git
 cd harness-team
-pnpm install && pnpm run build
+npm install && npm run build
 node dist/cli/ai-team.js demo
 ```
 
@@ -66,9 +66,9 @@ claude plugin install harness-team@harness-team
 ```
 
 - Uses Claude Code's official plugin manifest (`.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json`), `${CLAUDE_PLUGIN_ROOT}` `.mcp.json`, native `/harness-team` Skill, headless `stream-json` + `--resume` (Anthropic prompt-cache friendly), `--effort`, `--strict-mcp-config`, and **official `PreToolUse` ScopeGuard hooks** (`permissionDecision: "deny"`) that block out-of-scope writes and forbidden Git commands before disk execution.
-- **From source**:
+- **From source** (works with `npm` or `pnpm`):
 ```bash
-pnpm install && pnpm run build && pnpm run build:claude-plugin
+npm install && npm run build && npm run build:claude-plugin
 node dist/cli/ai-team.js install-claude
 ```
 
@@ -91,7 +91,7 @@ Tip: enable `enable_mcp_apps = true` under `[features]` in `~/.codex/config.toml
 ```bash
 git clone https://github.com/RYZCfate/harness-team.git
 cd harness-team
-pnpm install && pnpm run build && pnpm run build:codex-plugin
+npm install && npm run build && npm run build:codex-plugin
 node dist/cli/ai-team.js install-codex --enable-mcp-apps
 ```
 

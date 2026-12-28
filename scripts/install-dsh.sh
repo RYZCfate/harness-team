@@ -6,14 +6,20 @@ DSH_BIN_ARG="${1:-${DSH_BIN:-}}"
 
 cd "$ROOT_DIR"
 
+if command -v pnpm >/dev/null 2>&1; then
+  PKG_MGR="pnpm"
+else
+  PKG_MGR="npm"
+fi
+
 if [ ! -d "$ROOT_DIR/node_modules" ]; then
-  echo "Installing dependencies..."
-  pnpm install
+  echo "Installing dependencies with $PKG_MGR..."
+  "$PKG_MGR" install
 fi
 
 echo "Building harness-team (DeepSeek Harness single-process plugin)..."
-pnpm run build
-pnpm run build:dsh-plugin
+"$PKG_MGR" run build
+"$PKG_MGR" run build:dsh-plugin
 
 if [ -n "$DSH_BIN_ARG" ]; then
   node "$ROOT_DIR/dist/cli/ai-team.js" install-dsh --dsh "$DSH_BIN_ARG"

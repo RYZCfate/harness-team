@@ -415,5 +415,24 @@ describe("Claude Code official CLI adapter, PreToolUse ScopeGuard hook, catalog 
       mcpServers: Record<string, { args: string[] }>;
     };
     expect(mcpDoc.mcpServers["harness-team"]?.args[0]).toContain("${CLAUDE_PLUGIN_ROOT}");
+
+    // Regression: bundled claude-mcp.mjs must respond ONCE per JSON-RPC request (no double-start!)
+    const probeInput = [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    ].join("\n") + "\n";
+    const probeCfg = makeTmpDir("cc-bundle-cfg-");
+    const run = spawnSync(process.execPath, [serverPath], {
+      cwd: pluginRoot,
+      env: { ...process.env, AI_TEAM_CONFIG_DIR: probeCfg },
+      input: probeInput,
+      encoding: "utf8",
+      timeout: 8000,
+    });
+    expect(run.status).toBe(0);
+    const lines = run.stdout.trim().split(/\r?\n/).filter(Boolean);
+    expect(lines).toHaveLength(2);
+    const listResp = JSON.parse(lines[1]!) as { result?: { tools?: unknown[] } };
+    expect(listResp.result?.tools?.length).toBe(14);
   });
 });

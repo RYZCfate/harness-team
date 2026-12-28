@@ -15,7 +15,7 @@
 ```bash
 git clone https://github.com/RYZCfate/harness-team.git
 cd harness-team
-pnpm install && pnpm run build
+npm install && npm run build
 node dist/cli/ai-team.js demo
 ```
 
@@ -62,9 +62,9 @@ claude plugin install harness-team@harness-team
 ```
 
 - 完全基于 Claude Code 官方能力：`.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json` + `${CLAUDE_PLUGIN_ROOT}` `.mcp.json` + `/harness-team` 原生技能；子智能体通过官方 `claude -p --output-format stream-json`、`--resume`（完整命中 Anthropic Prompt Cache）、`--effort`、`--strict-mcp-config` 独立加载 MCP，并通过官方 **`PreToolUse` Hook**（`permissionDecision: "deny"`）在落盘前实时拦截越界编辑与危险 Git 命令。
-- **从源码本地安装**：
+- **从源码本地安装**（`npm` 或 `pnpm` 均可）：
 ```bash
-pnpm install && pnpm run build && pnpm run build:claude-plugin
+npm install && npm run build && npm run build:claude-plugin
 node dist/cli/ai-team.js install-claude
 ```
 
@@ -87,7 +87,7 @@ codex plugin add harness-team@harness-team
 ```bash
 git clone https://github.com/RYZCfate/harness-team.git
 cd harness-team
-pnpm install && pnpm run build && pnpm run build:codex-plugin
+npm install && npm run build && npm run build:codex-plugin
 node dist/cli/ai-team.js install-codex --enable-mcp-apps
 ```
 
