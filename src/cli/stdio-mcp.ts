@@ -86,14 +86,74 @@ export const CONTROL_MCP_TOOLS: readonly ControlToolDef[] = [
   },
   {
     name: "ai_team_interject",
-    description: "Inject human guidance into an active multi-agent discussion thread.",
+    description:
+      "Send live human guidance to the whole team or directly to one `target_agent` (keeps sibling contexts clean).",
     inputSchema: {
       type: "object",
-      required: ["thread_id", "content"],
+      required: ["content"],
       properties: {
         run_id: { type: "string" },
         thread_id: { type: "string" },
+        target_agent: { type: "string" },
         content: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "ai_team_inventory",
+    description: "Discover host-installed Plugins, MCP servers, and Skills across Claude Code, Codex, and DSH.",
+    inputSchema: { type: "object", properties: { repo_root: { type: "string" } } },
+  },
+  {
+    name: "ai_team_agent_control",
+    description: "Independently pause, resume, interrupt, wake, or update Skills/MCP/Plugins loadout for a single agent.",
+    inputSchema: {
+      type: "object",
+      required: ["agent_id", "action"],
+      properties: {
+        run_id: { type: "string" },
+        agent_id: { type: "string" },
+        action: { type: "string", enum: ["pause", "resume", "interrupt", "wake", "update_loadout"] },
+        loadout: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "ai_team_diff",
+    description: "Inspect full pre-delivery net PR diff (`revision_id='summary'`) or a specific verified revision (`v2...`).",
+    inputSchema: {
+      type: "object",
+      required: ["revision_id"],
+      properties: {
+        run_id: { type: "string" },
+        revision_id: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "ai_team_request_rework",
+    description: "Send PR review rework feedback to a module owner to fix, re-verify, and re-merge before delivery.",
+    inputSchema: {
+      type: "object",
+      required: ["feedback"],
+      properties: {
+        run_id: { type: "string" },
+        feedback: { type: "string" },
+        module_id: { type: "string" },
+        target_agent: { type: "string" },
+        background: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "ai_team_control",
+    description: "Pause, resume, or stop the active multi-agent run.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        run_id: { type: "string" },
+        action: { type: "string", enum: ["pause", "resume", "stop"] },
       },
     },
   },
@@ -213,6 +273,29 @@ export class StdioControlMcpDispatcher {
           markdown: summarizeRunSnapshot(snap),
           timeline_markdown: snap.timelineMarkdown,
         };
+      }
+      case "ai_team_inventory":
+        return { ok: true, ...this.tools.getInventory(args) };
+      case "ai_team_agent_control": {
+        const res = await this.tools.controlAgent(args);
+        return { ...formatSnapshotResult(res.snapshot), agent_id: res.agent_id, action: res.action };
+      }
+      case "ai_team_diff":
+        return await this.tools.getDiff(args);
+      case "ai_team_request_rework": {
+        const res = await this.tools.requestRework({
+          ...args,
+          auto_drain: args.background !== true,
+        });
+        return {
+          ...formatSnapshotResult(res.snapshot),
+          ticket_id: res.ticketId,
+          assignee_agent_id: res.assigneeAgentId,
+        };
+      }
+      case "ai_team_control": {
+        const res = await this.tools.controlRun(args);
+        return { ...formatSnapshotResult(res.snapshot), action: res.action };
       }
       case "ai_team_deliver": {
         const { deliveredSha, snapshot } = await this.tools.deliver(args);

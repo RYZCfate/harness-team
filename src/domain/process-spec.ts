@@ -330,6 +330,53 @@ export function unwrapElectronCmdShim(
   };
 }
 
+/**
+ * Unwrap a standard npm-generated Windows `.cmd` shim (e.g. `claude.cmd`, `codex.cmd`)
+ * directly into `node.exe <cli.js>` so multi-line arguments (like `--append-system-prompt`)
+ * bypass `cmd.exe`'s 8,191-char limit and `%VAR%` / metacharacter mangling.
+ */
+export function unwrapNodeCmdShim(
+  cmdPath: string,
+  options?: {
+    readFileSync?: (target: string, enc: BufferEncoding) => string;
+    existsSync?: (target: string) => boolean;
+    nodeExecPath?: string;
+  },
+): { command: string; prefixArgs: readonly string[]; envOverlay: Readonly<Record<string, string>> } | null {
+  const exists = options?.existsSync ?? fs.existsSync;
+  const readFile = options?.readFileSync ?? fs.readFileSync;
+  if (!exists(cmdPath)) return null;
+
+  let content: string;
+  try {
+    content = readFile(cmdPath, "utf8");
+  } catch {
+    return null;
+  }
+
+  // Matches standard npm cmd-shim lines like:
+  //   "%_prog%"  "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*
+  //   "%~dp0\node.exe"  "%~dp0\node_modules\...\bin.mjs" %*
+  const match =
+    /"(?:%_prog%|%~?dp0%?[\\/]+node(?:\.exe)?|node(?:\.exe)?)"\s+"%~?dp0%?[\\/]+([^"\r\n]+\.(?:c|m)?js)"\s+%\*/i.exec(
+      content,
+    );
+  if (!match?.[1]) return null;
+
+  const cmdDir = path.dirname(path.resolve(cmdPath));
+  const scriptRel = match[1].replace(/^[\\/]+/, "");
+  const resolvedScript = path.resolve(cmdDir, scriptRel);
+  if (!exists(resolvedScript)) return null;
+
+  const siblingNode = path.join(cmdDir, "node.exe");
+  const nodeExe = exists(siblingNode) ? siblingNode : (options?.nodeExecPath ?? process.execPath);
+  return {
+    command: nodeExe,
+    prefixArgs: [resolvedScript],
+    envOverlay: {},
+  };
+}
+
 function quoteCmdToken(token: string, isBareCommand: boolean): string {
   const cleaned = token.replace(/[\r\n\0]/g, " ");
   if (isBareCommand && /^[A-Za-z0-9._-]+$/.test(cleaned)) {
@@ -392,10 +439,16 @@ export function resolvePortableSpawn(
   }
 
   if (platform === "win32" && /\.(cmd|bat)$/i.test(resolvedCommand)) {
-    const unwrapped = unwrapElectronCmdShim(resolvedCommand, {
-      existsSync: options?.existsSync,
-      readFileSync: options?.readFileSync,
-    });
+    const unwrapped =
+      unwrapElectronCmdShim(resolvedCommand, {
+        existsSync: options?.existsSync,
+        readFileSync: options?.readFileSync,
+      }) ??
+      unwrapNodeCmdShim(resolvedCommand, {
+        existsSync: options?.existsSync,
+        readFileSync: options?.readFileSync,
+        nodeExecPath: options?.execPath,
+      });
     if (unwrapped) {
       return {
         command: unwrapped.command,

@@ -19,7 +19,29 @@ const WORKSPACE_SUBDIRS = [
   "api",
 ] as const;
 
-function detectInDirectory(dir: string, relPrefix: string | null): DetectedVerification | null {
+function isExecutableOnPath(
+  binName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const names = platform === "win32" ? [`${binName}.cmd`, `${binName}.exe`, binName] : [binName];
+  for (const dir of rawPath.split(sep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const n of names) {
+      if (fs.existsSync(path.join(trimmed, n))) return true;
+    }
+  }
+  return false;
+}
+
+function detectInDirectory(
+  dir: string,
+  relPrefix: string | null,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): DetectedVerification | null {
   const labelPrefix = relPrefix ? `${relPrefix}/` : "";
 
   // 1. Node.js / TypeScript (`package.json`)
@@ -30,7 +52,8 @@ function detectInDirectory(dir: string, relPrefix: string | null): DetectedVerif
         scripts?: Record<string, string>;
       };
       const scripts = pkg.scripts ?? {};
-      const usePnpm = fs.existsSync(path.join(dir, "pnpm-lock.yaml"));
+      const usePnpm =
+        fs.existsSync(path.join(dir, "pnpm-lock.yaml")) && isExecutableOnPath("pnpm", sourceEnv);
       const pm = process.platform === "win32" ? (usePnpm ? "pnpm.cmd" : "npm.cmd") : usePnpm ? "pnpm" : "npm";
       const dirArgs = relPrefix ? (usePnpm ? ["--dir", relPrefix] : ["--prefix", relPrefix]) : [];
 
@@ -135,15 +158,19 @@ function detectInDirectory(dir: string, relPrefix: string | null): DetectedVerif
  * Inspect target repository root (and common single-level workspace subdirectories like `ts/`,
  * `backend/`, `frontend/`) to infer the safest real verification command.
  */
-export function detectProjectVerificationCommand(repoRoot: string): DetectedVerification | null {
+export function detectProjectVerificationCommand(
+  repoRoot: string,
+  options?: { readonly env?: NodeJS.ProcessEnv },
+): DetectedVerification | null {
   const root = path.resolve(repoRoot);
-  const rootDetected = detectInDirectory(root, null);
+  const env = options?.env ?? process.env;
+  const rootDetected = detectInDirectory(root, null, env);
   if (rootDetected) return rootDetected;
 
   for (const sub of WORKSPACE_SUBDIRS) {
     const subDir = path.join(root, sub);
     if (fs.existsSync(subDir) && fs.statSync(subDir).isDirectory()) {
-      const detected = detectInDirectory(subDir, sub);
+      const detected = detectInDirectory(subDir, sub, env);
       if (detected) return detected;
     }
   }

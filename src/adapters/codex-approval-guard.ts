@@ -28,11 +28,18 @@ const FORBIDDEN_COMMAND_PATTERNS: readonly { pattern: RegExp; reason: string }[]
   { pattern: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:\/|~|\.\.)/i, reason: "Destructive root/parent delete forbidden" },
 ];
 
+function normalizeWinDrive(absPath: string): string {
+  return /^[A-Z]:/.test(absPath) ? absPath[0]!.toLowerCase() + absPath.slice(1) : absPath;
+}
+
 function toWorktreeRelPath(rawPath: string, worktreeRoot: string): string | null {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
   if (path.isAbsolute(trimmed)) {
-    const rel = path.relative(path.resolve(worktreeRoot), path.resolve(trimmed));
+    const rel = path.relative(
+      normalizeWinDrive(path.resolve(worktreeRoot)),
+      normalizeWinDrive(path.resolve(trimmed)),
+    );
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
       return null;
     }

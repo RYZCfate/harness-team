@@ -77,7 +77,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.log(
       [
-        "ai-team v2.0 (TypeScript / Node 24)",
+        "ai-team v2.4.2 (TypeScript / Node 24)",
         "",
         "Commands:",
         "  ai-team doctor                                 Verify Node 24, node:sqlite, Git, and config",

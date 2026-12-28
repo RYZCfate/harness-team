@@ -19,11 +19,13 @@ import {
 import {
   HarnessCliSlotSchema,
   discoverClaudeExecutable,
+  resolvePortableSpawn,
+  unwrapNodeCmdShim,
   type NormalizedEvent,
   type SecurityPolicy,
   type WakeupContextPack,
 } from "../../src/domain/index.js";
-import { discoverHostInventory } from "../../src/runtime/index.js";
+import { detectProjectVerificationCommand, discoverHostInventory } from "../../src/runtime/index.js";
 import { materializeDynamicSlots } from "../../src/runtime/slot-resolver.js";
 
 const tmpDirs: string[] = [];
@@ -434,5 +436,56 @@ describe("Claude Code official CLI adapter, PreToolUse ScopeGuard hook, catalog 
     expect(lines).toHaveLength(2);
     const listResp = JSON.parse(lines[1]!) as { result?: { tools?: unknown[] } };
     expect(listResp.result?.tools?.length).toBe(14);
+  });
+
+  it("unwraps Windows npm .cmd shims (bypassing cmd.exe), guards MultiEdit in hook, and falls back verify-detector from pnpm to npm when pnpm is absent", () => {
+    const dir = makeTmpDir("cc-portability-");
+    const cliJs = path.join(dir, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+    fs.mkdirSync(path.dirname(cliJs), { recursive: true });
+    fs.writeFileSync(cliJs, "console.log('ok');\n", "utf8");
+    const cmdShim = path.join(dir, "claude.cmd");
+    fs.writeFileSync(
+      cmdShim,
+      `@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n`,
+      "utf8",
+    );
+
+    const unwrapped = unwrapNodeCmdShim(cmdShim, { nodeExecPath: "C:\\node\\node.exe" });
+    expect(unwrapped?.command).toBe("C:\\node\\node.exe");
+    expect(unwrapped?.prefixArgs).toEqual([path.resolve(cliJs)]);
+
+    const spec = resolvePortableSpawn(cmdShim, ["--append-system-prompt", "Line 1\nLine 2 %PATH%"], {
+      platform: "win32",
+      execPath: "C:\\node\\node.exe",
+    });
+    expect(spec.command).toBe("C:\\node\\node.exe");
+    expect(spec.windowsVerbatimArguments).toBe(false);
+    expect(spec.args[2]).toContain("Line 1\nLine 2 %PATH%");
+
+    // MultiEdit edits[] out-of-scope check in generated PreToolUse hook script
+    const policy = samplePolicy(dir, ["src/auth/**"]);
+    const hookScript = path.join(dir, "multi-hook.mjs");
+    fs.writeFileSync(hookScript, renderClaudePreToolUseHookScript(policy), "utf8");
+    const multiRun = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        tool_name: "MultiEdit",
+        tool_input: {
+          edits: [
+            { file_path: path.join(dir, "src/auth/ok.js") },
+            { file_path: path.join(dir, "src/billing/bad.js") },
+          ],
+        },
+      }),
+      encoding: "utf8",
+    });
+    expect(multiRun.status).toBe(0);
+    expect(JSON.parse(multiRun.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // verify-detector must NOT choose pnpm when pnpm is absent from PATH
+    const repoDir = makeTmpDir("verify-no-pnpm-");
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }), "utf8");
+    fs.writeFileSync(path.join(repoDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
+    const det = detectProjectVerificationCommand(repoDir, { env: { PATH: "" } });
+    expect(det?.command[0]).toMatch(/^npm(\.cmd)?$/);
   });
 });

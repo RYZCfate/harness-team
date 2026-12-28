@@ -182,11 +182,14 @@ function globToRegex(pat) {
   }
   return new RegExp(re + "$");
 }
+function normDrive(p) {
+  return /^[A-Z]:/.test(p) ? p[0].toLowerCase() + p.slice(1) : p;
+}
 function toRel(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
   if (path.isAbsolute(s)) {
-    const rel = path.relative(path.resolve(POLICY.worktreeRoot), path.resolve(s));
+    const rel = path.relative(normDrive(path.resolve(POLICY.worktreeRoot)), normDrive(path.resolve(s)));
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
     return rel.replace(/\\\\/g, "/");
   }
@@ -215,6 +218,13 @@ process.stdin.on("end", () => {
     }
     if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit") {
       const targets = [inp.file_path, inp.path, inp.notebook_path].filter((v) => typeof v === "string" && v.trim());
+      if (Array.isArray(inp.edits)) {
+        for (const ed of inp.edits) {
+          if (ed && typeof ed === "object" && typeof ed.file_path === "string" && ed.file_path.trim()) {
+            targets.push(ed.file_path.trim());
+          }
+        }
+      }
       if (POLICY.writeScope.length === 0) { deny("Role is read-only (empty write_scope)"); return; }
       const frozenRes = POLICY.frozenPaths.map(globToRegex);
       const allowRes = POLICY.writeScope.map(globToRegex);

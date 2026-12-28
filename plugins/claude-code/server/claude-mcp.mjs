@@ -4905,6 +4905,32 @@ function unwrapElectronCmdShim(cmdPath, options) {
     envOverlay: { ELECTRON_RUN_AS_NODE: "1" }
   };
 }
+function unwrapNodeCmdShim(cmdPath, options) {
+  const exists = options?.existsSync ?? fs.existsSync;
+  const readFile = options?.readFileSync ?? fs.readFileSync;
+  if (!exists(cmdPath)) return null;
+  let content;
+  try {
+    content = readFile(cmdPath, "utf8");
+  } catch {
+    return null;
+  }
+  const match = /"(?:%_prog%|%~?dp0%?[\\/]+node(?:\.exe)?|node(?:\.exe)?)"\s+"%~?dp0%?[\\/]+([^"\r\n]+\.(?:c|m)?js)"\s+%\*/i.exec(
+    content
+  );
+  if (!match?.[1]) return null;
+  const cmdDir = path.dirname(path.resolve(cmdPath));
+  const scriptRel = match[1].replace(/^[\\/]+/, "");
+  const resolvedScript = path.resolve(cmdDir, scriptRel);
+  if (!exists(resolvedScript)) return null;
+  const siblingNode = path.join(cmdDir, "node.exe");
+  const nodeExe = exists(siblingNode) ? siblingNode : options?.nodeExecPath ?? process.execPath;
+  return {
+    command: nodeExe,
+    prefixArgs: [resolvedScript],
+    envOverlay: {}
+  };
+}
 function quoteCmdToken(token, isBareCommand) {
   const cleaned = token.replace(/[\r\n\0]/g, " ");
   if (isBareCommand && /^[A-Za-z0-9._-]+$/.test(cleaned)) {
@@ -4950,6 +4976,10 @@ function resolvePortableSpawn(command, args, options) {
     const unwrapped = unwrapElectronCmdShim(resolvedCommand, {
       existsSync: options?.existsSync,
       readFileSync: options?.readFileSync
+    }) ?? unwrapNodeCmdShim(resolvedCommand, {
+      existsSync: options?.existsSync,
+      readFileSync: options?.readFileSync,
+      nodeExecPath: options?.execPath
     });
     if (unwrapped) {
       return {
@@ -5668,11 +5698,17 @@ var FORBIDDEN_COMMAND_PATTERNS = [
   { pattern: /\bgit\s+branch\s+-[dDmM]\b/i, reason: "Git branch mutation forbidden for isolated worker" },
   { pattern: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:\/|~|\.\.)/i, reason: "Destructive root/parent delete forbidden" }
 ];
+function normalizeWinDrive(absPath) {
+  return /^[A-Z]:/.test(absPath) ? absPath[0].toLowerCase() + absPath.slice(1) : absPath;
+}
 function toWorktreeRelPath(rawPath, worktreeRoot) {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
   if (path2.isAbsolute(trimmed)) {
-    const rel = path2.relative(path2.resolve(worktreeRoot), path2.resolve(trimmed));
+    const rel = path2.relative(
+      normalizeWinDrive(path2.resolve(worktreeRoot)),
+      normalizeWinDrive(path2.resolve(trimmed))
+    );
     if (!rel || rel.startsWith("..") || path2.isAbsolute(rel)) {
       return null;
     }
@@ -5850,11 +5886,14 @@ function globToRegex(pat) {
   }
   return new RegExp(re + "$");
 }
+function normDrive(p) {
+  return /^[A-Z]:/.test(p) ? p[0].toLowerCase() + p.slice(1) : p;
+}
 function toRel(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
   if (path.isAbsolute(s)) {
-    const rel = path.relative(path.resolve(POLICY.worktreeRoot), path.resolve(s));
+    const rel = path.relative(normDrive(path.resolve(POLICY.worktreeRoot)), normDrive(path.resolve(s)));
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
     return rel.replace(/\\\\/g, "/");
   }
@@ -5883,6 +5922,13 @@ process.stdin.on("end", () => {
     }
     if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit") {
       const targets = [inp.file_path, inp.path, inp.notebook_path].filter((v) => typeof v === "string" && v.trim());
+      if (Array.isArray(inp.edits)) {
+        for (const ed of inp.edits) {
+          if (ed && typeof ed === "object" && typeof ed.file_path === "string" && ed.file_path.trim()) {
+            targets.push(ed.file_path.trim());
+          }
+        }
+      }
       if (POLICY.writeScope.length === 0) { deny("Role is read-only (empty write_scope)"); return; }
       const frozenRes = POLICY.frozenPaths.map(globToRegex);
       const allowRes = POLICY.writeScope.map(globToRegex);
@@ -14088,14 +14134,27 @@ var WORKSPACE_SUBDIRS = [
   "app",
   "api"
 ];
-function detectInDirectory(dir, relPrefix) {
+function isExecutableOnPath(binName, env = process.env, platform = process.platform) {
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const names = platform === "win32" ? [`${binName}.cmd`, `${binName}.exe`, binName] : [binName];
+  for (const dir of rawPath.split(sep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const n of names) {
+      if (fs17.existsSync(path21.join(trimmed, n))) return true;
+    }
+  }
+  return false;
+}
+function detectInDirectory(dir, relPrefix, sourceEnv = process.env) {
   const labelPrefix = relPrefix ? `${relPrefix}/` : "";
   const pkgPath = path21.join(dir, "package.json");
   if (fs17.existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(fs17.readFileSync(pkgPath, "utf8"));
       const scripts = pkg.scripts ?? {};
-      const usePnpm = fs17.existsSync(path21.join(dir, "pnpm-lock.yaml"));
+      const usePnpm = fs17.existsSync(path21.join(dir, "pnpm-lock.yaml")) && isExecutableOnPath("pnpm", sourceEnv);
       const pm = process.platform === "win32" ? usePnpm ? "pnpm.cmd" : "npm.cmd" : usePnpm ? "pnpm" : "npm";
       const dirArgs = relPrefix ? usePnpm ? ["--dir", relPrefix] : ["--prefix", relPrefix] : [];
       if (typeof scripts.test === "string" && scripts.test.trim() && !scripts.test.includes("no test specified")) {
@@ -14170,14 +14229,15 @@ function detectInDirectory(dir, relPrefix) {
   }
   return null;
 }
-function detectProjectVerificationCommand(repoRoot) {
+function detectProjectVerificationCommand(repoRoot, options) {
   const root = path21.resolve(repoRoot);
-  const rootDetected = detectInDirectory(root, null);
+  const env = options?.env ?? process.env;
+  const rootDetected = detectInDirectory(root, null, env);
   if (rootDetected) return rootDetected;
   for (const sub of WORKSPACE_SUBDIRS) {
     const subDir = path21.join(root, sub);
     if (fs17.existsSync(subDir) && fs17.statSync(subDir).isDirectory()) {
-      const detected = detectInDirectory(subDir, sub);
+      const detected = detectInDirectory(subDir, sub, env);
       if (detected) return detected;
     }
   }
@@ -17015,7 +17075,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.4.1" },
+          appInfo: { name: "harness-team-room", version: "2.4.2" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -17989,7 +18049,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.1" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.2" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
