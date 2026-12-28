@@ -31,6 +31,8 @@ export const MCP_APP_CLIENT_JS = `
     selectedAgentId: null,
     chatFilter: "all",
     chatTarget: "",
+    roomSubTab: "chat",
+    hasExplicitSubTab: false,
     reworkDraft: "",
     reworkTarget: "",
     chatHasRendered: false,
@@ -140,6 +142,9 @@ export const MCP_APP_CLIENT_JS = `
           state.autoSwitchedOnce = true;
         }
       }
+      if (sc.snapshot?.run?.status === "awaiting_delivery" && !state.hasExplicitSubTab) {
+        state.roomSubTab = "diff";
+      }
     }
     if (Array.isArray(sc.entries)) state.models = sc.entries;
     if (sc.effective_profile) {
@@ -237,7 +242,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.3.0" },
+          appInfo: { name: "harness-team-room", version: "2.3.1" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -255,8 +260,14 @@ ${MCP_APP_SETTINGS_JS}
     if (useHttpBridge && typeof EventSource !== "undefined") {
       try {
         const es = new EventSource("/api/events");
-        es.onopen = () => { state.sseConnected = true; };
-        es.onerror = () => { state.sseConnected = false; };
+        es.onopen = () => {
+          state.sseConnected = true;
+          document.getElementById("live-pill")?.classList.remove("hidden");
+        };
+        es.onerror = () => {
+          state.sseConnected = false;
+          document.getElementById("live-pill")?.classList.add("hidden");
+        };
         es.addEventListener("snapshot", (ev) => {
           try {
             const parsed = JSON.parse(ev.data || "{}");

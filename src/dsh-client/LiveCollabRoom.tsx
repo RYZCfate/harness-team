@@ -12,7 +12,11 @@ import {
   RunHeaderBar,
   StageProgressBar,
 } from "./RoomPanels.js";
-import { DEFAULT_API_BASE, colStyle } from "./styles.js";
+import {
+  buildWorkGroupStream,
+  countVerifiedRevisions,
+} from "../runtime/presentation.js";
+import { DEFAULT_API_BASE, boxStyle, colStyle } from "./styles.js";
 import { useLiveRoom } from "./useLiveRoom.js";
 
 export interface LiveCollabRoomProps {
@@ -25,6 +29,7 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
   const [teamSteer, setTeamSteer] = useState<string>("");
   const [chatTarget, setChatTarget] = useState<string>("");
   const [chatFilter, setChatFilter] = useState<"all" | "discuss" | "agent">("all");
+  const [wsTab, setWsTab] = useState<"chat" | "diff" | "modules">("chat");
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [quickRepo, setQuickRepo] = useState<string>("");
   const [quickGoal, setQuickGoal] = useState<string>("");
@@ -49,6 +54,45 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
     snapshot.run.status === "delivered" ||
     snapshot.run.status === "stopped" ||
     snapshot.run.status === "failed";
+  const bubbleCount = buildWorkGroupStream(snapshot.threads).length;
+  const verifiedCount = countVerifiedRevisions(snapshot.revisions);
+  const tickets = snapshot.tickets ?? [];
+  const doneTickets = tickets.filter((t) => t.state === "Merged" || t.state === "Verified").length;
+
+  const wsTabBtn = (key: "chat" | "diff" | "modules", label: string, count?: string) => (
+    <button
+      key={key}
+      type="button"
+      onClick={() => {
+        setWsTab(key);
+        if (key === "diff" && verifiedCount > 0 && !room.summaryDiff) {
+          void room.toggleSummaryDiff();
+        }
+      }}
+      style={{
+        border: "none",
+        borderBottom: wsTab === key ? "2px solid currentColor" : "2px solid transparent",
+        background: "transparent",
+        color: "inherit",
+        opacity: wsTab === key ? 1 : 0.62,
+        padding: "8px 11px",
+        fontSize: "12.5px",
+        fontWeight: 600,
+        cursor: "pointer",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        marginBottom: "-1px",
+      }}
+    >
+      {label}
+      {count ? (
+        <span style={{ fontSize: "10.5px", padding: "1px 6px", borderRadius: "6px", background: "rgba(128,128,128,0.14)", fontVariantNumeric: "tabular-nums" }}>
+          {count}
+        </span>
+      ) : null}
+    </button>
+  );
 
   return (
     <div style={{ ...colStyle("14px"), padding: "18px 22px", height: "100%", overflowY: "auto", boxSizing: "border-box" }}>
@@ -99,95 +143,112 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
         }
       />
 
-      <div style={{ display: "grid", gridTemplateColumns: "280px 1fr", gap: "16px" }}>
-        <AgentSidebar
-          agents={snapshot.agents}
-          tickets={snapshot.tickets ?? []}
-          agentActivity={snapshot.agentActivity}
-          agentInspect={snapshot.agentInspect}
-          inventory={room.inventory}
-          selectedAgentId={selectedAgentId}
-          onSelectAgent={(aid) => {
-            setSelectedAgentId((prev) => (prev === aid ? null : aid));
-            if (selectedAgentId === aid && chatFilter === "agent") setChatFilter("all");
-          }}
-          onAgentAction={(agentId, action, label) =>
-            void room.postAction(
-              room.runUrl(`/agents/${encodeURIComponent(agentId)}/${action}`),
-              {
-                pendingMsg: `正在对 ${agentId} 执行${label}...`,
-                okMsg: `已${label} ${agentId}`,
-                failPrefix: `${label}失败`,
-              },
-            )
-          }
-          onAgentLoadoutChange={(agentId, loadout) =>
-            void room.postAction(
-              room.runUrl(`/agents/${encodeURIComponent(agentId)}/loadout`),
-              {
-                body: { loadout },
-                okMsg: `已更新 ${agentId} 的独立装备`,
-                failPrefix: "更新装备失败",
-              },
-            )
-          }
-          onDirectMessage={(agentId) => setChatTarget(agentId)}
-          liveFeed={room.liveFeed}
-        />
-        <div style={{ ...colStyle("14px"), minWidth: 0 }}>
-          <DiscussionThreadList
-            threads={snapshot.threads}
+      <div style={{ display: "grid", gridTemplateColumns: "290px 1fr", gap: "16px", alignItems: "start" }}>
+        <div style={{ position: "sticky", top: "0px" }}>
+          <AgentSidebar
             agents={snapshot.agents}
+            tickets={tickets}
+            agentActivity={snapshot.agentActivity}
+            agentInspect={snapshot.agentInspect}
+            inventory={room.inventory}
             selectedAgentId={selectedAgentId}
-            chatFilter={chatFilter}
-            onChatFilterChange={setChatFilter}
-            canSteer={!isTerminal}
-            chatTarget={chatTarget}
-            onChatTargetChange={setChatTarget}
-            teamSteer={teamSteer}
-            onTeamSteerChange={setTeamSteer}
-            onTeamSteerSend={() => {
-              const content = teamSteer.trim();
-              if (!content) return;
-              void room
-                .postAction(room.runUrl("/interject"), {
-                  body: chatTarget ? { targetAgentId: chatTarget, content } : { content },
-                  okMsg: chatTarget ? `已定向发送给 @${chatTarget}` : "已向全队发送您的实时指导。",
-                  failPrefix: "发送失败",
-                })
-                .then((ok) => {
-                  if (ok) setTeamSteer("");
-                });
+            onSelectAgent={(aid) => {
+              setSelectedAgentId((prev) => (prev === aid ? null : aid));
+              if (selectedAgentId === aid && chatFilter === "agent") setChatFilter("all");
             }}
-          />
-          <ModuleTicketCard modules={snapshot.modules ?? []} tickets={snapshot.tickets ?? []} />
-          <RevisionDiffList
-            run={snapshot.run}
-            modules={snapshot.modules ?? []}
-            revisions={snapshot.revisions}
-            expandedDiffRev={room.expandedDiffRev}
-            diffByRev={room.diffByRev}
-            summaryDiff={room.summaryDiff}
-            canRework={!isTerminal}
-            onToggleDiff={(revId) => void room.toggleDiff(revId)}
-            onToggleSummaryDiff={() => void room.toggleSummaryDiff()}
-            onRequestRework={(feedback, moduleId) =>
-              void room
-                .postAction(room.runUrl("/rework"), {
-                  body: {
-                    feedback,
-                    ...(moduleId ? { moduleId } : {}),
-                    background: true,
-                  },
-                  pendingMsg: "正在打回返工...",
-                  okMsg: "已打回对应成员返工修改并重新验收。",
-                  failPrefix: "打回返工失败",
-                })
-                .then((ok) => {
-                  if (ok) room.clearSummaryDiff();
-                })
+            onAgentAction={(agentId, action, label) =>
+              void room.postAction(
+                room.runUrl(`/agents/${encodeURIComponent(agentId)}/${action}`),
+                {
+                  pendingMsg: `正在对 ${agentId} 执行${label}...`,
+                  okMsg: `已${label} ${agentId}`,
+                  failPrefix: `${label}失败`,
+                },
+              )
             }
+            onAgentLoadoutChange={(agentId, loadout) =>
+              void room.postAction(
+                room.runUrl(`/agents/${encodeURIComponent(agentId)}/loadout`),
+                {
+                  body: { loadout },
+                  okMsg: `已更新 ${agentId} 的独立装备`,
+                  failPrefix: "更新装备失败",
+                },
+              )
+            }
+            onDirectMessage={(agentId) => {
+              setChatTarget(agentId);
+              setWsTab("chat");
+            }}
+            liveFeed={room.liveFeed}
           />
+        </div>
+        <div style={{ ...boxStyle, padding: "0 14px 14px", ...colStyle("12px"), minWidth: 0 }}>
+          <div style={{ display: "flex", gap: "4px", borderBottom: "1px solid rgba(128,128,128,0.18)", margin: "0 -14px", padding: "0 12px" }}>
+            {wsTabBtn("chat", "工作进度群", String(bubbleCount))}
+            {wsTabBtn("diff", "PR 改动审阅", verifiedCount > 0 ? `${verifiedCount} 版` : undefined)}
+            {wsTabBtn("modules", "模块与工单", tickets.length > 0 ? `${doneTickets}/${tickets.length}` : undefined)}
+          </div>
+          {wsTab === "chat" ? (
+            <DiscussionThreadList
+              threads={snapshot.threads}
+              agents={snapshot.agents}
+              selectedAgentId={selectedAgentId}
+              chatFilter={chatFilter}
+              onChatFilterChange={setChatFilter}
+              canSteer={!isTerminal}
+              chatTarget={chatTarget}
+              onChatTargetChange={setChatTarget}
+              teamSteer={teamSteer}
+              onTeamSteerChange={setTeamSteer}
+              onTeamSteerSend={() => {
+                const content = teamSteer.trim();
+                if (!content) return;
+                void room
+                  .postAction(room.runUrl("/interject"), {
+                    body: chatTarget ? { targetAgentId: chatTarget, content } : { content },
+                    okMsg: chatTarget ? `已定向发送给 @${chatTarget}` : "已向全队发送您的实时指导。",
+                    failPrefix: "发送失败",
+                  })
+                  .then((ok) => {
+                    if (ok) setTeamSteer("");
+                  });
+              }}
+            />
+          ) : wsTab === "diff" ? (
+            <RevisionDiffList
+              run={snapshot.run}
+              modules={snapshot.modules ?? []}
+              revisions={snapshot.revisions}
+              expandedDiffRev={room.expandedDiffRev}
+              diffByRev={room.diffByRev}
+              summaryDiff={room.summaryDiff}
+              canRework={!isTerminal}
+              onToggleDiff={(revId) => void room.toggleDiff(revId)}
+              onToggleSummaryDiff={() => void room.toggleSummaryDiff()}
+              onRequestRework={(feedback, moduleId) =>
+                void room
+                  .postAction(room.runUrl("/rework"), {
+                    body: {
+                      feedback,
+                      ...(moduleId ? { moduleId } : {}),
+                      background: true,
+                    },
+                    pendingMsg: "正在打回返工...",
+                    okMsg: "已打回对应成员返工修改并重新验收。",
+                    failPrefix: "打回返工失败",
+                  })
+                  .then((ok) => {
+                    if (ok) {
+                      room.clearSummaryDiff();
+                      setWsTab("chat");
+                    }
+                  })
+              }
+            />
+          ) : (
+            <ModuleTicketCard modules={snapshot.modules ?? []} tickets={tickets} />
+          )}
         </div>
       </div>
     </div>

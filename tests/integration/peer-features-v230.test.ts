@@ -221,6 +221,11 @@ describe("v2.3.0 peer-benchmarked features & audit fixes", () => {
     expect(html).toContain("data-copy-text");
     expect(html).toContain("/api/events");
     expect(html).toContain("dep-tag");
+    expect(html).toContain("ws-tabs");
+    expect(html).toContain("diffstat");
+    expect(html).toContain("telemetry");
+    expect(html).toContain("composer");
+    expect(html).toContain("agent-rail");
 
     const cfgDir = createTempDir("codex-sse-cfg");
     extraDirs.push(cfgDir);

@@ -106,7 +106,7 @@ const interfaceBlock = {
 
 const sharedManifest = {
   name: "harness-team",
-  version: "2.3.0",
+  version: "2.3.1",
   description:
     "Isolated multi-agent engineering orchestration for Codex: Git Worktree ScopeGuard rollback, hidden Shadow Verification, independent QA sign-off, serialized merge gating, and clean main delivery.",
   author: {

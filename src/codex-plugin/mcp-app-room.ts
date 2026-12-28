@@ -101,16 +101,52 @@ export const MCP_APP_ROOM_JS = `
     });
   }
 
+  function avatarToneClass(id, role) {
+    if (id === "human") return "av-human";
+    const s = String(role || id || "");
+    if (s.startsWith("architect")) return "av-arch";
+    if (s.startsWith("dev")) return "av-dev";
+    if (s.startsWith("qa")) return "av-qa";
+    if (s.startsWith("reviewer")) return "av-rev";
+    return "";
+  }
+
+  function renderDiffStatSquares(add, del) {
+    const total = add + del;
+    if (total <= 0) return "";
+    const slots = 5;
+    let addSq = add > 0 ? Math.max(1, Math.round((add / total) * slots)) : 0;
+    let delSq = del > 0 ? Math.max(1, Math.round((del / total) * slots)) : 0;
+    while (addSq + delSq > slots) {
+      if (addSq >= delSq && addSq > 1) addSq -= 1;
+      else if (delSq > 1) delSq -= 1;
+      else break;
+    }
+    const neuSq = Math.max(0, slots - addSq - delSq);
+    return '<span class="diffstat">' +
+      '<span class="ds-sq ds-add"></span>'.repeat(addSq) +
+      '<span class="ds-sq ds-del"></span>'.repeat(delSq) +
+      '<span class="ds-sq ds-neu"></span>'.repeat(neuSq) +
+      '</span>';
+  }
+
   function renderFileGroupedDiff(diffText) {
     const files = splitDiffByFile(diffText);
     if (files.length === 0) return '<div class="muted">(无代码文本差异)</div>';
-    return files.map((f, idx) =>
-      '<details class="diff-file"' + (idx < 4 ? " open" : "") + '>' +
-      '<summary><span>' + esc(f.file) + '</span><span>' +
-      (f.add > 0 ? '<span class="badge ok">+' + f.add + '</span> ' : '') +
-      (f.del > 0 ? '<span class="badge danger">-' + f.del + '</span>' : '') +
-      '</span></summary><div class="diff">' + renderColoredDiff(f.body) + '</div></details>'
-    ).join("");
+    return files.map((f, idx) => {
+      const slash = f.file.lastIndexOf("/");
+      const dirPart = slash >= 0 ? f.file.slice(0, slash + 1) : "";
+      const namePart = slash >= 0 ? f.file.slice(slash + 1) : f.file;
+      return '<details class="diff-file"' + (idx < 4 ? " open" : "") + '>' +
+        '<summary><span class="diff-file-title"><span class="diff-chev">▸</span>' +
+        (dirPart ? '<span class="diff-dir">' + esc(dirPart) + '</span>' : '') +
+        '<span class="diff-name">' + esc(namePart) + '</span></span>' +
+        '<span class="row" style="gap:5px;flex-shrink:0">' +
+        (f.add > 0 ? '<span class="badge ok num">+' + f.add + '</span>' : '') +
+        (f.del > 0 ? '<span class="badge danger num">-' + f.del + '</span>' : '') +
+        renderDiffStatSquares(f.add, f.del) +
+        '</span></summary><div class="diff">' + renderColoredDiff(f.body) + '</div></details>';
+    }).join("");
   }
 
   function fmtRelTime(iso) {
@@ -175,6 +211,7 @@ export const MCP_APP_ROOM_JS = `
       state.selectedAgentId || "",
       state.chatFilter || "all",
       state.chatTarget || "",
+      state.roomSubTab || "chat",
       state.reworkTarget || "",
       JSON.stringify(state.planModCounts),
       state.confirmAction || "",
@@ -278,10 +315,14 @@ export const MCP_APP_ROOM_JS = `
     }
 
     const stageIdx = computeStageIndex(snap);
-    const stageNames = ["1. 方案设计", "2. 并行开发", "3. 隐藏验收与 QA", "4. 审查与交付"];
+    const stageNames = ["方案设计", "并行开发", "隐藏验收与 QA", "审阅与交付"];
     let html = '<div class="stages-bar">' + stageNames.map((name, i) => {
-      const cls = i < stageIdx ? "done" : i === stageIdx ? "active" : "";
-      return '<div class="stage-step ' + cls + '">' + (i < stageIdx ? "✓ " : i === stageIdx ? "● " : "") + esc(name) + '</div>';
+      const done = i < stageIdx;
+      const active = i === stageIdx;
+      const cls = done ? "done" : active ? "active" : "";
+      const dot = done ? "✓" : String(i + 1);
+      return '<div class="stage-step ' + cls + '"><span class="stage-dot">' + dot + '</span><span>' + esc(name) + '</span></div>' +
+        (i < stageNames.length - 1 ? '<span class="stage-line ' + (done ? "done" : "") + '"></span>' : '');
     }).join("") + '</div>';
 
     const revs = snap.revisions || [];
@@ -292,23 +333,11 @@ export const MCP_APP_ROOM_JS = `
     const runStatusText = RUN_CN[run.status] || run.status;
     const uStats = snap.usageStats;
     const hitPct = uStats && uStats.inputTokens > 0 ? Math.round(uStats.cacheHitRate * 100) : null;
-    const cacheBadge = hitPct !== null
-      ? '<span class="badge ' + (hitPct >= 50 ? "ok" : "warn") + '" title="KV 前缀缓存命中率（越高越省 API 费用）">KV 缓存 ' + hitPct + '%</span>'
-      : "";
     const budgetLim = uStats?.budgetLimitUsd || cfg?.policy?.budget_limit_usd || 10;
-    const costRatio = budgetLim > 0 ? Number(run.totalCostUsd || 0) / budgetLim : 0;
-    const costBadge = run.totalTokens > 0 || run.totalCostUsd > 0
-      ? '<span class="badge ' + (costRatio >= 0.75 ? "warn" : "") + '" title="估算消耗与单次预算上限">' +
-        esc(run.totalTokens.toLocaleString()) + ' tok · $' + esc(Number(run.totalCostUsd || 0).toFixed(3)) + ' / $' + esc(Number(budgetLim).toFixed(0)) + '</span>'
-      : "";
+    const costRatio = budgetLim > 0 ? Math.min(1, Number(run.totalCostUsd || 0) / budgetLim) : 0;
     const verInfo = snap.verification;
-    const verBadge = verInfo
-      ? (verInfo.configured && verInfo.command
-          ? '<span class="badge ok" title="隐藏沙箱验收命令">验收：' + esc(verInfo.command) + '</span>'
-          : '<span class="badge warn" title="未检测到项目测试脚本，当前仅做代码审查">⚠️ 未检测到测试命令（仅代码审查）</span>')
-      : "";
 
-    let actionBtns = '<button type="button" id="btn-refresh">刷新</button>';
+    let actionBtns = '<button type="button" class="ghost" id="btn-refresh">刷新</button>';
     if (run.status === "running") actionBtns += '<button type="button" id="btn-pause">暂停</button>';
     if (run.status === "paused") actionBtns += '<button type="button" class="primary" id="btn-resume">继续推进</button>';
     if (!isTerminal) actionBtns += '<button type="button" class="danger" id="btn-ask-stop">停止</button>';
@@ -320,15 +349,42 @@ export const MCP_APP_ROOM_JS = `
       confirmHtml = '<div class="confirm-bar"><span><strong>确认停止当前任务？</strong>停止后将取消正在进行的轮次（已有集成分支改动会保留）。</span>' +
         '<div class="row"><button type="button" id="btn-cancel-confirm">取消</button><button type="button" class="danger" id="btn-confirm-stop">确认停止</button></div></div>';
     } else if (state.confirmAction === "deliver") {
-      confirmHtml = '<div class="confirm-bar"><span><strong>确认合并交付到主分支 <span class="mono">' + esc(run.sourceBranch || "main") + '</span>？</strong>请确保已审阅下方 PR 总 Diff 且目标仓库无未提交修改。</span>' +
+      confirmHtml = '<div class="confirm-bar"><span><strong>确认合并交付到主分支 <span class="mono">' + esc(run.sourceBranch || "main") + '</span>？</strong>请确保已审阅 PR 总 Diff 且目标仓库无未提交修改。</span>' +
         '<div class="row"><button type="button" id="btn-cancel-confirm">先看 Diff</button><button type="button" class="primary" id="btn-confirm-deliver">确认合并至主分支</button></div></div>';
     }
 
-    html += '<div class="card"><div class="row between">' +
-      '<div class="row"><strong>当前任务</strong><span class="badge ' + runStatusCls + '">' + esc(runStatusText) + '</span>' + verBadge + cacheBadge + costBadge +
-      '<span class="muted">集成分支 <span class="mono">' + esc(run.integrationBranch) + '</span> · 已验收 ' + verifiedRevs.length + ' 版' + (latestVer ? ' (最新 v' + esc(latestVer.revId) + ')' : '') + '</span></div>' +
+    const telemetryParts = [
+      '<span class="tel-item">分支 <span class="scope-tag" style="margin:0">' + esc(run.integrationBranch) + '</span></span>',
+      '<span class="tel-item">已验收 <strong class="num" style="color:var(--text)">' + verifiedRevs.length + '</strong> 版' + (latestVer ? ' <span class="mono">(v' + esc(latestVer.revId) + ')</span>' : '') + '</span>',
+    ];
+    if (verInfo) {
+      telemetryParts.push(
+        verInfo.configured && verInfo.command
+          ? '<span class="tel-item" title="隐藏沙箱验收命令"><span style="color:var(--ok)">●</span> 验收 <span class="mono">' + esc(verInfo.command) + '</span></span>'
+          : '<span class="tel-item" style="color:var(--warn)" title="未检测到项目测试脚本">● 未检测到测试命令（仅代码审查）</span>'
+      );
+    }
+    if (hitPct !== null) {
+      telemetryParts.push(
+        '<span class="tel-item" title="KV 前缀缓存命中率">KV 缓存 <strong class="num" style="color:var(--text)">' + hitPct + '%</strong>' +
+        '<span class="meter-bar"><span class="meter-fill ' + (hitPct < 50 ? "warn" : "") + '" style="width:' + Math.min(100, hitPct) + '%"></span></span></span>'
+      );
+    }
+    if (run.totalTokens > 0 || run.totalCostUsd > 0) {
+      telemetryParts.push(
+        '<span class="tel-item" title="累计 Token 与单次预算上限">' +
+        '<strong class="num" style="color:var(--text)">' + esc(run.totalTokens.toLocaleString()) + '</strong> tok · $' + esc(Number(run.totalCostUsd || 0).toFixed(3)) + ' / $' + esc(Number(budgetLim).toFixed(0)) +
+        '<span class="meter-bar"><span class="meter-fill ' + (costRatio >= 0.75 ? "warn" : "") + '" style="width:' + Math.round(costRatio * 100) + '%"></span></span></span>'
+      );
+    }
+
+    html += '<div class="card"><div class="row between" style="align-items:flex-start">' +
+      '<div style="flex:1;min-width:220px"><div class="row" style="margin-bottom:4px">' +
+      '<span class="badge ' + runStatusCls + '">' + (run.status === "running" ? '<span class="pulse-dot"></span>' : '') + esc(runStatusText) + '</span>' +
+      '<span class="muted mono">' + esc(run.runId) + '</span></div>' +
+      '<div style="font-size:14.5px;font-weight:650;letter-spacing:-0.01em">' + esc(run.goal) + '</div></div>' +
       '<div class="row">' + actionBtns + '</div></div>' +
-      '<div style="margin-top:8px;font-size:13.5px;font-weight:500">' + esc(run.goal) + '</div>' + confirmHtml + '</div>';
+      '<div class="telemetry">' + telemetryParts.join("") + '</div>' + confirmHtml + '</div>';
 
     const mods = snap.modules || [];
     const decisions = snap.openDecisions || [];
@@ -367,68 +423,7 @@ export const MCP_APP_ROOM_JS = `
       html += '</div>';
     }
 
-    let leftCol = "";
-    if (verifiedRevs.length > 0) {
-      const sd = state.summaryDiff;
-      const prCls = run.status === "awaiting_delivery" ? "card pr-card" : "card";
-      leftCol += '<div class="' + prCls + '"><div class="card-head"><h3><span class="stage-tag">PR 总览</span> 交付前净改动（' + esc(run.sourceBranch || "main") + ' → ' + esc(run.integrationBranch) + '）</h3>' +
-        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "收起总 Diff" : "按文件审阅全部净改动") + '</button></div>';
-      if (sd) {
-        leftCol += '<div class="row" style="margin-bottom:8px">' +
-          '<span class="badge info">改动 ' + esc(sd.files_changed?.length || 0) + ' 个文件</span>' +
-          '<span class="badge ok">+' + esc(sd.insertions || 0) + '</span>' +
-          '<span class="badge danger">-' + esc(sd.deletions || 0) + '</span></div>' +
-          renderFileGroupedDiff(sd.diff || "");
-      } else {
-        leftCol += '<div class="muted">共经过 ' + verifiedRevs.length + ' 次验收合入。点击右侧按钮可像 GitHub PR 一样按文件折叠审阅全部净代码差异。</div>';
-      }
-      if (!isTerminal) {
-        const modPills = mods.length > 0
-          ? '<div class="row" style="margin-top:8px;margin-bottom:5px"><span class="muted">打回给：</span>' +
-            '<button type="button" class="chip ' + (!state.reworkTarget ? "on" : "") + '" data-rework-mod="">自动指派</button>' +
-            mods.map((m) => '<button type="button" class="chip ' + (state.reworkTarget === m.moduleId ? "on" : "") + '" data-rework-mod="' + esc(m.moduleId) + '">' + esc(m.name) + ' (' + esc(m.moduleId) + ')</button>').join("") + '</div>'
-          : "";
-        leftCol += '<div class="subbox">' + modPills +
-          '<div class="row"><input id="in-rework-fb" value="' + esc(state.reworkDraft || "") + '" placeholder="审阅 Diff 发现瑕疵？写下修改意见，一键打回对应开发者返工并重新验收..." style="flex:1" />' +
-          '<button type="button" id="btn-send-rework">打回返工修改</button></div></div>';
-      }
-      leftCol += '</div>';
-    }
-
     const tks = snap.tickets || [];
-    if (mods.length > 0 || tks.length > 0) {
-      leftCol += '<div class="card"><div class="card-head"><h3>模块边界与任务进度</h3><span class="muted">' + mods.length + ' 个模块 · ' + tks.length + ' 项任务</span></div>';
-      if (mods.length > 0) {
-        leftCol += '<div style="margin-bottom:' + (tks.length > 0 ? "10px" : "0") + '">' + mods.map((m) =>
-          '<div class="brief-item"><div class="row between"><div><strong>' + esc(m.name) + '</strong>' +
-          ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">依赖 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') +
-          '</div><span class="badge">' + esc(m.moduleId) + '</span></div>' +
-          '<div style="margin-top:4px">' + (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div></div>'
-        ).join("") + '</div>';
-      }
-      if (tks.length > 0) {
-        leftCol += tks.map((t) => {
-          const cls = t.state === "Merged" || t.state === "Verified" ? "ok" : t.state.includes("Fail") || t.state.includes("Block") || t.state === "Rework" ? "warn" : "info";
-          return '<div class="brief-item"><div class="row between"><strong>' + esc(t.title) + '</strong><span class="badge ' + cls + '">' + esc(TICKET_CN[t.state] || t.state) + '</span></div>' +
-            '<div class="muted" style="margin-top:3px">负责：' + esc(fmtActor(t.assigneeAgentId)) + (t.moduleId ? ' · 模块 ' + esc(t.moduleId) : '') + '</div></div>';
-        }).join("");
-      }
-      leftCol += '</div>';
-    }
-
-    if (verifiedRevs.length > 0) {
-      leftCol += '<div class="card"><div class="card-head"><h3>按版本明细 (' + verifiedRevs.length + ')</h3><span class="muted">可单独展开某次合入的 Diff</span></div>';
-      for (const r of verifiedRevs) {
-        const revKey = "v" + String(r.revId);
-        const diffTxt = state.diffs[revKey];
-        leftCol += '<div class="brief-item"><div class="row between">' +
-          '<div><strong class="mono">' + esc(revKey) + '</strong> <span class="muted">' + esc(r.summary || r.sourceTicketId || "已验收合入") + ' · ' + esc(fmtActor(r.sourceAgentId || "")) + '</span></div>' +
-          '<button type="button" data-diff="' + esc(revKey) + '">' + (diffTxt ? "收起 Diff" : "查看 Diff") + '</button></div>' +
-          (diffTxt ? '<div class="diff" data-diff-box="' + esc(revKey) + '">' + renderColoredDiff(diffTxt) + '</div>' : '') + '</div>';
-      }
-      leftCol += '</div>';
-    }
-
     const threads = snap.threads || [];
     const allBubbles = buildGroupBubbles(threads);
     const filteredBubbles = allBubbles.filter((b) => {
@@ -441,47 +436,118 @@ export const MCP_APP_ROOM_JS = `
       return true;
     });
     const chatAgents = snap.agents || [];
-    const filterBar =
-      '<div class="pills">' +
-      '<button type="button" class="pill ' + (state.chatFilter === "all" ? "on" : "") + '" data-chat-filter="all">全部动态 (' + allBubbles.length + ')</button>' +
-      '<button type="button" class="pill ' + (state.chatFilter === "discuss" ? "on" : "") + '" data-chat-filter="discuss">讨论与 Bug</button>' +
-      (state.selectedAgentId ? '<button type="button" class="pill ' + (state.chatFilter === "agent" ? "on" : "") + '" data-chat-filter="agent">仅看 ' + esc(fmtActor(state.selectedAgentId)) + '</button>' : '') +
-      '</div>';
+    const curSubTab = state.roomSubTab || "chat";
+    const doneTickets = tks.filter((t) => t.state === "Merged" || t.state === "Verified").length;
 
-    leftCol += '<div class="card"><div class="card-head"><h3>💬 团队工作进度对话群</h3>' + filterBar + '</div>';
-    if (filteredBubbles.length === 0) {
-      leftCol += '<div class="muted" style="padding:12px 0">暂无符合筛选的工作群消息。成员提交方案、交付提审、审查点评、提报 Bug 与互相讨论都会按时间顺序实时呈现在这里。</div>';
-    } else {
-      leftCol += '<div class="chat-stream" data-diff-box="chat-stream">';
-      for (const b of filteredBubbles.slice(-60)) {
-        const fromLabel = fmtActor(b.senderId);
-        const toLabel = b.recipientId ? (b.recipientId === "human" ? "工作群" : fmtActor(b.recipientId)) : "全队";
-        const badgeCls = b.tone === "ok" ? "ok" : b.tone === "warn" ? "warn" : b.tone === "human" || b.tone === "info" ? "info" : "";
-        leftCol += '<div class="chat-bubble ' + b.tone + '">' +
-          '<div class="brief-meta"><span class="avatar">' + esc(fromLabel.slice(0, 1)) + '</span><strong>' + esc(fromLabel) + '</strong>' +
-          '<span class="muted">→ ' + esc(toLabel) + '</span>' +
-          '<span class="badge ' + badgeCls + '">' + esc(b.tag) + '</span>' +
-          (b.topic && b.topic !== "团队工作进度群" ? '<span class="muted" style="margin-left:auto;font-size:11px">' + esc(b.topic.slice(0, 36)) + '</span>' : '') +
-          '</div><div class="chat-body">' + esc(cleanMsg(b.content)) + '</div></div>';
+    let stageBody = "";
+    if (curSubTab === "chat") {
+      const filterBar =
+        '<div class="row between" style="margin-bottom:10px"><span class="muted">团队工作进度对话群 · 按时间线实时同步交接、审查与 Bug 讨论</span>' +
+        '<div class="pills">' +
+        '<button type="button" class="pill ' + (state.chatFilter === "all" ? "on" : "") + '" data-chat-filter="all">全部 (' + allBubbles.length + ')</button>' +
+        '<button type="button" class="pill ' + (state.chatFilter === "discuss" ? "on" : "") + '" data-chat-filter="discuss">讨论与 Bug</button>' +
+        (state.selectedAgentId ? '<button type="button" class="pill ' + (state.chatFilter === "agent" ? "on" : "") + '" data-chat-filter="agent">仅看 ' + esc(fmtActor(state.selectedAgentId)) + '</button>' : '') +
+        '</div></div>';
+
+      stageBody += filterBar;
+      if (filteredBubbles.length === 0) {
+        stageBody += '<div class="muted" style="padding:20px 4px;text-align:center">暂无符合筛选的工作群消息；成员开始协作后会自动在此实时呈现。</div>';
+      } else {
+        stageBody += '<div class="chat-stream" data-diff-box="chat-stream">';
+        for (const b of filteredBubbles.slice(-60)) {
+          const fromLabel = fmtActor(b.senderId);
+          const toLabel = b.recipientId ? (b.recipientId === "human" ? "工作群" : fmtActor(b.recipientId)) : "全队";
+          const badgeCls = b.tone === "ok" ? "ok" : b.tone === "warn" ? "warn" : b.tone === "human" ? "info" : "";
+          const avCls = avatarToneClass(b.senderId);
+          stageBody += '<div class="chat-bubble ' + b.tone + '">' +
+            '<div class="brief-meta"><span class="avatar ' + avCls + '">' + esc(fromLabel.slice(0, 1)) + '</span><strong>' + esc(fromLabel) + '</strong>' +
+            '<span class="muted">→ ' + esc(toLabel) + '</span>' +
+            '<span class="badge ' + badgeCls + '">' + esc(b.tag) + '</span>' +
+            (b.topic && b.topic !== "团队工作进度群" ? '<span class="muted" style="margin-left:auto;font-size:11px">' + esc(b.topic.slice(0, 34)) + '</span>' : '') +
+            '</div><div class="chat-body">' + esc(cleanMsg(b.content)) + '</div></div>';
+        }
+        stageBody += '</div>';
       }
-      leftCol += '</div>';
+
+      if (!isTerminal) {
+        const targetPills =
+          '<div class="composer-top"><span class="muted" style="font-size:11.5px">发给</span>' +
+          '<button type="button" class="chip ' + (!state.chatTarget ? "on" : "") + '" data-chat-target="">@全队</button>' +
+          chatAgents.map((ag) =>
+            '<button type="button" class="chip ' + (state.chatTarget === ag.agentId ? "on" : "") + '" data-chat-target="' + esc(ag.agentId) + '">@' + esc(fmtActor(ag.agentId, ag.role, ag.moduleId)) + '</button>'
+          ).join("") + '</div>';
+        const targetHint = state.chatTarget
+          ? '单独给 @' + fmtActor(state.chatTarget) + ' 发送指令（不污染其他成员上下文，Enter 发送）...'
+          : '在工作群向全队发送要求或纠正方向（Enter 发送）...';
+        stageBody += '<div class="composer">' + targetPills +
+          '<div class="composer-row"><input id="in-team-steer" class="composer-input" value="' + esc(state.teamSteerDraft || "") + '" placeholder="' + esc(targetHint) + '" />' +
+          '<button type="button" class="primary" id="btn-team-steer">' + (state.chatTarget ? '发给 @' + esc(fmtActor(state.chatTarget)) : '发送') + '</button></div></div>';
+      }
+    } else if (curSubTab === "diff") {
+      if (verifiedRevs.length === 0) {
+        stageBody += '<div class="muted" style="padding:20px 4px;text-align:center">尚无已验收合入的版本。开发者通过隐藏验证与审查合入后，将在此提供 PR 级按文件 Diff 与打回返工能力。</div>';
+      } else {
+        const sd = state.summaryDiff;
+        stageBody += '<div class="row between" style="margin-bottom:10px">' +
+          '<div class="row"><strong>PR 净改动</strong><span class="scope-tag" style="margin:0">' + esc(run.sourceBranch || "main") + ' → ' + esc(run.integrationBranch) + '</span>' +
+          (sd ? '<span class="badge num">' + esc(sd.files_changed?.length || 0) + ' 文件</span><span class="badge ok num">+' + esc(sd.insertions || 0) + '</span><span class="badge danger num">-' + esc(sd.deletions || 0) + '</span>' : '') + '</div>' +
+          '<button type="button" class="' + (run.status === "awaiting_delivery" && !sd ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "收起总 Diff" : "按文件审阅全部净改动") + '</button></div>';
+        if (sd) {
+          stageBody += renderFileGroupedDiff(sd.diff || "");
+        } else {
+          stageBody += '<div class="muted" style="margin-bottom:10px">共经过 ' + verifiedRevs.length + ' 次验收合入。点击右侧按钮可按文件折叠审阅全部净代码差异。</div>';
+        }
+        if (!isTerminal) {
+          const modPills = mods.length > 0
+            ? '<div class="composer-top"><span class="muted" style="font-size:11.5px">打回给</span>' +
+              '<button type="button" class="chip ' + (!state.reworkTarget ? "on" : "") + '" data-rework-mod="">自动指派</button>' +
+              mods.map((m) => '<button type="button" class="chip ' + (state.reworkTarget === m.moduleId ? "on" : "") + '" data-rework-mod="' + esc(m.moduleId) + '">' + esc(m.name) + ' (' + esc(m.moduleId) + ')</button>').join("") + '</div>'
+            : "";
+          stageBody += '<div class="composer">' + modPills +
+            '<div class="composer-row"><input id="in-rework-fb" class="composer-input" value="' + esc(state.reworkDraft || "") + '" placeholder="审阅 Diff 发现瑕疵？写下修改意见，一键打回对应开发者返工并重新验收..." />' +
+            '<button type="button" id="btn-send-rework">打回返工修改</button></div></div>';
+        }
+        stageBody += '<div class="subbox"><div class="muted" style="font-weight:600;margin-bottom:7px">按版本明细 (' + verifiedRevs.length + ')</div>';
+        for (const r of verifiedRevs) {
+          const revKey = "v" + String(r.revId);
+          const diffTxt = state.diffs[revKey];
+          stageBody += '<div class="brief-item"><div class="row between">' +
+            '<div><strong class="mono">' + esc(revKey) + '</strong> <span class="muted">' + esc(r.summary || r.sourceTicketId || "已验收合入") + ' · ' + esc(fmtActor(r.sourceAgentId || "")) + '</span></div>' +
+            '<button type="button" class="ghost" data-diff="' + esc(revKey) + '">' + (diffTxt ? "收起 Diff" : "查看 Diff") + '</button></div>' +
+            (diffTxt ? '<div class="diff" data-diff-box="' + esc(revKey) + '">' + renderColoredDiff(diffTxt) + '</div>' : '') + '</div>';
+        }
+        stageBody += '</div>';
+      }
+    } else {
+      if (mods.length === 0 && tks.length === 0) {
+        stageBody += '<div class="muted" style="padding:20px 4px;text-align:center">架构师正在规划模块边界与任务拆解...</div>';
+      } else {
+        if (mods.length > 0) {
+          stageBody += '<div class="muted" style="font-weight:600;margin-bottom:7px">模块边界 (' + mods.length + ')</div>' +
+            '<div style="margin-bottom:12px">' + mods.map((m) =>
+              '<div class="brief-item"><div class="row between"><div><strong>' + esc(m.name) + '</strong>' +
+              ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">依赖 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') +
+              '</div><span class="badge mono">' + esc(m.moduleId) + '</span></div>' +
+              '<div style="margin-top:4px">' + (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div></div>'
+            ).join("") + '</div>';
+        }
+        if (tks.length > 0) {
+          stageBody += '<div class="muted" style="font-weight:600;margin-bottom:7px">任务工单 (' + doneTickets + '/' + tks.length + ' 已完成)</div>' +
+            tks.map((t) => {
+              const cls = t.state === "Merged" || t.state === "Verified" ? "ok" : t.state.includes("Fail") || t.state.includes("Block") || t.state === "Rework" ? "warn" : "info";
+              return '<div class="brief-item"><div class="row between"><strong>' + esc(t.title) + '</strong><span class="badge ' + cls + '">' + esc(TICKET_CN[t.state] || t.state) + '</span></div>' +
+                '<div class="muted" style="margin-top:3px">负责：' + esc(fmtActor(t.assigneeAgentId)) + (t.moduleId ? ' · 模块 ' + esc(t.moduleId) : '') + '</div></div>';
+            }).join("");
+        }
+      }
     }
 
-    if (!isTerminal) {
-      const targetPills =
-        '<div class="row" style="margin-top:10px;margin-bottom:6px"><span class="muted">发给：</span>' +
-        '<button type="button" class="chip ' + (!state.chatTarget ? "on" : "") + '" data-chat-target="">@全队</button>' +
-        chatAgents.map((ag) =>
-          '<button type="button" class="chip ' + (state.chatTarget === ag.agentId ? "on" : "") + '" data-chat-target="' + esc(ag.agentId) + '">@' + esc(fmtActor(ag.agentId, ag.role, ag.moduleId)) + '</button>'
-        ).join("") + '</div>';
-      const targetHint = state.chatTarget
-        ? '单独给 @' + fmtActor(state.chatTarget) + ' 发送指令（仅注入该成员上下文并实时 steer，不打扰其他成员）...'
-        : '在工作群向全队发送指导或要求（按 Enter 发送）...';
-      leftCol += targetPills +
-        '<div class="row"><input id="in-team-steer" value="' + esc(state.teamSteerDraft || "") + '" placeholder="' + esc(targetHint) + '" style="flex:1" />' +
-        '<button type="button" class="primary" id="btn-team-steer">' + (state.chatTarget ? '发给 @' + esc(fmtActor(state.chatTarget)) : '发给全队') + '</button></div>';
-    }
-    leftCol += '</div>';
+    const leftCol = '<div class="card ' + (run.status === "awaiting_delivery" && curSubTab === "diff" ? "pr-card" : "") + '">' +
+      '<div class="ws-tabs" role="tablist">' +
+      '<button type="button" class="ws-tab ' + (curSubTab === "chat" ? "active" : "") + '" data-ws-tab="chat">工作进度群 <span class="badge num">' + allBubbles.length + '</span></button>' +
+      '<button type="button" class="ws-tab ' + (curSubTab === "diff" ? "active" : "") + '" data-ws-tab="diff">PR 改动审阅 ' + (verifiedRevs.length > 0 ? '<span class="badge ' + (run.status === "awaiting_delivery" ? "ok" : "") + ' num">' + verifiedRevs.length + ' 版</span>' : '') + '</button>' +
+      '<button type="button" class="ws-tab ' + (curSubTab === "modules" ? "active" : "") + '" data-ws-tab="modules">模块与工单 ' + (tks.length > 0 ? '<span class="badge num">' + doneTickets + '/' + tks.length + '</span>' : (mods.length > 0 ? '<span class="badge num">' + mods.length + '</span>' : '')) + '</button>' +
+      '</div>' + stageBody + '</div>';
 
     const activityMap = snap.agentActivity || {};
     const inspectMap = snap.agentInspect || {};
@@ -489,7 +555,7 @@ export const MCP_APP_ROOM_JS = `
     const invMcps = state.inventory?.mcpServers || [];
     const invSkills = state.inventory?.skills || [];
 
-    let rightCol = '<div class="card"><div class="card-head"><h3>团队成员 · 点击独立操控</h3><span class="muted">共 ' + chatAgents.length + ' 位</span></div>';
+    let rightCol = '<div class="agent-rail"><div class="card"><div class="card-head"><h3>团队成员</h3><span class="muted">点击独立操控 · ' + chatAgents.length + ' 位</span></div>';
     for (const a of chatAgents) {
       const stText = STATE_CN[a.state] || a.state;
       const stCls = STATE_CLS[a.state] || "";
@@ -563,13 +629,13 @@ export const MCP_APP_ROOM_JS = `
       }
 
       rightCol += '<div class="brief-item agent-card ' + (isSel ? "selected" : "") + '" data-select-agent="' + esc(a.agentId) + '">' +
-        '<div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong>' +
-        (equipCount > 0 ? '<span class="badge">装备 ' + equipCount + '</span>' : '') + '</div>' +
-        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine + agUsageLine +
+        '<div class="row between"><div class="row"><span class="avatar ' + avatarToneClass(a.agentId, a.role) + '">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong>' +
+        (equipCount > 0 ? '<span class="badge num">装备 ' + equipCount + '</span>' : '') + '</div>' +
+        '<span class="badge ' + stCls + '">' + (a.state === "Working" ? '<span class="pulse-dot"></span>' : '') + esc(stText) + '</span></div>' + actLine + agUsageLine +
         (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">只读分析 / 验收</div>') +
         drawerHtml + '</div>';
     }
-    rightCol += '</div>';
+    rightCol += '</div></div>';
 
     html += '<div class="room-cols"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
     el.innerHTML = html;
@@ -622,7 +688,15 @@ export const MCP_APP_ROOM_JS = `
       }
       return;
     }
-    if (btn.hasAttribute("data-copy-text")) {
+    if (btn.hasAttribute("data-ws-tab")) {
+      state.roomSubTab = btn.getAttribute("data-ws-tab") || "chat";
+      state.hasExplicitSubTab = true;
+      renderRoom(true);
+      if (state.roomSubTab === "diff" && !state.summaryDiff && runId && (state.snapshot?.revisions || []).some((r) => !isBaselineRev(r))) {
+        const res = await callTool("ai_team_diff", { run_id: runId, revision_id: "summary" }, { silent: true });
+        if (res?.ok) { state.summaryDiff = res; renderRoom(true); }
+      }
+    } else if (btn.hasAttribute("data-copy-text")) {
       ev.stopPropagation();
       const val = btn.getAttribute("data-copy-text") || "";
       if (val) {
@@ -656,6 +730,7 @@ export const MCP_APP_ROOM_JS = `
       if (res?.ok) {
         state.reworkDraft = "";
         state.summaryDiff = null;
+        state.roomSubTab = "chat";
         setToast("已打回返工，相关成员正在修改");
         renderRoom(true);
       }
@@ -669,6 +744,8 @@ export const MCP_APP_ROOM_JS = `
     } else if (btn.hasAttribute("data-ag-dm")) {
       ev.stopPropagation();
       state.chatTarget = btn.getAttribute("data-ag-dm") || "";
+      state.roomSubTab = "chat";
+      state.hasExplicitSubTab = true;
       renderRoom(true);
       document.getElementById("in-team-steer")?.focus();
     } else if (btn.hasAttribute("data-ag-act")) {

@@ -14,7 +14,7 @@ import {
   formatDecisionTitle,
   isBaselineRevision,
 } from "../runtime/presentation.js";
-import { boxStyle, btnStyle, cardStyle, colStyle, inputStyle, textareaStyle } from "./styles.js";
+import { avatarPillStyle, boxStyle, btnStyle, cardStyle, colStyle, inputStyle, textareaStyle } from "./styles.js";
 import {
   formatAgentDisplay,
   type AgentInspectView,
@@ -29,39 +29,40 @@ import {
   type TicketView,
 } from "./useLiveRoom.js";
 
-const STAGE_NAMES = ["1. 方案设计", "2. 并行开发", "3. 隐藏验收与 QA", "4. 审查与交付"];
+const STAGE_NAMES = ["方案设计", "并行开发", "隐藏验收与 QA", "审阅与交付"];
 
 export function StageProgressBar({ snapshot }: { snapshot: SnapshotView }) {
   const stageIdx = computeStageIndex(snapshot);
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px" }}>
+    <div style={{ ...boxStyle, padding: "8px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
       {STAGE_NAMES.map((name, i) => {
         const done = i < stageIdx;
         const active = i === stageIdx;
         return (
-          <div
-            key={name}
-            style={{
-              padding: "8px 10px",
-              borderRadius: "10px",
-              fontSize: "12px",
-              fontWeight: 600,
-              border: active
-                ? "1px solid rgba(13,148,136,0.65)"
-                : done
-                  ? "1px solid rgba(22,163,74,0.38)"
-                  : "1px solid rgba(128,128,128,0.22)",
-              background: active
-                ? "rgba(13,148,136,0.12)"
-                : done
-                  ? "rgba(22,163,74,0.10)"
-                  : "transparent",
-              color: active ? "#0d9488" : done ? "#16a34a" : "inherit",
-              opacity: !done && !active ? 0.65 : 1,
-            }}
-          >
-            {done ? "✓ " : active ? "● " : ""}
-            {name}
+          <div key={name} style={{ display: "flex", alignItems: "center", gap: "8px", flex: i < STAGE_NAMES.length - 1 ? "1 1 auto" : "0 0 auto" }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "12px", fontWeight: active ? 650 : 550, opacity: !done && !active ? 0.55 : 1, whiteSpace: "nowrap" }}>
+              <span
+                style={{
+                  width: "17px",
+                  height: "17px",
+                  borderRadius: "50%",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: "10px",
+                  fontWeight: 700,
+                  background: done ? "#15803d" : active ? "rgba(15,118,110,0.14)" : "transparent",
+                  border: done ? "1px solid #15803d" : active ? "1px solid #0f766e" : "1px solid rgba(128,128,128,0.32)",
+                  color: done ? "#fff" : active ? "#0f766e" : "inherit",
+                }}
+              >
+                {done ? "✓" : i + 1}
+              </span>
+              <span>{name}</span>
+            </div>
+            {i < STAGE_NAMES.length - 1 ? (
+              <div style={{ flex: 1, height: "1px", minWidth: "14px", background: done ? "rgba(21,128,61,0.45)" : "rgba(128,128,128,0.22)" }} />
+            ) : null}
           </div>
         );
       })}
@@ -155,34 +156,54 @@ export function RunHeaderBar(props: {
   const verifiedCount = countVerifiedRevisions(revisions);
   const hitPct =
     usageStats && usageStats.inputTokens > 0 ? Math.round(usageStats.cacheHitRate * 100) : null;
-  const budgetNote = usageStats ? ` / $${usageStats.budgetLimitUsd.toFixed(0)}` : "";
+  const budgetLim = usageStats?.budgetLimitUsd ?? 10;
+  const costPct = budgetLim > 0 ? Math.min(100, Math.round((run.totalCostUsd / budgetLim) * 100)) : 0;
   return (
     <div style={{ ...boxStyle, borderRadius: "12px", padding: "14px 16px", ...colStyle("10px") }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
         <div style={{ flex: "1 1 360px", minWidth: 0 }}>
-          <strong style={{ fontSize: "15px", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }} title={run.goal}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px", fontSize: "11px" }}>
+            <span style={{ padding: "2px 7px", borderRadius: "6px", background: "rgba(128,128,128,0.13)", fontWeight: 600 }}>
+              {RUN_STATUS_LABELS[run.status] ?? run.status}
+            </span>
+            <span style={{ opacity: 0.6, fontFamily: "ui-monospace, Consolas, monospace" }}>{run.integrationBranch ?? "team/integration"}</span>
+          </div>
+          <strong style={{ fontSize: "14.5px", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }} title={run.goal}>
             {run.goal}
           </strong>
-          <div style={{ fontSize: "12px", opacity: 0.78, marginTop: "4px" }}>
-            {RUN_STATUS_LABELS[run.status] ?? run.status} · 已验收合入 {verifiedCount} 版 · 已消耗 {run.totalTokens.toLocaleString()} tokens
-            {hitPct !== null ? ` · KV 缓存 ${hitPct}%` : ""}
-            {run.totalCostUsd > 0 ? ` ($${run.totalCostUsd.toFixed(3)}${budgetNote})` : ""}
-          </div>
-          {verification ? (
-            <div style={{ fontSize: "11.5px", marginTop: "4px", color: verification.configured ? "#15803d" : "#b45309" }}>
-              {verification.configured && verification.command
-                ? `✓ 隐藏验收命令：${verification.command}`
-                : "⚠️ 未检测到项目测试命令（当前仅做代码审查，不代表自动单测通过）"}
-            </div>
+        </div>
+        <div style={{ display: "flex", gap: "7px", flexWrap: "wrap" }}>
+          {run.status === "running" ? <button type="button" onClick={() => { setConfirming(null); props.onControl("pause", "暂停"); }} style={btnStyle("ghost")}>暂停</button> : null}
+          {run.status === "paused" ? <button type="button" onClick={() => { setConfirming(null); props.onControl("resume", "继续"); }} style={btnStyle("primary")}>继续</button> : null}
+          {!isTerminal ? <button type="button" onClick={() => setConfirming("stop")} style={btnStyle("danger")}>停止</button> : null}
+          {run.status === "awaiting_delivery" ? <button type="button" onClick={() => setConfirming("deliver")} style={btnStyle("primary", { padding: "6px 15px" })}>确认交付至主分支</button> : null}
+          {isTerminal ? <button type="button" onClick={props.onReset} style={btnStyle("ghost", { padding: "6px 14px" })}>新建任务</button> : null}
+        </div>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 14px", paddingTop: "8px", borderTop: "1px solid rgba(128,128,128,0.15)", fontSize: "11.5px", opacity: 0.82, fontVariantNumeric: "tabular-nums" }}>
+        <span>已验收 <strong>{verifiedCount}</strong> 版</span>
+        {verification ? (
+          <span style={{ color: verification.configured ? "#15803d" : "#b45309" }}>
+            ● {verification.configured && verification.command ? `验收 ${verification.command}` : "未检测到测试命令（仅代码审查）"}
+          </span>
+        ) : null}
+        {hitPct !== null ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+            KV 缓存 <strong>{hitPct}%</strong>
+            <span style={{ width: "40px", height: "5px", borderRadius: "999px", background: "rgba(128,128,128,0.22)", overflow: "hidden", display: "inline-block" }}>
+              <span style={{ display: "block", height: "100%", width: `${Math.min(100, hitPct)}%`, background: hitPct >= 50 ? "#15803d" : "#d97706" }} />
+            </span>
+          </span>
+        ) : null}
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+          <strong>{run.totalTokens.toLocaleString()}</strong> tok
+          {run.totalCostUsd > 0 ? ` · $${run.totalCostUsd.toFixed(3)} / $${budgetLim.toFixed(0)}` : ""}
+          {run.totalCostUsd > 0 ? (
+            <span style={{ width: "40px", height: "5px", borderRadius: "999px", background: "rgba(128,128,128,0.22)", overflow: "hidden", display: "inline-block" }}>
+              <span style={{ display: "block", height: "100%", width: `${costPct}%`, background: costPct >= 75 ? "#d97706" : "#15803d" }} />
+            </span>
           ) : null}
-        </div>
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          {run.status === "running" ? <button type="button" onClick={() => { setConfirming(null); props.onControl("pause", "暂停"); }} style={btnStyle("warn")}>暂停</button> : null}
-          {run.status === "paused" ? <button type="button" onClick={() => { setConfirming(null); props.onControl("resume", "继续"); }} style={btnStyle("info")}>继续</button> : null}
-          {!isTerminal ? <button type="button" onClick={() => setConfirming("stop")} style={btnStyle("danger")}>停止任务</button> : null}
-          {run.status === "awaiting_delivery" ? <button type="button" onClick={() => setConfirming("deliver")} style={btnStyle("success", { padding: "7px 16px" })}>确认交付至主分支</button> : null}
-          {isTerminal ? <button type="button" onClick={props.onReset} style={btnStyle("ghost", { padding: "7px 14px" })}>新建任务</button> : null}
-        </div>
+        </span>
       </div>
       {confirming === "stop" ? (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(220,38,38,0.08)", border: "1px solid rgba(220,38,38,0.35)", fontSize: "12px" }}>
@@ -279,7 +300,13 @@ export function DecisionCardList(props: {
 }
 
 export function ModuleTicketCard({ modules, tickets }: { modules: ModuleView[]; tickets: TicketView[] }) {
-  if (modules.length === 0 && tickets.length === 0) return null;
+  if (modules.length === 0 && tickets.length === 0) {
+    return (
+      <div style={{ fontSize: "12.5px", opacity: 0.68, padding: "18px 0", textAlign: "center" }}>
+        架构师正在规划模块边界与任务拆解...
+      </div>
+    );
+  }
   return (
     <div style={colStyle("8px")}>
       <strong style={{ fontSize: "14px" }}>模块边界与任务进度 ({modules.length} 模块 · {tickets.length} 任务)</strong>
@@ -381,11 +408,17 @@ export function AgentSidebar(props: {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-              <strong style={{ fontWeight: 600 }}>
-                {ROLE_LABELS[ag.role] ?? ag.role}
-                {ag.moduleId ? ` · ${ag.moduleId}` : ""}
-              </strong>
-              <span style={{ opacity: 0.72, fontSize: "11px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
+                <span style={avatarPillStyle(ag.agentId, ag.role)}>
+                  {(ROLE_LABELS[ag.role] ?? ag.role).slice(0, 1)}
+                </span>
+                <strong style={{ fontWeight: 600 }}>
+                  {ROLE_LABELS[ag.role] ?? ag.role}
+                  {ag.moduleId ? ` · ${ag.moduleId}` : ""}
+                </strong>
+              </div>
+              <span style={{ opacity: 0.78, fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                {ag.state === "Working" ? <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#15803d", display: "inline-block" }} /> : null}
                 {AGENT_STATE_LABELS[ag.state] ?? ag.state}
               </span>
             </div>
@@ -593,7 +626,13 @@ export function RevisionDiffList(props: {
   const [reworkDraft, setReworkDraft] = useState<string>("");
   const [reworkTarget, setReworkTarget] = useState<string>("");
   const verified = props.revisions.filter((r) => !isBaselineRevision(r));
-  if (verified.length === 0) return null;
+  if (verified.length === 0) {
+    return (
+      <div style={{ fontSize: "12.5px", opacity: 0.68, padding: "18px 0", textAlign: "center" }}>
+        尚无已验收合入的版本；开发者通过隐藏验证与审查后，将在此提供按文件折叠 PR Diff 与打回返工能力。
+      </div>
+    );
+  }
   const sd = props.summaryDiff;
   const fileBlocks = sd ? splitDiffByFile(sd.diff || "") : [];
 
@@ -626,24 +665,48 @@ export function RevisionDiffList(props: {
             </div>
             {fileBlocks.length > 0 ? (
               <div style={colStyle("6px")}>
-                {fileBlocks.map((fb, idx) => (
-                  <details
-                    key={fb.file}
-                    open={idx < 6}
-                    style={{ border: "1px solid rgba(128,128,128,0.22)", borderRadius: "8px", overflow: "hidden" }}
-                  >
-                    <summary style={{ cursor: "pointer", padding: "6px 10px", fontSize: "11.5px", background: "rgba(128,128,128,0.08)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span style={{ fontFamily: "ui-monospace, Consolas, monospace", fontWeight: 600 }}>{fb.file}</span>
-                      <span>
-                        <span style={{ color: "#15803d", marginRight: "6px" }}>+{fb.adds}</span>
-                        <span style={{ color: "#dc2626" }}>-{fb.dels}</span>
-                      </span>
-                    </summary>
-                    <div style={{ margin: 0, padding: "6px 0", background: "rgba(0,0,0,0.04)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11px", overflowX: "auto", maxHeight: "260px" }}>
-                      {renderColoredDiffLines(fb.body)}
-                    </div>
-                  </details>
-                ))}
+                {fileBlocks.map((fb, idx) => {
+                  const slash = fb.file.lastIndexOf("/");
+                  const dirPart = slash >= 0 ? fb.file.slice(0, slash + 1) : "";
+                  const namePart = slash >= 0 ? fb.file.slice(slash + 1) : fb.file;
+                  const tot = fb.adds + fb.dels;
+                  let addSq = tot > 0 && fb.adds > 0 ? Math.max(1, Math.round((fb.adds / tot) * 5)) : 0;
+                  let delSq = tot > 0 && fb.dels > 0 ? Math.max(1, Math.round((fb.dels / tot) * 5)) : 0;
+                  while (addSq + delSq > 5) {
+                    if (addSq >= delSq && addSq > 1) addSq -= 1;
+                    else if (delSq > 1) delSq -= 1;
+                    else break;
+                  }
+                  const neuSq = Math.max(0, 5 - addSq - delSq);
+                  return (
+                    <details
+                      key={fb.file}
+                      open={idx < 6}
+                      style={{ border: "1px solid rgba(128,128,128,0.20)", borderRadius: "9px", overflow: "hidden" }}
+                    >
+                      <summary style={{ cursor: "pointer", padding: "6px 10px", fontSize: "11.5px", background: "rgba(128,128,128,0.07)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontFamily: "ui-monospace, Consolas, monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {dirPart ? <span style={{ opacity: 0.6 }}>{dirPart}</span> : null}
+                          <strong>{namePart}</strong>
+                        </span>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                          <span style={{ color: "#15803d" }}>+{fb.adds}</span>
+                          <span style={{ color: "#dc2626" }}>-{fb.dels}</span>
+                          {tot > 0 ? (
+                            <span style={{ display: "inline-flex", gap: "2px" }}>
+                              {Array.from({ length: addSq }).map((_, j) => <span key={`a${j}`} style={{ width: "6px", height: "6px", borderRadius: "2px", background: "#15803d" }} />)}
+                              {Array.from({ length: delSq }).map((_, j) => <span key={`d${j}`} style={{ width: "6px", height: "6px", borderRadius: "2px", background: "#dc2626" }} />)}
+                              {Array.from({ length: neuSq }).map((_, j) => <span key={`n${j}`} style={{ width: "6px", height: "6px", borderRadius: "2px", background: "rgba(128,128,128,0.28)" }} />)}
+                            </span>
+                          ) : null}
+                        </span>
+                      </summary>
+                      <div style={{ margin: 0, padding: "6px 0", background: "rgba(0,0,0,0.035)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11.5px", lineHeight: 1.54, overflowX: "auto", maxHeight: "280px" }}>
+                        {renderColoredDiffLines(fb.body)}
+                      </div>
+                    </details>
+                  );
+                })}
               </div>
             ) : (
               <div style={{ margin: 0, padding: "6px 0", borderRadius: "8px", background: "rgba(0,0,0,0.05)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11px", overflowX: "auto", maxHeight: "300px" }}>
@@ -767,29 +830,29 @@ export function DiscussionThreadList(props: {
   }, [lastMsgId, props.chatFilter]);
 
   const toneStyle = (tone: string) => {
-    if (tone === "ok") return { borderLeft: "3px solid #16a34a", background: "rgba(22,163,74,0.08)" };
-    if (tone === "warn") return { borderLeft: "3px solid #d97706", background: "rgba(217,119,6,0.09)" };
-    if (tone === "human") return { borderLeft: "3px solid #2563eb", background: "rgba(37,99,235,0.10)" };
-    if (tone === "info") return { borderLeft: "3px solid #0d9488", background: "rgba(13,148,136,0.08)" };
-    return { background: "rgba(128,128,128,0.06)" };
+    if (tone === "ok") return { borderLeft: "2px solid #15803d" };
+    if (tone === "warn") return { borderLeft: "2px solid #d97706", background: "rgba(245,158,11,0.08)" };
+    if (tone === "human") return { borderLeft: "2px solid #18181b", background: "rgba(128,128,128,0.08)" };
+    if (tone === "info") return { borderLeft: "2px solid rgba(128,128,128,0.35)" };
+    return {};
   };
 
   return (
-    <div style={{ ...boxStyle, padding: "12px 14px", ...colStyle("10px") }}>
+    <div style={colStyle("10px")}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-        <strong style={{ fontSize: "14px" }}>💬 团队工作进度对话群 ({allBubbles.length})</strong>
-        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+        <span style={{ fontSize: "12px", opacity: 0.72 }}>按时间线实时呈现交接、审查与 Bug 讨论</span>
+        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", padding: "2px", borderRadius: "8px", background: "rgba(128,128,128,0.09)" }}>
           <button
             type="button"
             onClick={() => props.onChatFilterChange("all")}
-            style={btnStyle(props.chatFilter === "all" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+            style={btnStyle(props.chatFilter === "all" ? "primary" : "ghost", { border: "none", padding: "3px 9px", fontSize: "11px" })}
           >
-            全部动态
+            全部 ({allBubbles.length})
           </button>
           <button
             type="button"
             onClick={() => props.onChatFilterChange("discuss")}
-            style={btnStyle(props.chatFilter === "discuss" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+            style={btnStyle(props.chatFilter === "discuss" ? "primary" : "ghost", { border: "none", padding: "3px 9px", fontSize: "11px" })}
           >
             讨论与 Bug
           </button>
@@ -797,7 +860,7 @@ export function DiscussionThreadList(props: {
             <button
               type="button"
               onClick={() => props.onChatFilterChange("agent")}
-              style={btnStyle(props.chatFilter === "agent" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+              style={btnStyle(props.chatFilter === "agent" ? "primary" : "ghost", { border: "none", padding: "3px 9px", fontSize: "11px" })}
             >
               仅看 {formatAgentDisplay(props.selectedAgentId)}
             </button>
@@ -806,8 +869,8 @@ export function DiscussionThreadList(props: {
       </div>
 
       {filtered.length === 0 ? (
-        <div style={{ fontSize: "12.5px", opacity: 0.7 }}>
-          暂无符合筛选的工作群消息；成员提交方案、交付提审、审查点评、提报 Bug 与来回讨论都会按时间顺序完整呈现在这里。
+        <div style={{ fontSize: "12.5px", opacity: 0.68, padding: "18px 0", textAlign: "center" }}>
+          暂无符合筛选的工作群消息；成员提交方案、提审、审查点评与 Bug 讨论都会按时间线实时呈现。
         </div>
       ) : (
         <div
@@ -816,9 +879,10 @@ export function DiscussionThreadList(props: {
             const el = e.currentTarget;
             stuckToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
-          style={{ ...colStyle("8px"), maxHeight: "420px", overflowY: "auto", paddingRight: "4px" }}
+          style={{ ...colStyle("4px"), maxHeight: "480px", overflowY: "auto", paddingRight: "4px" }}
         >
           {filtered.slice(-60).map((b) => {
+            const fromLabel = formatAgentDisplay(b.senderId);
             const toLabel = b.recipientId
               ? b.recipientId === "human"
                 ? "工作群"
@@ -834,17 +898,18 @@ export function DiscussionThreadList(props: {
                   ...toneStyle(b.tone),
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px", opacity: 0.8, marginBottom: "3px" }}>
-                  <strong>{formatAgentDisplay(b.senderId)}</strong>
-                  <span>→ {toLabel}</span>
-                  <span style={{ padding: "1px 6px", borderRadius: "999px", background: "rgba(128,128,128,0.16)", fontWeight: 600 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11.5px", marginBottom: "3px" }}>
+                  <span style={avatarPillStyle(b.senderId)}>{fromLabel.slice(0, 1)}</span>
+                  <strong>{fromLabel}</strong>
+                  <span style={{ opacity: 0.65 }}>→ {toLabel}</span>
+                  <span style={{ padding: "1px 6px", borderRadius: "5px", background: "rgba(128,128,128,0.13)", fontWeight: 600, fontSize: "10.5px" }}>
                     {b.actionTag}
                   </span>
                   {b.topic && b.topic !== "团队工作进度群" ? (
-                    <span style={{ marginLeft: "auto", opacity: 0.7 }}>{b.topic.slice(0, 36)}</span>
+                    <span style={{ marginLeft: "auto", opacity: 0.6, fontSize: "11px" }}>{b.topic.slice(0, 34)}</span>
                   ) : null}
                 </div>
-                <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{b.content}</div>
+                <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", paddingLeft: "27px" }}>{b.content}</div>
               </div>
             );
           })}
@@ -852,13 +917,13 @@ export function DiscussionThreadList(props: {
       )}
 
       {props.canSteer && props.onTeamSteerChange && props.onTeamSteerSend ? (
-        <div style={colStyle("6px")}>
-          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center", fontSize: "11px" }}>
-            <span style={{ opacity: 0.7 }}>发给：</span>
+        <div style={{ border: "1px solid rgba(128,128,128,0.24)", borderRadius: "12px", padding: "8px 10px", ...colStyle("7px") }}>
+          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center", fontSize: "11px", paddingBottom: "6px", borderBottom: "1px solid rgba(128,128,128,0.15)" }}>
+            <span style={{ opacity: 0.68 }}>发给</span>
             <button
               type="button"
               onClick={() => props.onChatTargetChange("")}
-              style={btnStyle(!props.chatTarget ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+              style={btnStyle(!props.chatTarget ? "primary" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
             >
               @全队
             </button>
@@ -867,19 +932,19 @@ export function DiscussionThreadList(props: {
                 key={ag.agentId}
                 type="button"
                 onClick={() => props.onChatTargetChange(ag.agentId)}
-                style={btnStyle(props.chatTarget === ag.agentId ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+                style={btnStyle(props.chatTarget === ag.agentId ? "primary" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
               >
                 @{formatAgentDisplay(ag.agentId)}
               </button>
             ))}
           </div>
-          <div style={{ display: "flex", gap: "8px" }}>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
             <input
               type="text"
               placeholder={
                 props.chatTarget
-                  ? `单独给 @${formatAgentDisplay(props.chatTarget)} 发指令（不打扰其他成员，按 Enter 发送）...`
-                  : "在工作群向全队发送要求或纠正方向（按 Enter 发送）..."
+                  ? `单独给 @${formatAgentDisplay(props.chatTarget)} 发指令（不污染其他成员上下文，Enter 发送）...`
+                  : "在工作群向全队发送要求或纠正方向（Enter 发送）..."
               }
               value={props.teamSteer ?? ""}
               onChange={(e: { target: { value: string } }) => props.onTeamSteerChange?.(e.target.value)}
@@ -889,10 +954,10 @@ export function DiscussionThreadList(props: {
                   props.onTeamSteerSend?.();
                 }
               }}
-              style={{ ...inputStyle, flex: 1, height: "auto", padding: "6px 10px" }}
+              style={{ ...inputStyle, border: "none", padding: "4px 2px", height: "auto", flex: 1 }}
             />
-            <button type="button" onClick={props.onTeamSteerSend} style={btnStyle("primary", { padding: "6px 14px", fontWeight: 500 })}>
-              {props.chatTarget ? `发给 @${formatAgentDisplay(props.chatTarget)}` : "发给全队"}
+            <button type="button" onClick={props.onTeamSteerSend} style={btnStyle("primary", { padding: "5px 13px" })}>
+              {props.chatTarget ? `发给 @${formatAgentDisplay(props.chatTarget)}` : "发送"}
             </button>
           </div>
         </div>
