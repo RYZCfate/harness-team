@@ -1,7 +1,10 @@
 /** Human-readable briefing narrator: highlights key technical choices, summarizes routine chatter. */
 
 import {
-  ROLE_LABELS,
+  cleanDiscussionContent,
+  formatAgentLabel,
+  formatDecisionTitle,
+  isBaselineRevision,
   isKeyDiscussionMessage,
   type LiveUpdateEvent,
   type RunSnapshot,
@@ -17,6 +20,18 @@ const PLUMBING_TOOLS = new Set([
   "list_threads",
   "mark_read",
 ]);
+
+const TOOL_NARRATION: Readonly<Record<string, (actor: string) => string>> = {
+  propose_plan: (a) => `📐 ${a} 已提交模块拆分与接口方案`,
+  run_verification: (a) => `🧪 ${a} 正在隐藏全量环境中运行验证测试`,
+  submit_work: (a) => `📦 ${a} 已提交改动，进入越界检查与审查流程`,
+  request_review: (a) => `🔎 ${a} 已发起代码审查请求`,
+  submit_review: (a) => `📝 ${a} 已提交代码审查结论`,
+  signoff_qa: (a) => `✅ ${a} 已提交 QA 验收签字`,
+  report_bug: (a) => `🔍 ${a} 发现问题，已提交缺陷单待修复`,
+  propose_contract_change: (a) => `📋 ${a} 提出了跨模块接口变更建议`,
+  escalate_to_human: (a) => `🔔 ${a} 遇到关键分歧或阻塞，正在上报给你拍板`,
+};
 
 function cleanSnippet(raw: string, maxLen: number): string {
   const cleaned = raw
@@ -58,17 +73,17 @@ export class RunProgressNarrator {
     if (ev.type === "agent_event" && ev.event) {
       const summary = ev.event.summary.replace(/\s+/g, " ").trim();
       if (!summary) return out;
+      const actor = ev.agentId ? formatAgentLabel(ev.agentId) : "成员";
       if (summary.includes("GUARD DECLINED")) {
-        push(`🛡️ 护栏已拦截越界操作（${ev.agentId ?? "成员"}）：${cleanSnippet(summary.replace(/\[.*?\]\s*/, ""), 100)}`);
+        push(`🛡️ 护栏已拦截越界操作（${actor}）：${cleanSnippet(summary.replace(/\[.*?\]\s*/, ""), 100)}`);
       } else if (ev.event.kind === "error") {
-        push(`⚠️ ${ev.agentId ?? "成员"} 遇到异常：${cleanSnippet(summary, 110)}`);
+        push(`⚠️ ${actor} 遇到异常：${cleanSnippet(summary, 110)}`);
       } else if (ev.event.kind === "tool_call") {
         const tool = String(ev.event.data.tool ?? "");
-        const shortTool = tool.replace(/^mcp__[^_]+__/, "");
+        const shortTool = tool.replace(/^mcp__.+?__/, "");
         if (!shortTool || PLUMBING_TOOLS.has(shortTool)) return out;
-        if (shortTool === "propose_plan") push(`📐 ${ev.agentId ?? "架构师"} 已提交模块拆分与接口方案`);
-        else if (shortTool === "submit_for_verification") push(`🧪 ${ev.agentId ?? "开发"} 已提交改动，进入隐藏全量测试`);
-        else if (shortTool === "report_bug") push(`🔍 ${ev.agentId ?? "QA"} 发现问题，已提交缺陷单待修复`);
+        const formatter = TOOL_NARRATION[shortTool];
+        if (formatter) push(formatter(actor));
       }
       return out;
     }
@@ -83,12 +98,14 @@ export class RunProgressNarrator {
         for (const m of th.messages) {
           if (this.seenMsgIds.has(m.msgId)) continue;
           this.seenMsgIds.add(m.msgId);
-          const to = m.recipientId ? ` → ${m.recipientId}` : "";
+          const from = formatAgentLabel(m.senderId);
+          const to = m.recipientId ? ` → ${formatAgentLabel(m.recipientId)}` : "";
+          const cleaned = cleanDiscussionContent(m.content);
           if (isKeyDiscussionMessage(m)) {
-            push(`💡 关键讨论（${m.senderId}${to}）：${cleanSnippet(m.content, 125)}`);
+            push(`💡 关键讨论（${from}${to}）：${cleanSnippet(cleaned, 125)}`);
           } else {
             routineCount += 1;
-            lastRoutineActor = `${m.senderId}${to}`;
+            lastRoutineActor = `${from}${to}`;
           }
         }
       }
@@ -100,11 +117,12 @@ export class RunProgressNarrator {
         );
       }
 
-      // 2. Newly verified & merged revisions on team/integration
+      // 2. Newly verified & merged revisions on team/integration (skip initial baseline v1)
       for (const rev of snap.revisions) {
         if (this.seenRevIds.has(rev.revId)) continue;
         this.seenRevIds.add(rev.revId);
-        const mod = rev.moduleId ? `${rev.moduleId} 模块` : (rev.sourceAgentId ?? "开发");
+        if (isBaselineRevision(rev)) continue;
+        const mod = rev.moduleId ? `${rev.moduleId} 模块` : formatAgentLabel(rev.sourceAgentId ?? "开发");
         const count = rev.filesChanged.length;
         const note = rev.summary ? `：${cleanSnippet(rev.summary, 70)}` : "";
         push(`✅ ${mod} 通过隐藏验收，已合入集成版本 v${rev.revId}${count > 0 ? `（改动 ${count} 个文件）` : ""}${note}`);
@@ -114,7 +132,7 @@ export class RunProgressNarrator {
       for (const d of snap.openDecisions) {
         if (this.seenDecisionIds.has(d.decisionId)) continue;
         this.seenDecisionIds.add(d.decisionId);
-        push(`🔔 需要你拍板：${cleanSnippet(d.title, 90)}`);
+        push(`🔔 需要你拍板：${cleanSnippet(formatDecisionTitle(d.title), 90)}`);
       }
 
       // 4. Meaningful agent lifecycle transitions (skip noisy Working -> Idle churn)
@@ -122,13 +140,13 @@ export class RunProgressNarrator {
         const prev = this.lastAgentStates.get(a.agentId);
         if (prev === a.state) continue;
         this.lastAgentStates.set(a.agentId, a.state);
-        const roleLabel = ROLE_LABELS[a.role] ?? a.role;
+        const actor = formatAgentLabel(a.agentId, a.role, a.moduleId);
         if (a.state === "Working" && !prev) {
-          push(`🚀 ${roleLabel}（${a.agentId}）已开始工作`);
+          push(`🚀 ${actor} 已开始工作`);
         } else if (a.state === "Blocked_Human") {
-          push(`⏸️ ${roleLabel}（${a.agentId}）已暂停，等待你的决断`);
+          push(`⏸️ ${actor} 已暂停，等待你的决断`);
         } else if (a.state === "Error") {
-          push(`⚠️ ${roleLabel}（${a.agentId}）执行受阻，正在处理`);
+          push(`⚠️ ${actor} 执行受阻，正在处理`);
         }
       }
     }

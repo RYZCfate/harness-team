@@ -5384,918 +5384,15 @@ var TurnTokenRegistry = class {
 };
 
 // ts/src/runtime/config-store.ts
-import fs6 from "node:fs";
-import os2 from "node:os";
-import path6 from "node:path";
-
-// ts/src/git-plane/recovery.ts
-import fs5 from "node:fs";
-import path5 from "node:path";
-
-// ts/src/git-plane/repo-hygiene.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
-
-// ts/src/git-plane/runner.ts
-import { spawn } from "node:child_process";
-var GitRunner = class {
-  defaultTimeoutSeconds;
-  gitExecutable;
-  committerName;
-  committerEmail;
-  constructor(config = {}) {
-    this.defaultTimeoutSeconds = config.defaultTimeoutSeconds ?? 60;
-    this.gitExecutable = config.gitExecutable ?? "git";
-    this.committerName = config.committerName ?? "AI Team Runtime";
-    this.committerEmail = config.committerEmail ?? "ai-team@local.invalid";
-  }
-  /** Run `git` with argument array (`shell: false`), explicit `cwd`, and `timeout`. */
-  async run(args, options) {
-    const prefix = ["-c", "core.quotepath=false", "-c", "safe.directory=*"];
-    if (options.withIdentity) {
-      prefix.push(
-        "-c",
-        `user.name=${this.committerName}`,
-        "-c",
-        `user.email=${this.committerEmail}`
-      );
-    }
-    const fullArgs = [...prefix, ...args];
-    const timeoutMs = (options.timeoutSeconds ?? this.defaultTimeoutSeconds) * 1e3;
-    const check = options.check ?? true;
-    return new Promise((resolve, reject) => {
-      const child = spawn(this.gitExecutable, fullArgs, {
-        cwd: options.cwd,
-        shell: false,
-        windowsHide: true,
-        stdio: [options.stdinBytes ? "pipe" : "ignore", "pipe", "pipe"]
-      });
-      const stdoutChunks = [];
-      const stderrChunks = [];
-      let timedOut = false;
-      let settled = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, timeoutMs);
-      child.stdout?.on("data", (chunk) => stdoutChunks.push(chunk));
-      child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
-      child.on("error", (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new GitCommandError(`Failed to spawn git: ${err.message}`, -1, err.message));
-      });
-      child.on("close", (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-        const stderr = Buffer.concat(stderrChunks).toString("utf8");
-        const exitCode = code ?? -1;
-        if (timedOut) {
-          reject(
-            new GitCommandError(
-              `git ${args.join(" ")} timed out after ${timeoutMs / 1e3}s`,
-              -1,
-              stderr
-            )
-          );
-          return;
-        }
-        if (check && exitCode !== 0) {
-          reject(
-            new GitCommandError(
-              `git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim() || stdout.trim()}`,
-              exitCode,
-              stderr
-            )
-          );
-          return;
-        }
-        resolve({ exitCode, stdout, stderr });
-      });
-      if (options.stdinBytes && child.stdin) {
-        child.stdin.on("error", () => {
-        });
-        child.stdin.end(options.stdinBytes);
-      }
-    });
-  }
-  async revParse(cwd, rev) {
-    const res = await this.run(["rev-parse", "--verify", rev], { cwd });
-    return res.stdout.trim();
-  }
-  async isAncestor(cwd, ancestor, descendant) {
-    const res = await this.run(["merge-base", "--is-ancestor", ancestor, descendant], {
-      cwd,
-      check: false
-    });
-    return res.exitCode === 0;
-  }
-  async currentBranch(cwd) {
-    return (await this.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd })).stdout.trim();
-  }
-  async isClean(cwd, check = true) {
-    return (await this.run(["status", "--porcelain"], { cwd, check })).stdout.trim() === "";
-  }
-  parsePathList(output, filterIgnored = false) {
-    const found = /* @__PURE__ */ new Set();
-    for (const line of output.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const norm = normalizePosixRelpath(line);
-      if (!filterIgnored || !isIgnoredControlPath(norm)) found.add(norm);
-    }
-    return [...found].sort();
-  }
-  async listUntrackedFiles(cwd, check = true, filterIgnored = true) {
-    const res = await this.run(["ls-files", "--others", "--exclude-standard"], { cwd, check });
-    return this.parsePathList(res.stdout, filterIgnored);
-  }
-  async diffRangeSummary(cwd, baseSha, headSha, check = true) {
-    const [filesRes, statRes] = await Promise.all([
-      this.run(["diff", "--name-only", baseSha, headSha], { cwd, check }),
-      this.run(["diff", "--stat", baseSha, headSha], { cwd, check })
-    ]);
-    return {
-      filesChanged: this.parsePathList(filesRes.stdout),
-      diffStat: statRes.stdout.trim()
-    };
-  }
-};
-
-// ts/src/git-plane/repo-hygiene.ts
-var RUNTIME_DIR_NAME = ".ai_team";
-var EXCLUDE_ENTRY = ".ai_team/";
-async function ensureRuntimeExcluded(repoRoot, runner = new GitRunner()) {
-  const res = await runner.run(["rev-parse", "--git-common-dir"], { cwd: repoRoot });
-  const rawGitDir = res.stdout.trim();
-  const gitDir = path2.isAbsolute(rawGitDir) ? rawGitDir : path2.resolve(repoRoot, rawGitDir);
-  const excludePath = path2.join(gitDir, "info", "exclude");
-  fs2.mkdirSync(path2.dirname(excludePath), { recursive: true });
-  const existing = fs2.existsSync(excludePath) ? fs2.readFileSync(excludePath, "utf8") : "";
-  const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  if (!lines.includes(EXCLUDE_ENTRY) && !lines.includes(RUNTIME_DIR_NAME)) {
-    const prefix = !existing || existing.endsWith("\n") ? "" : "\n";
-    fs2.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
-`, "utf8");
-  }
-  return excludePath;
-}
-async function ensureIntegrationBranch(repoRoot, integrationBranch = "team/integration", runner = new GitRunner()) {
-  const sourceBranch = await runner.currentBranch(repoRoot);
-  const sourceHeadSha = await runner.revParse(repoRoot, "HEAD");
-  const refName = `refs/heads/${integrationBranch}`;
-  const existing = await runner.run(["rev-parse", "--verify", refName], {
-    cwd: repoRoot,
-    check: false
-  });
-  let integrationSha;
-  if (existing.exitCode === 0) {
-    integrationSha = existing.stdout.trim();
-  } else {
-    await runner.run(["branch", integrationBranch, sourceHeadSha], { cwd: repoRoot });
-    integrationSha = sourceHeadSha;
-  }
-  return { sourceBranch, sourceHeadSha, integrationSha };
-}
-
-// ts/src/git-plane/scope-guard.ts
-import fs3 from "node:fs";
-import path3 from "node:path";
-var ScopeGuard = class {
-  runner;
-  constructor(runner = new GitRunner()) {
-    this.runner = runner;
-  }
-  /** Collect union of tracked diffs and untracked files, normalized & cache-filtered. */
-  async collectChangedFiles(wtPath, baseSha) {
-    const [diffRes, untracked] = await Promise.all([
-      this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath }),
-      this.runner.listUntrackedFiles(wtPath)
-    ]);
-    return [.../* @__PURE__ */ new Set([...this.runner.parsePathList(diffRes.stdout, true), ...untracked])].sort();
-  }
-  /** Write a redacted diff + untracked summary under `.ai_team/recovery_snapshots/`. */
-  async exportSnapshot(input) {
-    const [diffRes, untrackedFiles] = await Promise.all([
-      this.runner.run(["diff", input.baseSha], { cwd: input.wtPath, check: false }),
-      this.runner.listUntrackedFiles(input.wtPath, false)
-    ]);
-    const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:.]/g, "");
-    const snapDir = path3.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
-    const snapPath = path3.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
-    const headerLines = [
-      `# Recovery Snapshot (${input.reason})`,
-      `# agent_id: ${input.agentId}`,
-      `# base_sha: ${input.baseSha}`,
-      `# out_of_scope: ${(input.outOfScope ?? []).join(", ")}`,
-      `# untracked_files: ${untrackedFiles.join(", ")}`,
-      ""
-    ];
-    const body = redactText(`${headerLines.join("\n")}${diffRes.stdout}`);
-    fs3.mkdirSync(snapDir, { recursive: true });
-    fs3.writeFileSync(snapPath, body, "utf8");
-    return snapPath;
-  }
-  /** Hard-reset and clean an agent worktree back to `targetSha`. */
-  async rollbackWorktree(wtPath, targetSha) {
-    await this.runner.run(["reset", "--hard", targetSha], { cwd: wtPath });
-    await this.runner.run(["clean", "-fd"], { cwd: wtPath });
-  }
-  /** Physically audit worktree modifications against scope; snapshot and rollback on violation. */
-  async auditAndEnforce(input) {
-    const changed = await this.collectChangedFiles(input.wtPath, input.baseSha);
-    const frozenPaths = input.frozenPaths ?? [];
-    const violations = [];
-    for (const relPath of changed) {
-      const inScope = input.writeScope.some((pat) => matchesScopePattern(relPath, pat));
-      const isFrozen = frozenPaths.some((pat) => matchesScopePattern(relPath, pat));
-      if (!inScope || isFrozen) {
-        violations.push(relPath);
-      }
-    }
-    if (violations.length === 0) {
-      return {
-        ok: true,
-        changedFiles: changed,
-        outOfScope: [],
-        snapshotPath: null,
-        resetToSha: null
-      };
-    }
-    const snapPath = await this.exportSnapshot({
-      repoRoot: input.repoRoot,
-      wtPath: input.wtPath,
-      agentId: input.agentId,
-      baseSha: input.baseSha,
-      reason: "scope_violation",
-      outOfScope: violations
-    });
-    await this.rollbackWorktree(input.wtPath, input.lastGreenSha);
-    return {
-      ok: false,
-      changedFiles: changed,
-      outOfScope: violations,
-      snapshotPath: snapPath,
-      resetToSha: input.lastGreenSha
-    };
-  }
-  /** Audit changes physically, then commit in-scope changes and return new HEAD SHA. */
-  async commitVerifiedChanges(input) {
-    const check = await this.auditAndEnforce(input);
-    if (!check.ok) {
-      return { check, newSha: null };
-    }
-    if (check.changedFiles.length === 0) {
-      const headSha = await this.runner.revParse(input.wtPath, "HEAD");
-      return { check, newSha: headSha };
-    }
-    await this.runner.run(["add", "--", ...check.changedFiles], { cwd: input.wtPath });
-    if (!await this.runner.isClean(input.wtPath)) {
-      await this.runner.run(["commit", "-m", input.commitMessage], {
-        cwd: input.wtPath,
-        withIdentity: true
-      });
-    }
-    const newSha = await this.runner.revParse(input.wtPath, "HEAD");
-    return { check, newSha };
-  }
-};
-
-// ts/src/git-plane/worktree.ts
-import fs4 from "node:fs";
-import path4 from "node:path";
-var DEFAULT_SHARED_READONLY = [
-  "AGENTS.md",
-  "pyproject.toml",
-  "package.json",
-  "tsconfig.json",
-  ".ai_team/plan.md"
-];
-var DEFAULT_HIDDEN_TEST_DIRS = ["tests", "__tests__"];
-function normalizeFsPath(p) {
-  const resolved = path4.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-function removeDirRecursive(targetDir) {
-  if (!fs4.existsSync(targetDir)) {
-    return;
-  }
-  fs4.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-}
-var WorktreeManager = class {
-  runner;
-  constructor(runner = new GitRunner()) {
-    this.runner = runner;
-  }
-  buildSparsePatterns(writeScope, contractPaths, sharedReadonly = DEFAULT_SHARED_READONLY) {
-    const seen = /* @__PURE__ */ new Set();
-    const patterns = [];
-    for (const raw of [...writeScope, ...contractPaths, ...sharedReadonly]) {
-      const pat = toSparsePattern(raw);
-      if (!seen.has(pat)) {
-        seen.add(pat);
-        patterns.push(pat);
-      }
-    }
-    if (patterns.length === 0) {
-      throw new GitPlaneError("Sparse-checkout pattern list cannot be empty");
-    }
-    return patterns;
-  }
-  async addSparseWorktree(repoRoot, branchName, wtPath, integrationSha, patterns) {
-    await this.runner.run(
-      ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, integrationSha],
-      { cwd: repoRoot }
-    );
-    await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
-    await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
-    await this.runner.run(["checkout"], { cwd: wtPath });
-    return { worktreePath: wtPath, branchName };
-  }
-  /**
-   * Create an isolated agent worktree:
-   * - `write_guard` (default): full source tree visible for seamless compilation/LSP;
-   *   optionally hides `tests/` directories via non-cone sparse negation so devs cannot overfit tests.
-   * - `strict_sparse`: mandatory 4-step sparse-checkout exposing only writeScope + contracts + sharedReadonly.
-   */
-  async createAgentWorktree(repoRoot, options) {
-    const wtPath = path4.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
-    const branchName = `team/agent-${options.agentId}`;
-    fs4.mkdirSync(path4.dirname(wtPath), { recursive: true });
-    const mode = options.isolationMode ?? "write_guard";
-    if (mode === "strict_sparse") {
-      const patterns = this.buildSparsePatterns(
-        options.writeScope,
-        options.contractPaths ?? [],
-        options.sharedReadonly ?? DEFAULT_SHARED_READONLY
-      );
-      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
-    }
-    if (options.hideTests) {
-      const hiddenDirs = options.hiddenTestDirs ?? DEFAULT_HIDDEN_TEST_DIRS;
-      const patterns = ["/*", ...hiddenDirs.map((dir) => `!/${dir.replace(/^\/+|\/+$/g, "")}/`)];
-      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
-    }
-    await this.runner.run(
-      ["worktree", "add", "-b", branchName, wtPath, options.integrationSha],
-      { cwd: repoRoot }
-    );
-    return { worktreePath: wtPath, branchName };
-  }
-  async syncWorktreeToIntegration(wtPath, integrationSha) {
-    const mergeRes = await this.runner.run(["merge", "--no-edit", integrationSha], {
-      cwd: wtPath,
-      check: false,
-      withIdentity: true
-    });
-    if (mergeRes.exitCode === 0) {
-      return { syncedCleanly: true, conflictFiles: [] };
-    }
-    const conflictRes = await this.runner.run(["diff", "--name-only", "--diff-filter=U"], {
-      cwd: wtPath,
-      check: false
-    });
-    return { syncedCleanly: false, conflictFiles: this.runner.parsePathList(conflictRes.stdout) };
-  }
-  /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
-  async createShadowWorktree(repoRoot, shadowId, targetSha) {
-    const shadowPath = path4.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
-    fs4.mkdirSync(path4.dirname(shadowPath), { recursive: true });
-    await this.runner.run(["worktree", "add", "--detach", shadowPath, targetSha], {
-      cwd: repoRoot
-    });
-    return shadowPath;
-  }
-  /** Run `fn` inside a fresh detached shadow worktree and always remove it on exit. */
-  async withShadowWorktree(repoRoot, prefix, targetSha, fn) {
-    const shadowPath = await this.createShadowWorktree(repoRoot, shortId(prefix, 12), targetSha);
-    try {
-      return await fn(shadowPath);
-    } finally {
-      await this.removeWorktree(repoRoot, shadowPath);
-    }
-  }
-  async removeWorktree(repoRoot, wtPath) {
-    const res = await this.runner.run(["worktree", "remove", "--force", wtPath], {
-      cwd: repoRoot,
-      check: false
-    });
-    if (res.exitCode !== 0 && fs4.existsSync(wtPath)) {
-      removeDirRecursive(wtPath);
-    }
-    await this.runner.run(["worktree", "prune"], { cwd: repoRoot, check: false });
-  }
-  async listWorktrees(repoRoot) {
-    const res = await this.runner.run(["worktree", "list", "--porcelain"], { cwd: repoRoot });
-    const entries = [];
-    let current = {};
-    const flush = () => {
-      if (current.path !== void 0) {
-        entries.push({
-          path: current.path,
-          headSha: current.headSha ?? null,
-          branch: current.branch ?? null,
-          detached: Boolean(current.detached),
-          prunable: Boolean(current.prunable)
-        });
-      }
-    };
-    for (const rawLine of res.stdout.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) {
-        flush();
-        current = {};
-        continue;
-      }
-      if (line.startsWith("worktree ")) {
-        flush();
-        current = { path: line.slice("worktree ".length).trim() };
-      } else if (line.startsWith("HEAD ")) {
-        current.headSha = line.slice("HEAD ".length).trim();
-      } else if (line.startsWith("branch ")) {
-        current.branch = line.slice("branch ".length).trim();
-      } else if (line === "detached") {
-        current.detached = true;
-      } else if (line.startsWith("prunable")) {
-        current.prunable = true;
-      }
-    }
-    flush();
-    return entries;
-  }
-  /** Project an agent's tracked diff and untracked files onto a full shadow worktree. */
-  async applyWorktreeChanges(agentWtPath, baseSha, shadowWtPath) {
-    const diffRes = await this.runner.run(["diff", "--binary", baseSha], { cwd: agentWtPath });
-    const conflicts = [];
-    if (diffRes.stdout.trim().length > 0) {
-      const applyRes = await this.runner.run(["apply", "--whitespace=nowarn", "-"], {
-        cwd: shadowWtPath,
-        stdinBytes: Buffer.from(diffRes.stdout, "utf8"),
-        check: false
-      });
-      if (applyRes.exitCode !== 0) {
-        const namesRes = await this.runner.run(["diff", "--name-only", baseSha], {
-          cwd: agentWtPath,
-          check: false
-        });
-        return { applied: false, conflictFiles: this.runner.parsePathList(namesRes.stdout) };
-      }
-    }
-    for (const rel of await this.runner.listUntrackedFiles(agentWtPath)) {
-      const src = path4.join(agentWtPath, rel);
-      const dst = path4.join(shadowWtPath, rel);
-      if (fs4.existsSync(dst)) {
-        conflicts.push(rel);
-        continue;
-      }
-      fs4.mkdirSync(path4.dirname(dst), { recursive: true });
-      fs4.copyFileSync(src, dst);
-    }
-    if (conflicts.length > 0) {
-      return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
-    }
-    return { applied: true, conflictFiles: [] };
-  }
-};
-
-// ts/src/git-plane/recovery.ts
-var CrashRecovery = class {
-  repoRoot;
-  store;
-  lock;
-  runner;
-  worktrees;
-  scopeGuard;
-  constructor(options) {
-    this.repoRoot = path5.resolve(options.repoRoot);
-    this.store = options.store;
-    this.lock = options.lock;
-    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
-    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
-    this.scopeGuard = options.scopeGuard ?? new ScopeGuard(this.runner);
-  }
-  async cleanResidualWorktrees(agents) {
-    const registeredWts = await this.worktrees.listWorktrees(this.repoRoot);
-    const knownAgentPaths = new Set(
-      agents.filter((a) => a.worktreePath !== null).map((a) => normalizeFsPath(a.worktreePath))
-    );
-    const shadowRoot = path5.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
-    const worktreesRoot = path5.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
-    const shadowPrefix = `${normalizeFsPath(shadowRoot)}${path5.sep}`;
-    const wtPrefix = `${normalizeFsPath(worktreesRoot)}${path5.sep}`;
-    const cleanedShadows = [];
-    const cleanedOrphans = [];
-    for (const wt of registeredWts) {
-      const wtPath = path5.resolve(wt.path);
-      const wtNorm = normalizeFsPath(wtPath);
-      if (wtNorm.startsWith(shadowPrefix)) {
-        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
-        cleanedShadows.push(wtPath);
-      } else if (wtNorm.startsWith(wtPrefix) && !knownAgentPaths.has(wtNorm)) {
-        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
-        cleanedOrphans.push(wtPath);
-      }
-    }
-    const sweepDir = (dir, keep, out) => {
-      if (!fs5.existsSync(dir)) return;
-      for (const entry of fs5.readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const child = path5.resolve(dir, entry.name);
-        if (!keep || !keep.has(normalizeFsPath(child))) {
-          removeDirRecursive(child);
-          out.push(child);
-        }
-      }
-    };
-    sweepDir(shadowRoot, null, cleanedShadows);
-    sweepDir(worktreesRoot, knownAgentPaths, cleanedOrphans);
-    await this.runner.run(["worktree", "prune"], { cwd: this.repoRoot, check: false });
-    return {
-      cleanedShadows: [...new Set(cleanedShadows)].sort(),
-      cleanedOrphans: [...new Set(cleanedOrphans)].sort()
-    };
-  }
-  async reconcileInFlightMerges(runId, integrationRef) {
-    const backfilledMergeIds = [];
-    const requeuedMergeIds = [];
-    for (const entry of this.store.listInFlightMerges(runId)) {
-      const alreadyMerged = await this.runner.isAncestor(
-        this.repoRoot,
-        entry.candidateSha,
-        integrationRef
-      );
-      if (!alreadyMerged) {
-        this.store.requeueMerge(entry.queueId, "Recovered in-flight merge entry after crash", "recovery");
-        requeuedMergeIds.push(entry.queueId);
-        continue;
-      }
-      const ticket = this.store.getTicket(entry.ticketId);
-      const headSha = await this.runner.revParse(this.repoRoot, integrationRef);
-      const parentRes = await this.runner.run(["rev-parse", "--verify", `${headSha}^1`], {
-        cwd: this.repoRoot,
-        check: false
-      });
-      const parentSha = parentRes.exitCode === 0 ? parentRes.stdout.trim() : null;
-      const diff = parentSha ? await this.runner.diffRangeSummary(this.repoRoot, parentSha, headSha, false) : { filesChanged: [], diffStat: "" };
-      this.store.completeMergeSuccess({
-        queueId: entry.queueId,
-        mergedSha: headSha,
-        parentSha,
-        summary: ticket.title,
-        rationale: ticket.objective,
-        moduleId: ticket.moduleId,
-        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
-        filesChanged: diff.filesChanged,
-        diffStat: diff.diffStat,
-        actor: "recovery"
-      });
-      backfilledMergeIds.push(entry.queueId);
-    }
-    return { backfilledMergeIds, requeuedMergeIds };
-  }
-  async reconcileActiveAgents(runId) {
-    const recoveredAgentIds = [];
-    const snapshotPaths = [];
-    for (const agent of this.store.listAgentsWithActiveTurn(runId)) {
-      let snapStr = null;
-      let resetSha = agent.lastGreenSha;
-      if (agent.worktreePath !== null && fs5.existsSync(agent.worktreePath)) {
-        const headNow = await this.runner.revParse(agent.worktreePath, "HEAD");
-        const targetSha = resetSha ?? headNow;
-        resetSha = targetSha;
-        const clean = await this.runner.isClean(agent.worktreePath, false);
-        if (!clean || headNow !== targetSha) {
-          snapStr = await this.scopeGuard.exportSnapshot({
-            repoRoot: this.repoRoot,
-            wtPath: agent.worktreePath,
-            agentId: agent.agentId,
-            baseSha: targetSha,
-            reason: "crash_recovery"
-          });
-          snapshotPaths.push(snapStr);
-          await this.scopeGuard.rollbackWorktree(agent.worktreePath, targetSha);
-        }
-      }
-      this.store.reconcileAgentAfterCrash(agent.agentId, snapStr, resetSha, "recovery");
-      recoveredAgentIds.push(agent.agentId);
-    }
-    return { recoveredAgentIds, snapshotPaths };
-  }
-  /** Execute all 6 deterministic crash recovery steps before serving traffic. */
-  async reconcile(runId) {
-    if (this.lock && !this.lock.isLocked) this.lock.acquire();
-    const run = this.store.getRun(runId);
-    const agents = this.store.listAgents(runId);
-    const { cleanedShadows, cleanedOrphans } = await this.cleanResidualWorktrees(agents);
-    const { backfilledMergeIds, requeuedMergeIds } = await this.reconcileInFlightMerges(
-      runId,
-      `refs/heads/${run.integrationBranch}`
-    );
-    const { recoveredAgentIds, snapshotPaths } = await this.reconcileActiveAgents(runId);
-    const report = {
-      runId,
-      cleanedShadows,
-      cleanedOrphans,
-      backfilledMergeIds,
-      requeuedMergeIds,
-      recoveredAgentIds,
-      snapshotPaths
-    };
-    this.store.recordRecoveryCompleted(runId, { ...report }, "recovery");
-    return report;
-  }
-};
-
-// ts/src/git-plane/delivery.ts
-async function isWorkingTreeClean(repoRoot, runner = new GitRunner()) {
-  return runner.isClean(repoRoot);
-}
-async function getRevisionDiff(repoRoot, options) {
-  const runner = options.runner ?? new GitRunner();
-  const maxChars = options.maxChars ?? 12e3;
-  const res = options.parentSha ? await runner.run(["diff", options.parentSha, options.gitSha], { cwd: repoRoot, check: false }) : await runner.run(["show", "--format=", "--stat", options.gitSha], {
-    cwd: repoRoot,
-    check: false
-  });
-  let text = redactText(res.stdout.trim());
-  if (text.length > maxChars) {
-    text = `${text.slice(0, maxChars)}
-... (diff truncated)`;
-  }
-  return text;
-}
-async function deliverToTargetBranch(repoRoot, options) {
-  const runner = options.runner ?? new GitRunner();
-  const integrationBranch = options.integrationBranch ?? "team/integration";
-  if (!await isWorkingTreeClean(repoRoot, runner)) {
-    throw new GitPlaneError(
-      "Target repository working tree is not clean; commit or stash changes before delivery."
-    );
-  }
-  const currentBranch = await runner.currentBranch(repoRoot);
-  if (currentBranch !== options.targetBranch) {
-    throw new GitPlaneError(
-      `Current branch is "${currentBranch}", expected "${options.targetBranch}" for delivery.`
-    );
-  }
-  const integrationRef = `refs/heads/${integrationBranch}`;
-  await runner.run(
-    [
-      "merge",
-      "--no-ff",
-      integrationRef,
-      "-m",
-      `Deliver ${integrationBranch} into ${options.targetBranch}`
-    ],
-    { cwd: repoRoot, withIdentity: true }
-  );
-  return runner.revParse(repoRoot, "HEAD");
-}
-
-// ts/src/git-plane/merge-gate.ts
-var MergeGate = class {
-  repoRoot;
-  store;
-  verifier;
-  runner;
-  worktrees;
-  constructor(options) {
-    this.repoRoot = options.repoRoot;
-    this.store = options.store;
-    this.verifier = options.verifier;
-    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
-    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
-  }
-  rejectEntry(entry, reason, logTail) {
-    this.store.markMergeRejected(entry.queueId, logTail);
-    return { queueId: entry.queueId, ticketId: entry.ticketId, status: "rejected", reason, logTail };
-  }
-  async verifyAndCommitInShadow(mergeWt, entry, ticket, expectedHead, verificationCommand, timeoutSeconds) {
-    const mergeRes = await this.runner.run(
-      ["merge", "--no-ff", "--no-commit", entry.candidateSha],
-      { cwd: mergeWt, check: false, withIdentity: true }
-    );
-    if (mergeRes.exitCode !== 0) {
-      const errMsg = (mergeRes.stderr || mergeRes.stdout || "merge conflict").trim();
-      return this.rejectEntry(entry, "merge_conflict", errMsg);
-    }
-    const ver = await this.verifier.verifyInDirectory(mergeWt, verificationCommand, {
-      testedAgainstRev: entry.basedOnRevId,
-      testedAgainstSha: expectedHead,
-      timeoutSeconds
-    });
-    if (!ver.passed) {
-      const errMsg = ver.logTail || `Verification failed with exit code ${ver.exitCode}`;
-      this.store.markMergeRejected(entry.queueId, errMsg);
-      return {
-        queueId: entry.queueId,
-        ticketId: entry.ticketId,
-        status: "rejected",
-        reason: "verification_failed",
-        logTail: ver.logTail
-      };
-    }
-    this.store.markMergeMerging(entry.queueId);
-    const mergeHeadCheck = await this.runner.run(["rev-parse", "--verify", "MERGE_HEAD"], {
-      cwd: mergeWt,
-      check: false
-    });
-    if (mergeHeadCheck.exitCode !== 0) {
-      return this.rejectEntry(
-        entry,
-        "already_up_to_date",
-        "Candidate commit contains no new changes relative to integration HEAD"
-      );
-    }
-    const commitMsg = `Merge ${entry.branchName} (${entry.ticketId}): ${ticket.title}`;
-    await this.runner.run(["commit", "-m", commitMsg], { cwd: mergeWt, withIdentity: true });
-    return { mergedSha: await this.runner.revParse(mergeWt, "HEAD") };
-  }
-  /** Claim and process the head queued merge entry, or return null if queue/lock idle. */
-  async processNext(runId, options) {
-    const entry = this.store.claimNextMerge(runId);
-    if (entry === null) return null;
-    const run = this.store.getRun(runId);
-    if (entry.contractEpoch !== run.contractEpoch) {
-      const reason = `Contract epoch stale: entry=${entry.contractEpoch}, run=${run.contractEpoch}`;
-      this.store.markMergeStale(entry.queueId, reason);
-      return { queueId: entry.queueId, ticketId: entry.ticketId, status: "stale", reason };
-    }
-    const ticket = this.store.getTicket(entry.ticketId);
-    const integrationRef = `refs/heads/${run.integrationBranch}`;
-    const expectedHead = await this.runner.revParse(this.repoRoot, integrationRef);
-    return this.worktrees.withShadowWorktree(this.repoRoot, "merge", expectedHead, async (mergeWt) => {
-      const committed = await this.verifyAndCommitInShadow(
-        mergeWt,
-        entry,
-        ticket,
-        expectedHead,
-        options.verificationCommand,
-        options.timeoutSeconds ?? 120
-      );
-      if ("status" in committed) return committed;
-      if (options.beforeCasHook) await options.beforeCasHook();
-      const casRes = await this.runner.run(
-        ["update-ref", integrationRef, committed.mergedSha, expectedHead],
-        { cwd: this.repoRoot, check: false }
-      );
-      if (casRes.exitCode !== 0) {
-        const reason = `CAS mismatch on ${integrationRef}: expected ${expectedHead}`;
-        this.store.requeueMerge(entry.queueId, reason);
-        return { queueId: entry.queueId, ticketId: entry.ticketId, status: "cas_conflict", reason };
-      }
-      const { filesChanged, diffStat } = await this.runner.diffRangeSummary(
-        this.repoRoot,
-        expectedHead,
-        committed.mergedSha
-      );
-      const rev = this.store.completeMergeSuccess({
-        queueId: entry.queueId,
-        mergedSha: committed.mergedSha,
-        parentSha: expectedHead,
-        summary: ticket.title,
-        rationale: ticket.objective,
-        moduleId: ticket.moduleId,
-        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
-        filesChanged,
-        diffStat
-      });
-      return {
-        queueId: entry.queueId,
-        ticketId: entry.ticketId,
-        status: "merged",
-        revId: rev.revId,
-        mergedSha: committed.mergedSha
-      };
-    });
-  }
-};
-
-// ts/src/runtime/config-store.ts
-function isPlainObject(v) {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-function deepMergeProfile(base, override) {
-  const merged = { ...base };
-  for (const [key, val] of Object.entries(override)) {
-    if (key === "$schema") continue;
-    merged[key] = isPlainObject(val) && isPlainObject(merged[key]) ? deepMergeProfile(merged[key], val) : val;
-  }
-  return merged;
-}
-var LayeredConfigStore = class {
-  userConfigDir;
-  constructor(userConfigDir) {
-    this.userConfigDir = userConfigDir ? path6.resolve(userConfigDir) : path6.resolve(os2.homedir(), RUNTIME_DIR_NAME);
-  }
-  get globalConfigPath() {
-    return path6.join(this.userConfigDir, "config.json");
-  }
-  profilePath(repoRoot) {
-    return path6.join(path6.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
-  }
-  ensureMockSlot(slots) {
-    const validated = slots.map((s) => ExecutorSlotSchema.parse(s));
-    if (!validated.some((s) => s.slot_id === "default-mock")) {
-      return [MockSlotSchema.parse({}), ...validated];
-    }
-    return validated;
-  }
-  loadGlobalConfig() {
-    if (fs6.existsSync(this.globalConfigPath)) {
-      const raw = JSON.parse(fs6.readFileSync(this.globalConfigPath, "utf8"));
-      const parsed = GlobalConfigFileSchema.parse(raw);
-      return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
-    }
-    return GlobalConfigFileSchema.parse({});
-  }
-  saveGlobalConfig(cfg) {
-    const validated = GlobalConfigFileSchema.parse(cfg);
-    const normalized = {
-      ...validated,
-      slots: this.ensureMockSlot(validated.slots)
-    };
-    fs6.mkdirSync(this.userConfigDir, { recursive: true });
-    fs6.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
-`, "utf8");
-    return normalized;
-  }
-  mergeProjectProfile(globalProfile, repoRoot) {
-    if (!repoRoot) return globalProfile;
-    const projPath = this.profilePath(repoRoot);
-    if (!fs6.existsSync(projPath)) return globalProfile;
-    const raw = JSON.parse(fs6.readFileSync(projPath, "utf8"));
-    if (!isPlainObject(raw)) throw new Error(`Expected JSON object in ${projPath}`);
-    return TeamProfileSchema.parse(
-      deepMergeProfile(globalProfile, raw)
-    );
-  }
-  loadProfile(repoRoot) {
-    return this.mergeProjectProfile(this.loadGlobalConfig().profile, repoRoot);
-  }
-  saveProfile(repoRoot, profile) {
-    const validated = TeamProfileSchema.parse(profile);
-    const projPath = this.profilePath(repoRoot);
-    fs6.mkdirSync(path6.dirname(projPath), { recursive: true });
-    fs6.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
-`, "utf8");
-    return validated;
-  }
-  /** Apply a partial profile + optional custom OpenAI-compatible API slots patch to global or project config. */
-  applyPatch(patch, options) {
-    const current = this.loadGlobalConfig();
-    const { custom_api_slots: rawApiSlots, ...profilePatch } = patch;
-    let nextSlots = [...current.slots];
-    if (Array.isArray(rawApiSlots)) {
-      nextSlots = nextSlots.filter((s) => s.kind !== "openai_compatible");
-      for (const item of rawApiSlots) {
-        if (typeof item !== "object" || item === null) continue;
-        const rec = item;
-        nextSlots.push(
-          ExecutorSlotSchema.parse({
-            kind: "openai_compatible",
-            slot_id: rec.slot_id,
-            base_url: rec.base_url,
-            model: rec.model,
-            api_key_ref: rec.api_key_ref
-          })
-        );
-      }
-    }
-    const scope = options?.scope ?? "global";
-    if (scope === "project" && options?.repoRoot) {
-      const mergedProfile = TeamProfileSchema.parse(
-        deepMergeProfile(
-          this.loadProfile(options.repoRoot),
-          profilePatch
-        )
-      );
-      this.saveProfile(options.repoRoot, mergedProfile);
-      return this.saveGlobalConfig({ ...current, slots: nextSlots });
-    }
-    const mergedGlobal = TeamProfileSchema.parse(
-      deepMergeProfile(current.profile, profilePatch)
-    );
-    return this.saveGlobalConfig({ ...current, profile: mergedGlobal, slots: nextSlots });
-  }
-  buildFrozenSnapshot(repoRoot) {
-    const globalCfg = this.loadGlobalConfig();
-    const profile = this.mergeProjectProfile(globalCfg.profile, repoRoot);
-    const snapshotJson = redactText(JSON.stringify({ profile, slots: globalCfg.slots }));
-    return { profile, slots: globalCfg.slots, snapshotJson };
-  }
-};
-
-// ts/src/runtime/control-tools.ts
-import path13 from "node:path";
+import fs10 from "node:fs";
+import os3 from "node:os";
+import path11 from "node:path";
 
 // ts/src/adapters/codex-app-rpc.ts
 import readline from "node:readline";
 
 // ts/src/adapters/shared.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn } from "node:child_process";
 function resolveMcpServerEntries(options) {
   const sourceEnv = options.sourceEnv ?? process.env;
   const out = [];
@@ -6363,7 +5460,7 @@ function parseDynamicSlotId(slotId) {
 }
 function spawnPortable(command, args, options) {
   const spec = resolvePortableSpawn(command, args);
-  return spawn2(spec.command, [...spec.args], {
+  return spawn(spec.command, [...spec.args], {
     cwd: options?.cwd,
     env: { ...process.env, ...spec.envOverlay, ...options?.envOverlay },
     shell: false,
@@ -6536,7 +5633,7 @@ var CodexAppServerClient = class {
 };
 
 // ts/src/adapters/codex-approval-guard.ts
-import path7 from "node:path";
+import path2 from "node:path";
 var FORBIDDEN_COMMAND_PATTERNS = [
   { pattern: /\bgit\s+(?:-[a-zA-Z0-9]+\s+\S+\s+)*(?:push|checkout|switch|merge|rebase|reset|worktree|update-ref|clean|sparse-checkout|commit)\b/i, reason: "Git write/branch command forbidden for isolated worker" },
   { pattern: /\bgit\s+branch\s+-[dDmM]\b/i, reason: "Git branch mutation forbidden for isolated worker" },
@@ -6545,9 +5642,9 @@ var FORBIDDEN_COMMAND_PATTERNS = [
 function toWorktreeRelPath(rawPath, worktreeRoot) {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
-  if (path7.isAbsolute(trimmed)) {
-    const rel = path7.relative(path7.resolve(worktreeRoot), path7.resolve(trimmed));
-    if (!rel || rel.startsWith("..") || path7.isAbsolute(rel)) {
+  if (path2.isAbsolute(trimmed)) {
+    const rel = path2.relative(path2.resolve(worktreeRoot), path2.resolve(trimmed));
+    if (!rel || rel.startsWith("..") || path2.isAbsolute(rel)) {
       return null;
     }
     try {
@@ -7261,8 +6358,8 @@ var CodexCliAdapter = class {
 
 // ts/src/adapters/deepseek-harness.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import fs7 from "node:fs";
-import path8 from "node:path";
+import fs2 from "node:fs";
+import path3 from "node:path";
 import readline3 from "node:readline";
 var DISABLED_NATIVE_SUBAGENT_IDS = [
   "subagent",
@@ -7472,12 +6569,12 @@ var DeepSeekHarnessAdapter = class {
       disabledHostPlugins: policy.disabledHostPlugins,
       sourceEnv: env
     });
-    const patchPath = path8.resolve(
-      path8.dirname(worktree),
+    const patchPath = path3.resolve(
+      path3.dirname(worktree),
       `.dsh_patch_${randomUUID2().replace(/-/g, "").slice(0, 10)}.yml`
     );
-    fs7.mkdirSync(path8.dirname(patchPath), { recursive: true });
-    fs7.writeFileSync(patchPath, patchYaml, "utf8");
+    fs2.mkdirSync(path3.dirname(patchPath), { recursive: true });
+    fs2.writeFileSync(patchPath, patchYaml, "utf8");
     const args = this.buildCliArgs(ctx, patchPath);
     const child = spawnPortable(this.slot.command, args, {
       cwd: worktree,
@@ -7539,7 +6636,7 @@ var DeepSeekHarnessAdapter = class {
         child.kill();
       }
       try {
-        fs7.unlinkSync(patchPath);
+        fs2.unlinkSync(patchPath);
       } catch {
       }
     }
@@ -7556,8 +6653,8 @@ var DeepSeekHarnessAdapter = class {
 };
 
 // ts/src/adapters/mock-adapter.ts
-import fs8 from "node:fs";
-import path9 from "node:path";
+import fs3 from "node:fs";
+import path4 from "node:path";
 var MockTurnContext = class {
   ctx;
   worktree;
@@ -7589,9 +6686,9 @@ var MockTurnContext = class {
     return resp;
   }
   writeFile(relPath, content) {
-    const target = path9.join(this.worktree, relPath);
-    fs8.mkdirSync(path9.dirname(target), { recursive: true });
-    fs8.writeFileSync(target, content, "utf8");
+    const target = path4.join(this.worktree, relPath);
+    fs3.mkdirSync(path4.dirname(target), { recursive: true });
+    fs3.writeFileSync(target, content, "utf8");
     this.eventsOut.push({
       kind: "file_edit",
       summary: `write ${relPath}`,
@@ -7602,7 +6699,7 @@ var MockTurnContext = class {
     return target;
   }
   readFile(relPath) {
-    return fs8.readFileSync(path9.join(this.worktree, relPath), "utf8");
+    return fs3.readFileSync(path4.join(this.worktree, relPath), "utf8");
   }
 };
 var MockAdapter = class {
@@ -7704,14 +6801,14 @@ var MockAdapter = class {
 };
 
 // ts/src/adapters/model-catalog.ts
-import fs9 from "node:fs";
-import os3 from "node:os";
-import path10 from "node:path";
+import fs4 from "node:fs";
+import os2 from "node:os";
+import path5 from "node:path";
 function scanDshDefaultModel(homeDir) {
-  const patch = path10.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
-  if (!fs9.existsSync(patch)) return [];
+  const patch = path5.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+  if (!fs4.existsSync(patch)) return [];
   try {
-    const text = fs9.readFileSync(patch, "utf8");
+    const text = fs4.readFileSync(patch, "utf8");
     const blockMatch = /id:\s*agent-default-model\b[\s\S]*?(?=\r?\n-\s+id:|$)/.exec(text);
     const segment = blockMatch ? blockMatch[0] : text;
     const provMatch = /provider:\s*([^\s#]+)/.exec(segment);
@@ -7736,10 +6833,10 @@ function scanDshDefaultModel(homeDir) {
   }
 }
 function scanClaudeSettings(homeDir) {
-  const settingsPath = path10.join(homeDir, ".claude", "settings.json");
-  if (!fs9.existsSync(settingsPath)) return [];
+  const settingsPath = path5.join(homeDir, ".claude", "settings.json");
+  if (!fs4.existsSync(settingsPath)) return [];
   try {
-    const raw = JSON.parse(fs9.readFileSync(settingsPath, "utf8"));
+    const raw = JSON.parse(fs4.readFileSync(settingsPath, "utf8"));
     const envMap = typeof raw.env === "object" && raw.env !== null ? raw.env : {};
     let providerId = "anthropic";
     if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
@@ -7778,12 +6875,12 @@ function scanClaudeSettings(homeDir) {
 function scanCodexConfig(homeDir, sourceEnv = process.env) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const codexDir = sourceEnv.CODEX_HOME?.trim() || path10.join(homeDir, ".codex");
-  const cfgPath = path10.join(codexDir, "config.toml");
+  const codexDir = sourceEnv.CODEX_HOME?.trim() || path5.join(homeDir, ".codex");
+  const cfgPath = path5.join(codexDir, "config.toml");
   let prov = "openai";
-  if (fs9.existsSync(cfgPath)) {
+  if (fs4.existsSync(cfgPath)) {
     try {
-      const text = fs9.readFileSync(cfgPath, "utf8");
+      const text = fs4.readFileSync(cfgPath, "utf8");
       const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
       const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
       if (provMatch?.[1]) prov = provMatch[1];
@@ -7805,10 +6902,10 @@ function scanCodexConfig(homeDir, sourceEnv = process.env) {
     } catch {
     }
   }
-  const cachePath = path10.join(codexDir, "models_cache.json");
-  if (fs9.existsSync(cachePath)) {
+  const cachePath = path5.join(codexDir, "models_cache.json");
+  if (fs4.existsSync(cachePath)) {
     try {
-      const parsed = JSON.parse(fs9.readFileSync(cachePath, "utf8"));
+      const parsed = JSON.parse(fs4.readFileSync(cachePath, "utf8"));
       for (const item of parsed.models ?? []) {
         if (item.visibility === "hide") continue;
         const slug = String(item.slug ?? "").trim();
@@ -7880,7 +6977,7 @@ async function collectModelCatalog(options) {
       });
     }
   }
-  const homeDir = options.homeDir ?? os3.homedir();
+  const homeDir = options.homeDir ?? os2.homedir();
   const env = options.sourceEnv ?? process.env;
   for (const e of [
     ...scanDshDefaultModel(homeDir),
@@ -7932,10 +7029,18 @@ async function collectModelCatalog(options) {
   }
   return { entries, warnings };
 }
+function discoverPreferredHostSlot(preferredPlatform = "codex_cli", options) {
+  const homeDir = options?.homeDir ?? os2.homedir();
+  const env = options?.sourceEnv ?? process.env;
+  const codex = scanCodexConfig(homeDir, env).filter((e) => e.runnable);
+  const dsh = scanDshDefaultModel(homeDir).filter((e) => e.runnable);
+  const ordered = preferredPlatform === "deepseek_harness" ? [...dsh, ...codex] : [...codex, ...dsh];
+  return ordered[0] ?? null;
+}
 
 // ts/src/adapters/openai-compatible.ts
-import fs10 from "node:fs";
-import path11 from "node:path";
+import fs5 from "node:fs";
+import path6 from "node:path";
 var MCP_TOOL_NAMES2 = new Set(COLLABORATION_MCP_TOOL_NAMES);
 function buildToolSpecs() {
   const specs = [
@@ -8011,13 +7116,13 @@ var OpenAICompatibleAdapter = class {
   }
   execWorkspaceTool(name, args, worktree, policy) {
     const rel = normalizePosixRelpath(String(args.path ?? ""));
-    const wtResolved = path11.resolve(worktree);
-    const target = path11.resolve(wtResolved, rel);
-    if (!target.startsWith(wtResolved + path11.sep) && target !== wtResolved) {
+    const wtResolved = path6.resolve(worktree);
+    const target = path6.resolve(wtResolved, rel);
+    if (!target.startsWith(wtResolved + path6.sep) && target !== wtResolved) {
       throw new Error(`Path escapes worktree: ${rel}`);
     }
     if (name === "read_workspace_file") {
-      const content = fs10.readFileSync(target, "utf8");
+      const content = fs5.readFileSync(target, "utf8");
       return {
         resultText: content,
         event: { kind: "tool_call", summary: `read ${rel}`, data: { tool: name, path: rel }, tokens: 0, costUsd: 0 }
@@ -8027,8 +7132,8 @@ var OpenAICompatibleAdapter = class {
     if (verdict.decision === "decline") {
       throw new Error(`Write denied outside write_scope or frozen path: ${rel}`);
     }
-    fs10.mkdirSync(path11.dirname(target), { recursive: true });
-    fs10.writeFileSync(target, String(args.content ?? ""), "utf8");
+    fs5.mkdirSync(path6.dirname(target), { recursive: true });
+    fs5.writeFileSync(target, String(args.content ?? ""), "utf8");
     return {
       resultText: JSON.stringify({ ok: true, path: rel }),
       event: { kind: "file_edit", summary: `write ${rel}`, data: { path: rel }, tokens: 0, costUsd: 0 }
@@ -8262,6 +7367,960 @@ var AdapterRouter = class {
     return true;
   }
 };
+
+// ts/src/git-plane/recovery.ts
+import fs9 from "node:fs";
+import path10 from "node:path";
+
+// ts/src/git-plane/repo-hygiene.ts
+import fs6 from "node:fs";
+import path7 from "node:path";
+
+// ts/src/git-plane/runner.ts
+import { spawn as spawn2 } from "node:child_process";
+var GitRunner = class {
+  defaultTimeoutSeconds;
+  gitExecutable;
+  committerName;
+  committerEmail;
+  constructor(config = {}) {
+    this.defaultTimeoutSeconds = config.defaultTimeoutSeconds ?? 60;
+    this.gitExecutable = config.gitExecutable ?? "git";
+    this.committerName = config.committerName ?? "AI Team Runtime";
+    this.committerEmail = config.committerEmail ?? "ai-team@local.invalid";
+  }
+  /** Run `git` with argument array (`shell: false`), explicit `cwd`, and `timeout`. */
+  async run(args, options) {
+    const prefix = ["-c", "core.quotepath=false", "-c", "safe.directory=*"];
+    if (options.withIdentity) {
+      prefix.push(
+        "-c",
+        `user.name=${this.committerName}`,
+        "-c",
+        `user.email=${this.committerEmail}`
+      );
+    }
+    const fullArgs = [...prefix, ...args];
+    const timeoutMs = (options.timeoutSeconds ?? this.defaultTimeoutSeconds) * 1e3;
+    const check = options.check ?? true;
+    return new Promise((resolve, reject) => {
+      const child = spawn2(this.gitExecutable, fullArgs, {
+        cwd: options.cwd,
+        shell: false,
+        windowsHide: true,
+        stdio: [options.stdinBytes ? "pipe" : "ignore", "pipe", "pipe"]
+      });
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      let timedOut = false;
+      let settled = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+      child.stdout?.on("data", (chunk) => stdoutChunks.push(chunk));
+      child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new GitCommandError(`Failed to spawn git: ${err.message}`, -1, err.message));
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+        const stderr = Buffer.concat(stderrChunks).toString("utf8");
+        const exitCode = code ?? -1;
+        if (timedOut) {
+          reject(
+            new GitCommandError(
+              `git ${args.join(" ")} timed out after ${timeoutMs / 1e3}s`,
+              -1,
+              stderr
+            )
+          );
+          return;
+        }
+        if (check && exitCode !== 0) {
+          reject(
+            new GitCommandError(
+              `git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim() || stdout.trim()}`,
+              exitCode,
+              stderr
+            )
+          );
+          return;
+        }
+        resolve({ exitCode, stdout, stderr });
+      });
+      if (options.stdinBytes && child.stdin) {
+        child.stdin.on("error", () => {
+        });
+        child.stdin.end(options.stdinBytes);
+      }
+    });
+  }
+  async revParse(cwd, rev) {
+    const res = await this.run(["rev-parse", "--verify", rev], { cwd });
+    return res.stdout.trim();
+  }
+  async isAncestor(cwd, ancestor, descendant) {
+    const res = await this.run(["merge-base", "--is-ancestor", ancestor, descendant], {
+      cwd,
+      check: false
+    });
+    return res.exitCode === 0;
+  }
+  async currentBranch(cwd) {
+    return (await this.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd })).stdout.trim();
+  }
+  async isClean(cwd, check = true) {
+    return (await this.run(["status", "--porcelain"], { cwd, check })).stdout.trim() === "";
+  }
+  parsePathList(output, filterIgnored = false) {
+    const found = /* @__PURE__ */ new Set();
+    for (const line of output.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const norm = normalizePosixRelpath(line);
+      if (!filterIgnored || !isIgnoredControlPath(norm)) found.add(norm);
+    }
+    return [...found].sort();
+  }
+  async listUntrackedFiles(cwd, check = true, filterIgnored = true) {
+    const res = await this.run(["ls-files", "--others", "--exclude-standard"], { cwd, check });
+    return this.parsePathList(res.stdout, filterIgnored);
+  }
+  async diffRangeSummary(cwd, baseSha, headSha, check = true) {
+    const [filesRes, statRes] = await Promise.all([
+      this.run(["diff", "--name-only", baseSha, headSha], { cwd, check }),
+      this.run(["diff", "--stat", baseSha, headSha], { cwd, check })
+    ]);
+    return {
+      filesChanged: this.parsePathList(filesRes.stdout),
+      diffStat: statRes.stdout.trim()
+    };
+  }
+};
+
+// ts/src/git-plane/repo-hygiene.ts
+var RUNTIME_DIR_NAME = ".ai_team";
+var EXCLUDE_ENTRY = ".ai_team/";
+async function ensureRuntimeExcluded(repoRoot, runner = new GitRunner()) {
+  const res = await runner.run(["rev-parse", "--git-common-dir"], { cwd: repoRoot });
+  const rawGitDir = res.stdout.trim();
+  const gitDir = path7.isAbsolute(rawGitDir) ? rawGitDir : path7.resolve(repoRoot, rawGitDir);
+  const excludePath = path7.join(gitDir, "info", "exclude");
+  fs6.mkdirSync(path7.dirname(excludePath), { recursive: true });
+  const existing = fs6.existsSync(excludePath) ? fs6.readFileSync(excludePath, "utf8") : "";
+  const lines = existing.split(/\r?\n/).map((line) => line.trim());
+  if (!lines.includes(EXCLUDE_ENTRY) && !lines.includes(RUNTIME_DIR_NAME)) {
+    const prefix = !existing || existing.endsWith("\n") ? "" : "\n";
+    fs6.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
+`, "utf8");
+  }
+  return excludePath;
+}
+async function ensureIntegrationBranch(repoRoot, integrationBranch = "team/integration", runner = new GitRunner()) {
+  const sourceBranch = await runner.currentBranch(repoRoot);
+  const sourceHeadSha = await runner.revParse(repoRoot, "HEAD");
+  const refName = `refs/heads/${integrationBranch}`;
+  const existing = await runner.run(["rev-parse", "--verify", refName], {
+    cwd: repoRoot,
+    check: false
+  });
+  let integrationSha;
+  if (existing.exitCode === 0) {
+    integrationSha = existing.stdout.trim();
+  } else {
+    await runner.run(["branch", integrationBranch, sourceHeadSha], { cwd: repoRoot });
+    integrationSha = sourceHeadSha;
+  }
+  return { sourceBranch, sourceHeadSha, integrationSha };
+}
+
+// ts/src/git-plane/scope-guard.ts
+import fs7 from "node:fs";
+import path8 from "node:path";
+var ScopeGuard = class {
+  runner;
+  constructor(runner = new GitRunner()) {
+    this.runner = runner;
+  }
+  /** Collect union of tracked diffs and untracked files, normalized & cache-filtered. */
+  async collectChangedFiles(wtPath, baseSha) {
+    const [diffRes, untracked] = await Promise.all([
+      this.runner.run(["diff", "--name-only", baseSha], { cwd: wtPath }),
+      this.runner.listUntrackedFiles(wtPath)
+    ]);
+    return [.../* @__PURE__ */ new Set([...this.runner.parsePathList(diffRes.stdout, true), ...untracked])].sort();
+  }
+  /** Write a redacted diff + untracked summary under `.ai_team/recovery_snapshots/`. */
+  async exportSnapshot(input) {
+    const [diffRes, untrackedFiles] = await Promise.all([
+      this.runner.run(["diff", input.baseSha], { cwd: input.wtPath, check: false }),
+      this.runner.listUntrackedFiles(input.wtPath, false)
+    ]);
+    const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:.]/g, "");
+    const snapDir = path8.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
+    const snapPath = path8.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
+    const headerLines = [
+      `# Recovery Snapshot (${input.reason})`,
+      `# agent_id: ${input.agentId}`,
+      `# base_sha: ${input.baseSha}`,
+      `# out_of_scope: ${(input.outOfScope ?? []).join(", ")}`,
+      `# untracked_files: ${untrackedFiles.join(", ")}`,
+      ""
+    ];
+    const body = redactText(`${headerLines.join("\n")}${diffRes.stdout}`);
+    fs7.mkdirSync(snapDir, { recursive: true });
+    fs7.writeFileSync(snapPath, body, "utf8");
+    return snapPath;
+  }
+  /** Hard-reset and clean an agent worktree back to `targetSha`. */
+  async rollbackWorktree(wtPath, targetSha) {
+    await this.runner.run(["reset", "--hard", targetSha], { cwd: wtPath });
+    await this.runner.run(["clean", "-fd"], { cwd: wtPath });
+  }
+  /** Physically audit worktree modifications against scope; snapshot and rollback on violation. */
+  async auditAndEnforce(input) {
+    const changed = await this.collectChangedFiles(input.wtPath, input.baseSha);
+    const frozenPaths = input.frozenPaths ?? [];
+    const violations = [];
+    for (const relPath of changed) {
+      const inScope = input.writeScope.some((pat) => matchesScopePattern(relPath, pat));
+      const isFrozen = frozenPaths.some((pat) => matchesScopePattern(relPath, pat));
+      if (!inScope || isFrozen) {
+        violations.push(relPath);
+      }
+    }
+    if (violations.length === 0) {
+      return {
+        ok: true,
+        changedFiles: changed,
+        outOfScope: [],
+        snapshotPath: null,
+        resetToSha: null
+      };
+    }
+    const snapPath = await this.exportSnapshot({
+      repoRoot: input.repoRoot,
+      wtPath: input.wtPath,
+      agentId: input.agentId,
+      baseSha: input.baseSha,
+      reason: "scope_violation",
+      outOfScope: violations
+    });
+    await this.rollbackWorktree(input.wtPath, input.lastGreenSha);
+    return {
+      ok: false,
+      changedFiles: changed,
+      outOfScope: violations,
+      snapshotPath: snapPath,
+      resetToSha: input.lastGreenSha
+    };
+  }
+  /** Audit changes physically, then commit in-scope changes and return new HEAD SHA. */
+  async commitVerifiedChanges(input) {
+    const check = await this.auditAndEnforce(input);
+    if (!check.ok) {
+      return { check, newSha: null };
+    }
+    if (check.changedFiles.length === 0) {
+      const headSha = await this.runner.revParse(input.wtPath, "HEAD");
+      return { check, newSha: headSha };
+    }
+    await this.runner.run(["add", "--", ...check.changedFiles], { cwd: input.wtPath });
+    if (!await this.runner.isClean(input.wtPath)) {
+      await this.runner.run(["commit", "-m", input.commitMessage], {
+        cwd: input.wtPath,
+        withIdentity: true
+      });
+    }
+    const newSha = await this.runner.revParse(input.wtPath, "HEAD");
+    return { check, newSha };
+  }
+};
+
+// ts/src/git-plane/worktree.ts
+import fs8 from "node:fs";
+import path9 from "node:path";
+var DEFAULT_SHARED_READONLY = [
+  "AGENTS.md",
+  "pyproject.toml",
+  "package.json",
+  "tsconfig.json",
+  ".ai_team/plan.md"
+];
+var DEFAULT_HIDDEN_TEST_DIRS = ["tests", "__tests__"];
+function normalizeFsPath(p) {
+  const resolved = path9.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function removeDirRecursive(targetDir) {
+  if (!fs8.existsSync(targetDir)) {
+    return;
+  }
+  fs8.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+}
+var WorktreeManager = class {
+  runner;
+  constructor(runner = new GitRunner()) {
+    this.runner = runner;
+  }
+  buildSparsePatterns(writeScope, contractPaths, sharedReadonly = DEFAULT_SHARED_READONLY) {
+    const seen = /* @__PURE__ */ new Set();
+    const patterns = [];
+    for (const raw of [...writeScope, ...contractPaths, ...sharedReadonly]) {
+      const pat = toSparsePattern(raw);
+      if (!seen.has(pat)) {
+        seen.add(pat);
+        patterns.push(pat);
+      }
+    }
+    if (patterns.length === 0) {
+      throw new GitPlaneError("Sparse-checkout pattern list cannot be empty");
+    }
+    return patterns;
+  }
+  async addSparseWorktree(repoRoot, branchName, wtPath, integrationSha, patterns) {
+    await this.runner.run(
+      ["worktree", "add", "--no-checkout", "-b", branchName, wtPath, integrationSha],
+      { cwd: repoRoot }
+    );
+    await this.runner.run(["sparse-checkout", "init", "--no-cone"], { cwd: wtPath });
+    await this.runner.run(["sparse-checkout", "set", "--", ...patterns], { cwd: wtPath });
+    await this.runner.run(["checkout"], { cwd: wtPath });
+    return { worktreePath: wtPath, branchName };
+  }
+  /**
+   * Create an isolated agent worktree:
+   * - `write_guard` (default): full source tree visible for seamless compilation/LSP;
+   *   optionally hides `tests/` directories via non-cone sparse negation so devs cannot overfit tests.
+   * - `strict_sparse`: mandatory 4-step sparse-checkout exposing only writeScope + contracts + sharedReadonly.
+   */
+  async createAgentWorktree(repoRoot, options) {
+    const wtPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
+    const branchName = `team/agent-${options.agentId}`;
+    fs8.mkdirSync(path9.dirname(wtPath), { recursive: true });
+    const mode = options.isolationMode ?? "write_guard";
+    if (mode === "strict_sparse") {
+      const patterns = this.buildSparsePatterns(
+        options.writeScope,
+        options.contractPaths ?? [],
+        options.sharedReadonly ?? DEFAULT_SHARED_READONLY
+      );
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
+    }
+    if (options.hideTests) {
+      const hiddenDirs = options.hiddenTestDirs ?? DEFAULT_HIDDEN_TEST_DIRS;
+      const patterns = ["/*", ...hiddenDirs.map((dir) => `!/${dir.replace(/^\/+|\/+$/g, "")}/`)];
+      return this.addSparseWorktree(repoRoot, branchName, wtPath, options.integrationSha, patterns);
+    }
+    await this.runner.run(
+      ["worktree", "add", "-b", branchName, wtPath, options.integrationSha],
+      { cwd: repoRoot }
+    );
+    return { worktreePath: wtPath, branchName };
+  }
+  async syncWorktreeToIntegration(wtPath, integrationSha) {
+    const mergeRes = await this.runner.run(["merge", "--no-edit", integrationSha], {
+      cwd: wtPath,
+      check: false,
+      withIdentity: true
+    });
+    if (mergeRes.exitCode === 0) {
+      return { syncedCleanly: true, conflictFiles: [] };
+    }
+    const conflictRes = await this.runner.run(["diff", "--name-only", "--diff-filter=U"], {
+      cwd: wtPath,
+      check: false
+    });
+    return { syncedCleanly: false, conflictFiles: this.runner.parsePathList(conflictRes.stdout) };
+  }
+  /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
+  async createShadowWorktree(repoRoot, shadowId, targetSha) {
+    const shadowPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
+    fs8.mkdirSync(path9.dirname(shadowPath), { recursive: true });
+    await this.runner.run(["worktree", "add", "--detach", shadowPath, targetSha], {
+      cwd: repoRoot
+    });
+    return shadowPath;
+  }
+  /** Run `fn` inside a fresh detached shadow worktree and always remove it on exit. */
+  async withShadowWorktree(repoRoot, prefix, targetSha, fn) {
+    const shadowPath = await this.createShadowWorktree(repoRoot, shortId(prefix, 12), targetSha);
+    try {
+      return await fn(shadowPath);
+    } finally {
+      await this.removeWorktree(repoRoot, shadowPath);
+    }
+  }
+  async removeWorktree(repoRoot, wtPath) {
+    const res = await this.runner.run(["worktree", "remove", "--force", wtPath], {
+      cwd: repoRoot,
+      check: false
+    });
+    if (res.exitCode !== 0 && fs8.existsSync(wtPath)) {
+      removeDirRecursive(wtPath);
+    }
+    await this.runner.run(["worktree", "prune"], { cwd: repoRoot, check: false });
+  }
+  async listWorktrees(repoRoot) {
+    const res = await this.runner.run(["worktree", "list", "--porcelain"], { cwd: repoRoot });
+    const entries = [];
+    let current = {};
+    const flush = () => {
+      if (current.path !== void 0) {
+        entries.push({
+          path: current.path,
+          headSha: current.headSha ?? null,
+          branch: current.branch ?? null,
+          detached: Boolean(current.detached),
+          prunable: Boolean(current.prunable)
+        });
+      }
+    };
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) {
+        flush();
+        current = {};
+        continue;
+      }
+      if (line.startsWith("worktree ")) {
+        flush();
+        current = { path: line.slice("worktree ".length).trim() };
+      } else if (line.startsWith("HEAD ")) {
+        current.headSha = line.slice("HEAD ".length).trim();
+      } else if (line.startsWith("branch ")) {
+        current.branch = line.slice("branch ".length).trim();
+      } else if (line === "detached") {
+        current.detached = true;
+      } else if (line.startsWith("prunable")) {
+        current.prunable = true;
+      }
+    }
+    flush();
+    return entries;
+  }
+  /** Project an agent's tracked diff and untracked files onto a full shadow worktree. */
+  async applyWorktreeChanges(agentWtPath, baseSha, shadowWtPath) {
+    const diffRes = await this.runner.run(["diff", "--binary", baseSha], { cwd: agentWtPath });
+    const conflicts = [];
+    if (diffRes.stdout.trim().length > 0) {
+      const applyRes = await this.runner.run(["apply", "--whitespace=nowarn", "-"], {
+        cwd: shadowWtPath,
+        stdinBytes: Buffer.from(diffRes.stdout, "utf8"),
+        check: false
+      });
+      if (applyRes.exitCode !== 0) {
+        const namesRes = await this.runner.run(["diff", "--name-only", baseSha], {
+          cwd: agentWtPath,
+          check: false
+        });
+        return { applied: false, conflictFiles: this.runner.parsePathList(namesRes.stdout) };
+      }
+    }
+    for (const rel of await this.runner.listUntrackedFiles(agentWtPath)) {
+      const src = path9.join(agentWtPath, rel);
+      const dst = path9.join(shadowWtPath, rel);
+      if (fs8.existsSync(dst)) {
+        conflicts.push(rel);
+        continue;
+      }
+      fs8.mkdirSync(path9.dirname(dst), { recursive: true });
+      fs8.copyFileSync(src, dst);
+    }
+    if (conflicts.length > 0) {
+      return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
+    }
+    return { applied: true, conflictFiles: [] };
+  }
+};
+
+// ts/src/git-plane/recovery.ts
+var CrashRecovery = class {
+  repoRoot;
+  store;
+  lock;
+  runner;
+  worktrees;
+  scopeGuard;
+  constructor(options) {
+    this.repoRoot = path10.resolve(options.repoRoot);
+    this.store = options.store;
+    this.lock = options.lock;
+    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
+    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
+    this.scopeGuard = options.scopeGuard ?? new ScopeGuard(this.runner);
+  }
+  async cleanResidualWorktrees(agents) {
+    const registeredWts = await this.worktrees.listWorktrees(this.repoRoot);
+    const knownAgentPaths = new Set(
+      agents.filter((a) => a.worktreePath !== null).map((a) => normalizeFsPath(a.worktreePath))
+    );
+    const shadowRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
+    const worktreesRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
+    const shadowPrefix = `${normalizeFsPath(shadowRoot)}${path10.sep}`;
+    const wtPrefix = `${normalizeFsPath(worktreesRoot)}${path10.sep}`;
+    const cleanedShadows = [];
+    const cleanedOrphans = [];
+    for (const wt of registeredWts) {
+      const wtPath = path10.resolve(wt.path);
+      const wtNorm = normalizeFsPath(wtPath);
+      if (wtNorm.startsWith(shadowPrefix)) {
+        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
+        cleanedShadows.push(wtPath);
+      } else if (wtNorm.startsWith(wtPrefix) && !knownAgentPaths.has(wtNorm)) {
+        await this.worktrees.removeWorktree(this.repoRoot, wtPath);
+        cleanedOrphans.push(wtPath);
+      }
+    }
+    const sweepDir = (dir, keep, out) => {
+      if (!fs9.existsSync(dir)) return;
+      for (const entry of fs9.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const child = path10.resolve(dir, entry.name);
+        if (!keep || !keep.has(normalizeFsPath(child))) {
+          removeDirRecursive(child);
+          out.push(child);
+        }
+      }
+    };
+    sweepDir(shadowRoot, null, cleanedShadows);
+    sweepDir(worktreesRoot, knownAgentPaths, cleanedOrphans);
+    await this.runner.run(["worktree", "prune"], { cwd: this.repoRoot, check: false });
+    return {
+      cleanedShadows: [...new Set(cleanedShadows)].sort(),
+      cleanedOrphans: [...new Set(cleanedOrphans)].sort()
+    };
+  }
+  async reconcileInFlightMerges(runId, integrationRef) {
+    const backfilledMergeIds = [];
+    const requeuedMergeIds = [];
+    for (const entry of this.store.listInFlightMerges(runId)) {
+      const alreadyMerged = await this.runner.isAncestor(
+        this.repoRoot,
+        entry.candidateSha,
+        integrationRef
+      );
+      if (!alreadyMerged) {
+        this.store.requeueMerge(entry.queueId, "Recovered in-flight merge entry after crash", "recovery");
+        requeuedMergeIds.push(entry.queueId);
+        continue;
+      }
+      const ticket = this.store.getTicket(entry.ticketId);
+      const headSha = await this.runner.revParse(this.repoRoot, integrationRef);
+      const parentRes = await this.runner.run(["rev-parse", "--verify", `${headSha}^1`], {
+        cwd: this.repoRoot,
+        check: false
+      });
+      const parentSha = parentRes.exitCode === 0 ? parentRes.stdout.trim() : null;
+      const diff = parentSha ? await this.runner.diffRangeSummary(this.repoRoot, parentSha, headSha, false) : { filesChanged: [], diffStat: "" };
+      this.store.completeMergeSuccess({
+        queueId: entry.queueId,
+        mergedSha: headSha,
+        parentSha,
+        summary: ticket.title,
+        rationale: ticket.objective,
+        moduleId: ticket.moduleId,
+        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
+        filesChanged: diff.filesChanged,
+        diffStat: diff.diffStat,
+        actor: "recovery"
+      });
+      backfilledMergeIds.push(entry.queueId);
+    }
+    return { backfilledMergeIds, requeuedMergeIds };
+  }
+  async reconcileActiveAgents(runId) {
+    const recoveredAgentIds = [];
+    const snapshotPaths = [];
+    for (const agent of this.store.listAgentsWithActiveTurn(runId)) {
+      let snapStr = null;
+      let resetSha = agent.lastGreenSha;
+      if (agent.worktreePath !== null && fs9.existsSync(agent.worktreePath)) {
+        const headNow = await this.runner.revParse(agent.worktreePath, "HEAD");
+        const targetSha = resetSha ?? headNow;
+        resetSha = targetSha;
+        const clean = await this.runner.isClean(agent.worktreePath, false);
+        if (!clean || headNow !== targetSha) {
+          snapStr = await this.scopeGuard.exportSnapshot({
+            repoRoot: this.repoRoot,
+            wtPath: agent.worktreePath,
+            agentId: agent.agentId,
+            baseSha: targetSha,
+            reason: "crash_recovery"
+          });
+          snapshotPaths.push(snapStr);
+          await this.scopeGuard.rollbackWorktree(agent.worktreePath, targetSha);
+        }
+      }
+      this.store.reconcileAgentAfterCrash(agent.agentId, snapStr, resetSha, "recovery");
+      recoveredAgentIds.push(agent.agentId);
+    }
+    return { recoveredAgentIds, snapshotPaths };
+  }
+  /** Execute all 6 deterministic crash recovery steps before serving traffic. */
+  async reconcile(runId) {
+    if (this.lock && !this.lock.isLocked) this.lock.acquire();
+    const run = this.store.getRun(runId);
+    const agents = this.store.listAgents(runId);
+    const { cleanedShadows, cleanedOrphans } = await this.cleanResidualWorktrees(agents);
+    const { backfilledMergeIds, requeuedMergeIds } = await this.reconcileInFlightMerges(
+      runId,
+      `refs/heads/${run.integrationBranch}`
+    );
+    const { recoveredAgentIds, snapshotPaths } = await this.reconcileActiveAgents(runId);
+    const report = {
+      runId,
+      cleanedShadows,
+      cleanedOrphans,
+      backfilledMergeIds,
+      requeuedMergeIds,
+      recoveredAgentIds,
+      snapshotPaths
+    };
+    this.store.recordRecoveryCompleted(runId, { ...report }, "recovery");
+    return report;
+  }
+};
+
+// ts/src/git-plane/delivery.ts
+async function isWorkingTreeClean(repoRoot, runner = new GitRunner()) {
+  return runner.isClean(repoRoot);
+}
+async function getRevisionDiff(repoRoot, options) {
+  const runner = options.runner ?? new GitRunner();
+  const maxChars = options.maxChars ?? 12e3;
+  const res = options.parentSha ? await runner.run(["diff", options.parentSha, options.gitSha], { cwd: repoRoot, check: false }) : await runner.run(["show", "--format=", "--stat", options.gitSha], {
+    cwd: repoRoot,
+    check: false
+  });
+  let text = redactText(res.stdout.trim());
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars)}
+... (diff truncated)`;
+  }
+  return text;
+}
+async function getIntegrationSummaryDiff(repoRoot, options) {
+  const runner = options.runner ?? new GitRunner();
+  const integrationBranch = options.integrationBranch ?? "team/integration";
+  const maxChars = options.maxChars ?? 2e4;
+  const range = `${options.targetBranch}...${integrationBranch}`;
+  const [numstatRes, statRes, diffRes] = await Promise.all([
+    runner.run(["diff", "--numstat", range], { cwd: repoRoot, check: false }),
+    runner.run(["diff", "--stat", range], { cwd: repoRoot, check: false }),
+    runner.run(["diff", range], { cwd: repoRoot, check: false })
+  ]);
+  const filesChanged = [];
+  let insertions = 0;
+  let deletions = 0;
+  for (const line of numstatRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split("	");
+    if (parts.length >= 3) {
+      const ins = Number(parts[0]);
+      const del = Number(parts[1]);
+      if (Number.isFinite(ins)) insertions += ins;
+      if (Number.isFinite(del)) deletions += del;
+      filesChanged.push(parts.slice(2).join("	"));
+    }
+  }
+  let diff = redactText(diffRes.stdout.trim());
+  if (diff.length > maxChars) {
+    diff = `${diff.slice(0, maxChars)}
+... (diff truncated)`;
+  }
+  return {
+    targetBranch: options.targetBranch,
+    integrationBranch,
+    filesChanged,
+    insertions,
+    deletions,
+    statText: redactText(statRes.stdout.trim()),
+    diff
+  };
+}
+async function deliverToTargetBranch(repoRoot, options) {
+  const runner = options.runner ?? new GitRunner();
+  const integrationBranch = options.integrationBranch ?? "team/integration";
+  if (!await isWorkingTreeClean(repoRoot, runner)) {
+    throw new GitPlaneError(
+      "Target repository working tree is not clean; commit or stash changes before delivery."
+    );
+  }
+  const currentBranch = await runner.currentBranch(repoRoot);
+  if (currentBranch !== options.targetBranch) {
+    throw new GitPlaneError(
+      `Current branch is "${currentBranch}", expected "${options.targetBranch}" for delivery.`
+    );
+  }
+  const integrationRef = `refs/heads/${integrationBranch}`;
+  await runner.run(
+    [
+      "merge",
+      "--no-ff",
+      integrationRef,
+      "-m",
+      `Deliver ${integrationBranch} into ${options.targetBranch}`
+    ],
+    { cwd: repoRoot, withIdentity: true }
+  );
+  return runner.revParse(repoRoot, "HEAD");
+}
+
+// ts/src/git-plane/merge-gate.ts
+var MergeGate = class {
+  repoRoot;
+  store;
+  verifier;
+  runner;
+  worktrees;
+  constructor(options) {
+    this.repoRoot = options.repoRoot;
+    this.store = options.store;
+    this.verifier = options.verifier;
+    this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
+    this.worktrees = options.worktrees ?? new WorktreeManager(this.runner);
+  }
+  rejectEntry(entry, reason, logTail) {
+    this.store.markMergeRejected(entry.queueId, logTail);
+    return { queueId: entry.queueId, ticketId: entry.ticketId, status: "rejected", reason, logTail };
+  }
+  async verifyAndCommitInShadow(mergeWt, entry, ticket, expectedHead, verificationCommand, timeoutSeconds) {
+    const mergeRes = await this.runner.run(
+      ["merge", "--no-ff", "--no-commit", entry.candidateSha],
+      { cwd: mergeWt, check: false, withIdentity: true }
+    );
+    if (mergeRes.exitCode !== 0) {
+      const errMsg = (mergeRes.stderr || mergeRes.stdout || "merge conflict").trim();
+      return this.rejectEntry(entry, "merge_conflict", errMsg);
+    }
+    const ver = await this.verifier.verifyInDirectory(mergeWt, verificationCommand, {
+      testedAgainstRev: entry.basedOnRevId,
+      testedAgainstSha: expectedHead,
+      timeoutSeconds
+    });
+    if (!ver.passed) {
+      const errMsg = ver.logTail || `Verification failed with exit code ${ver.exitCode}`;
+      this.store.markMergeRejected(entry.queueId, errMsg);
+      return {
+        queueId: entry.queueId,
+        ticketId: entry.ticketId,
+        status: "rejected",
+        reason: "verification_failed",
+        logTail: ver.logTail
+      };
+    }
+    this.store.markMergeMerging(entry.queueId);
+    const mergeHeadCheck = await this.runner.run(["rev-parse", "--verify", "MERGE_HEAD"], {
+      cwd: mergeWt,
+      check: false
+    });
+    if (mergeHeadCheck.exitCode !== 0) {
+      return this.rejectEntry(
+        entry,
+        "already_up_to_date",
+        "Candidate commit contains no new changes relative to integration HEAD"
+      );
+    }
+    const commitMsg = `Merge ${entry.branchName} (${entry.ticketId}): ${ticket.title}`;
+    await this.runner.run(["commit", "-m", commitMsg], { cwd: mergeWt, withIdentity: true });
+    return { mergedSha: await this.runner.revParse(mergeWt, "HEAD") };
+  }
+  /** Claim and process the head queued merge entry, or return null if queue/lock idle. */
+  async processNext(runId, options) {
+    const entry = this.store.claimNextMerge(runId);
+    if (entry === null) return null;
+    const run = this.store.getRun(runId);
+    if (entry.contractEpoch !== run.contractEpoch) {
+      const reason = `Contract epoch stale: entry=${entry.contractEpoch}, run=${run.contractEpoch}`;
+      this.store.markMergeStale(entry.queueId, reason);
+      return { queueId: entry.queueId, ticketId: entry.ticketId, status: "stale", reason };
+    }
+    const ticket = this.store.getTicket(entry.ticketId);
+    const integrationRef = `refs/heads/${run.integrationBranch}`;
+    const expectedHead = await this.runner.revParse(this.repoRoot, integrationRef);
+    return this.worktrees.withShadowWorktree(this.repoRoot, "merge", expectedHead, async (mergeWt) => {
+      const committed = await this.verifyAndCommitInShadow(
+        mergeWt,
+        entry,
+        ticket,
+        expectedHead,
+        options.verificationCommand,
+        options.timeoutSeconds ?? 120
+      );
+      if ("status" in committed) return committed;
+      if (options.beforeCasHook) await options.beforeCasHook();
+      const casRes = await this.runner.run(
+        ["update-ref", integrationRef, committed.mergedSha, expectedHead],
+        { cwd: this.repoRoot, check: false }
+      );
+      if (casRes.exitCode !== 0) {
+        const reason = `CAS mismatch on ${integrationRef}: expected ${expectedHead}`;
+        this.store.requeueMerge(entry.queueId, reason);
+        return { queueId: entry.queueId, ticketId: entry.ticketId, status: "cas_conflict", reason };
+      }
+      const { filesChanged, diffStat } = await this.runner.diffRangeSummary(
+        this.repoRoot,
+        expectedHead,
+        committed.mergedSha
+      );
+      const rev = this.store.completeMergeSuccess({
+        queueId: entry.queueId,
+        mergedSha: committed.mergedSha,
+        parentSha: expectedHead,
+        summary: ticket.title,
+        rationale: ticket.objective,
+        moduleId: ticket.moduleId,
+        fixedBugIds: ticket.kind === "bug" ? [ticket.ticketId] : [],
+        filesChanged,
+        diffStat
+      });
+      return {
+        queueId: entry.queueId,
+        ticketId: entry.ticketId,
+        status: "merged",
+        revId: rev.revId,
+        mergedSha: committed.mergedSha
+      };
+    });
+  }
+};
+
+// ts/src/runtime/config-store.ts
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+function deepMergeProfile(base, override) {
+  const merged = { ...base };
+  for (const [key, val] of Object.entries(override)) {
+    if (key === "$schema") continue;
+    merged[key] = isPlainObject(val) && isPlainObject(merged[key]) ? deepMergeProfile(merged[key], val) : val;
+  }
+  return merged;
+}
+var LayeredConfigStore = class {
+  userConfigDir;
+  constructor(userConfigDir) {
+    this.userConfigDir = userConfigDir ? path11.resolve(userConfigDir) : path11.resolve(os3.homedir(), RUNTIME_DIR_NAME);
+  }
+  get globalConfigPath() {
+    return path11.join(this.userConfigDir, "config.json");
+  }
+  profilePath(repoRoot) {
+    return path11.join(path11.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
+  }
+  ensureMockSlot(slots) {
+    const validated = slots.map((s) => ExecutorSlotSchema.parse(s));
+    if (!validated.some((s) => s.slot_id === "default-mock")) {
+      return [MockSlotSchema.parse({}), ...validated];
+    }
+    return validated;
+  }
+  loadGlobalConfig() {
+    if (fs10.existsSync(this.globalConfigPath)) {
+      const raw = JSON.parse(fs10.readFileSync(this.globalConfigPath, "utf8"));
+      const parsed = GlobalConfigFileSchema.parse(raw);
+      return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
+    }
+    return GlobalConfigFileSchema.parse({});
+  }
+  /**
+   * On first launch (when no global config file has been saved yet), automatically bind
+   * `default_slot_id` to the host's signed-in runnable model so users never run Mock by surprise.
+   */
+  ensureHostDefaultModel(preferredPlatform, options) {
+    if (fs10.existsSync(this.globalConfigPath)) return null;
+    const picked = discoverPreferredHostSlot(preferredPlatform, options);
+    if (!picked) return null;
+    this.applyPatch({ models: { default_slot_id: picked.slot_id } }, { scope: "global" });
+    return picked.slot_id;
+  }
+  saveGlobalConfig(cfg) {
+    const validated = GlobalConfigFileSchema.parse(cfg);
+    const normalized = {
+      ...validated,
+      slots: this.ensureMockSlot(validated.slots)
+    };
+    fs10.mkdirSync(this.userConfigDir, { recursive: true });
+    fs10.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
+`, "utf8");
+    return normalized;
+  }
+  mergeProjectProfile(globalProfile, repoRoot) {
+    if (!repoRoot) return globalProfile;
+    const projPath = this.profilePath(repoRoot);
+    if (!fs10.existsSync(projPath)) return globalProfile;
+    const raw = JSON.parse(fs10.readFileSync(projPath, "utf8"));
+    if (!isPlainObject(raw)) throw new Error(`Expected JSON object in ${projPath}`);
+    return TeamProfileSchema.parse(
+      deepMergeProfile(globalProfile, raw)
+    );
+  }
+  loadProfile(repoRoot) {
+    return this.mergeProjectProfile(this.loadGlobalConfig().profile, repoRoot);
+  }
+  saveProfile(repoRoot, profile) {
+    const validated = TeamProfileSchema.parse(profile);
+    const projPath = this.profilePath(repoRoot);
+    fs10.mkdirSync(path11.dirname(projPath), { recursive: true });
+    fs10.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
+`, "utf8");
+    return validated;
+  }
+  /** Apply a partial profile + optional custom OpenAI-compatible API slots patch to global or project config. */
+  applyPatch(patch, options) {
+    const current = this.loadGlobalConfig();
+    const { custom_api_slots: rawApiSlots, ...profilePatch } = patch;
+    let nextSlots = [...current.slots];
+    if (Array.isArray(rawApiSlots)) {
+      nextSlots = nextSlots.filter((s) => s.kind !== "openai_compatible");
+      for (const item of rawApiSlots) {
+        if (typeof item !== "object" || item === null) continue;
+        const rec = item;
+        nextSlots.push(
+          ExecutorSlotSchema.parse({
+            kind: "openai_compatible",
+            slot_id: rec.slot_id,
+            base_url: rec.base_url,
+            model: rec.model,
+            api_key_ref: rec.api_key_ref
+          })
+        );
+      }
+    }
+    const scope = options?.scope ?? "global";
+    if (scope === "project" && options?.repoRoot) {
+      const mergedProfile = TeamProfileSchema.parse(
+        deepMergeProfile(
+          this.loadProfile(options.repoRoot),
+          profilePatch
+        )
+      );
+      this.saveProfile(options.repoRoot, mergedProfile);
+      return this.saveGlobalConfig({ ...current, slots: nextSlots });
+    }
+    const mergedGlobal = TeamProfileSchema.parse(
+      deepMergeProfile(current.profile, profilePatch)
+    );
+    return this.saveGlobalConfig({ ...current, profile: mergedGlobal, slots: nextSlots });
+  }
+  buildFrozenSnapshot(repoRoot) {
+    const globalCfg = this.loadGlobalConfig();
+    const profile = this.mergeProjectProfile(globalCfg.profile, repoRoot);
+    const snapshotJson = redactText(JSON.stringify({ profile, slots: globalCfg.slots }));
+    return { profile, slots: globalCfg.slots, snapshotJson };
+  }
+};
+
+// ts/src/runtime/control-tools.ts
+import path13 from "node:path";
 
 // ts/src/runtime/host-inventory.ts
 import fs11 from "node:fs";
@@ -8672,21 +8731,24 @@ var ControlToolService = class {
     if (!decisionId || !chosenOption) {
       throw new Error("decision_id and chosen_option are required");
     }
+    const rawMods = typeof args.module_overrides === "object" && args.module_overrides !== null ? args.module_overrides : void 0;
     return this.orchestrator.resolveDecision({
       runId: typeof args.run_id === "string" ? args.run_id : void 0,
       decisionId,
       chosenOption,
       humanGuidance: typeof args.human_guidance === "string" ? args.human_guidance : null,
+      moduleOverrides: rawMods,
+      verificationCommand: typeof args.verification_command === "string" ? args.verification_command : null,
       autoDrain: args.auto_drain !== false
     });
   }
   async interject(args) {
-    const threadId = String(args.thread_id ?? "").trim();
+    const threadId = typeof args.thread_id === "string" ? args.thread_id.trim() : "";
     const content = String(args.content ?? "").trim();
-    if (!threadId || !content) throw new Error("thread_id and content are required");
+    if (!content) throw new Error("content is required");
     return this.orchestrator.interjectHuman({
       runId: typeof args.run_id === "string" ? args.run_id : void 0,
-      threadId,
+      threadId: threadId || null,
       content,
       autoDrain: args.auto_drain === true
     });
@@ -9644,11 +9706,44 @@ Rationale: ${input.rationale}`,
   };
 }
 async function handleInterjectHuman(bus, threadId, content) {
-  bus.store.getThread(threadId);
-  const msgs = bus.store.listThreadMessages(threadId);
   const { revId } = await bus.currentBaseline();
+  let targetThreadId = typeof threadId === "string" ? threadId.trim() : "";
+  if (!targetThreadId || targetThreadId === "__team__") {
+    const existingBroadcast = bus.store.listThreads(bus.runId).find((t) => t.topic === "\u4EBA\u7C7B\u5B9E\u65F6\u6307\u5BFC\uFF08\u5168\u961F\u5E7F\u64AD\uFF09" && t.state === "Open");
+    if (existingBroadcast) {
+      targetThreadId = existingBroadcast.threadId;
+    } else {
+      targetThreadId = bus.newId("TH");
+      bus.store.createThread({
+        threadId: targetThreadId,
+        runId: bus.runId,
+        kind: "question",
+        topic: "\u4EBA\u7C7B\u5B9E\u65F6\u6307\u5BFC\uFF08\u5168\u961F\u5E7F\u64AD\uFF09",
+        maxRounds: bus.profile.policy.max_debate_rounds,
+        actor: "human"
+      });
+    }
+    bus.store.appendMessage({
+      threadId: targetThreadId,
+      runId: bus.runId,
+      senderId: "human",
+      recipientId: null,
+      kind: "human_interject",
+      stance: "neutral",
+      content,
+      basedOnRevId: revId
+    });
+    for (const ag of bus.store.listAgents(bus.runId)) {
+      if (ag.state === "Idle" || ag.state === "Waiting") {
+        await bus.notifyWake(ag.agentId, `human_interject:${targetThreadId}`);
+      }
+    }
+    return targetThreadId;
+  }
+  bus.store.getThread(targetThreadId);
+  const msgs = bus.store.listThreadMessages(targetThreadId);
   bus.store.appendMessage({
-    threadId,
+    threadId: targetThreadId,
     runId: bus.runId,
     senderId: "human",
     recipientId: null,
@@ -9658,8 +9753,9 @@ async function handleInterjectHuman(bus, threadId, content) {
     basedOnRevId: revId
   });
   for (const agentId of bus.extractAgentParticipants(msgs)) {
-    await bus.notifyWake(agentId, `human_interject:${threadId}`);
+    await bus.notifyWake(agentId, `human_interject:${targetThreadId}`);
   }
+  return targetThreadId;
 }
 
 // ts/src/bus/review-bug-ops.ts
@@ -13011,54 +13107,107 @@ function materializeDynamicSlots(existingSlots, referencedSlotIds) {
 // ts/src/runtime/verify-detector.ts
 import fs16 from "node:fs";
 import path20 from "node:path";
-function detectProjectVerificationCommand(repoRoot) {
-  const root = path20.resolve(repoRoot);
-  const pkgPath = path20.join(root, "package.json");
+var WORKSPACE_SUBDIRS = [
+  "ts",
+  "frontend",
+  "backend",
+  "server",
+  "client",
+  "web",
+  "app",
+  "api"
+];
+function detectInDirectory(dir, relPrefix) {
+  const labelPrefix = relPrefix ? `${relPrefix}/` : "";
+  const pkgPath = path20.join(dir, "package.json");
   if (fs16.existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(fs16.readFileSync(pkgPath, "utf8"));
       const scripts = pkg.scripts ?? {};
-      const usePnpm = fs16.existsSync(path20.join(root, "pnpm-lock.yaml"));
+      const usePnpm = fs16.existsSync(path20.join(dir, "pnpm-lock.yaml"));
       const pm = process.platform === "win32" ? usePnpm ? "pnpm.cmd" : "npm.cmd" : usePnpm ? "pnpm" : "npm";
+      const dirArgs = relPrefix ? usePnpm ? ["--dir", relPrefix] : ["--prefix", relPrefix] : [];
       if (typeof scripts.test === "string" && scripts.test.trim() && !scripts.test.includes("no test specified")) {
-        return { command: [pm, "test"], detectedFrom: "package.json#scripts.test" };
+        return {
+          command: [pm, ...dirArgs, "test"],
+          detectedFrom: `${labelPrefix}package.json#scripts.test`
+        };
       }
       if (typeof scripts.typecheck === "string" && scripts.typecheck.trim()) {
-        return { command: [pm, "run", "typecheck"], detectedFrom: "package.json#scripts.typecheck" };
+        return {
+          command: [pm, ...dirArgs, "run", "typecheck"],
+          detectedFrom: `${labelPrefix}package.json#scripts.typecheck`
+        };
       }
       if (typeof scripts.build === "string" && scripts.build.trim()) {
-        return { command: [pm, "run", "build"], detectedFrom: "package.json#scripts.build" };
+        return {
+          command: [pm, ...dirArgs, "run", "build"],
+          detectedFrom: `${labelPrefix}package.json#scripts.build`
+        };
       }
     } catch {
     }
   }
-  const hasPyproject = fs16.existsSync(path20.join(root, "pyproject.toml"));
-  const hasPytestIni = fs16.existsSync(path20.join(root, "pytest.ini"));
+  const hasPyproject = fs16.existsSync(path20.join(dir, "pyproject.toml"));
+  const hasPytestIni = fs16.existsSync(path20.join(dir, "pytest.ini"));
   if (hasPyproject || hasPytestIni) {
-    const winVenvPytest = path20.join(root, ".venv", "Scripts", "pytest.exe");
-    const posixVenvPytest = path20.join(root, ".venv", "bin", "pytest");
+    const winVenvPytest = path20.join(dir, ".venv", "Scripts", "pytest.exe");
+    const posixVenvPytest = path20.join(dir, ".venv", "bin", "pytest");
+    const extra = relPrefix ? [relPrefix] : [];
     if (fs16.existsSync(winVenvPytest)) {
-      return { command: [winVenvPytest, "-q"], detectedFrom: ".venv pytest" };
+      return { command: [winVenvPytest, "-q", ...extra], detectedFrom: `${labelPrefix}.venv pytest` };
     }
     if (fs16.existsSync(posixVenvPytest)) {
-      return { command: [posixVenvPytest, "-q"], detectedFrom: ".venv pytest" };
+      return { command: [posixVenvPytest, "-q", ...extra], detectedFrom: `${labelPrefix}.venv pytest` };
     }
-    return { command: ["pytest", "-q"], detectedFrom: hasPyproject ? "pyproject.toml" : "pytest.ini" };
+    return {
+      command: ["pytest", "-q", ...extra],
+      detectedFrom: `${labelPrefix}${hasPyproject ? "pyproject.toml" : "pytest.ini"}`
+    };
   }
-  if (fs16.existsSync(path20.join(root, "go.mod"))) {
+  if (!relPrefix && fs16.existsSync(path20.join(dir, "go.mod"))) {
     return { command: ["go", "test", "./..."], detectedFrom: "go.mod" };
   }
-  if (fs16.existsSync(path20.join(root, "Cargo.toml"))) {
-    return { command: ["cargo", "test"], detectedFrom: "Cargo.toml" };
+  if (fs16.existsSync(path20.join(dir, "Cargo.toml"))) {
+    return relPrefix ? {
+      command: ["cargo", "test", "--manifest-path", path20.posix.join(relPrefix, "Cargo.toml")],
+      detectedFrom: `${labelPrefix}Cargo.toml`
+    } : { command: ["cargo", "test"], detectedFrom: "Cargo.toml" };
   }
-  const testsDir = path20.join(root, "tests");
+  if (!relPrefix) {
+    const mkPath = path20.join(dir, "Makefile");
+    if (fs16.existsSync(mkPath)) {
+      try {
+        const mk = fs16.readFileSync(mkPath, "utf8");
+        if (/^test\s*:/m.test(mk)) {
+          return { command: ["make", "test"], detectedFrom: "Makefile#test" };
+        }
+      } catch {
+      }
+    }
+  }
+  const testsDir = path20.join(dir, "tests");
   if (fs16.existsSync(testsDir) && fs16.statSync(testsDir).isDirectory()) {
     const testFiles = fs16.readdirSync(testsDir).filter((f) => f.endsWith(".test.mjs") || f.endsWith(".test.js")).sort();
     if (testFiles.length > 0) {
+      const relFile = relPrefix ? path20.posix.join(relPrefix, "tests", testFiles[0]) : path20.posix.join("tests", testFiles[0]);
       return {
-        command: [process.execPath, path20.posix.join("tests", testFiles[0])],
-        detectedFrom: `tests/${testFiles[0]}`
+        command: [process.execPath, relFile],
+        detectedFrom: relFile
       };
+    }
+  }
+  return null;
+}
+function detectProjectVerificationCommand(repoRoot) {
+  const root = path20.resolve(repoRoot);
+  const rootDetected = detectInDirectory(root, null);
+  if (rootDetected) return rootDetected;
+  for (const sub of WORKSPACE_SUBDIRS) {
+    const subDir = path20.join(root, sub);
+    if (fs16.existsSync(subDir) && fs16.statSync(subDir).isDirectory()) {
+      const detected = detectInDirectory(subDir, sub);
+      if (detected) return detected;
     }
   }
   return null;
@@ -13198,10 +13347,23 @@ async function assembleRunSession(input) {
   const verifier = new ShadowVerifier(worktrees);
   const tokens = new TurnTokenRegistry();
   const detectedVerify = !input.verificationCommand && !input.defaultVerificationCommand ? detectProjectVerificationCommand(repoRoot) : null;
-  const verifyCmd = input.verificationCommand ?? input.defaultVerificationCommand ?? detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
+  const explicitVerify = input.verificationCommand ?? input.defaultVerificationCommand ?? null;
+  const formatCmd = (c) => Array.isArray(c) ? c.join(" ") : String(c);
+  const verificationInfo = explicitVerify ? { configured: true, command: formatCmd(explicitVerify), detectedFrom: "configured" } : detectedVerify ? {
+    configured: true,
+    command: formatCmd(detectedVerify.command),
+    detectedFrom: detectedVerify.detectedFrom
+  } : { configured: false, command: null, detectedFrom: null };
+  const verifyCmd = explicitVerify ?? detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
   if (detectedVerify && input.recordDetectedVerify) {
     store.recordEvent(runId, "VerificationCommandDetected", "orchestrator", {
       payload: { command: [...detectedVerify.command], detected_from: detectedVerify.detectedFrom }
+    });
+  } else if (!verificationInfo.configured && input.recordDetectedVerify) {
+    store.recordEvent(runId, "VerificationCommandMissing", "orchestrator", {
+      payload: {
+        warning: "No project test command detected; verification defaults to no-op until configured."
+      }
     });
   }
   const bus = new CollaborationBus({
@@ -13274,6 +13436,8 @@ async function assembleRunSession(input) {
     scheduler,
     slotsById,
     mcpBridge,
+    verificationInfo,
+    agentActivity: /* @__PURE__ */ new Map(),
     closed: false
   };
   attachPlanApprovedHandler(session, {
@@ -13284,6 +13448,35 @@ async function assembleRunSession(input) {
 }
 
 // ts/src/runtime/orchestrator.ts
+var LIVE_TOOL_LABELS = {
+  read: "\u6B63\u5728\u8BFB\u53D6\u4EE3\u7801",
+  write: "\u6B63\u5728\u7F16\u5199\u6587\u4EF6",
+  edit: "\u6B63\u5728\u4FEE\u6539\u4EE3\u7801",
+  patch: "\u6B63\u5728\u5E94\u7528\u4EE3\u7801\u8865\u4E01",
+  bash: "\u6B63\u5728\u6267\u884C\u7EC8\u7AEF\u547D\u4EE4",
+  pwsh: "\u6B63\u5728\u6267\u884C\u7EC8\u7AEF\u547D\u4EE4",
+  glob: "\u6B63\u5728\u68C0\u7D22\u76EE\u5F55\u7ED3\u6784",
+  grep: "\u6B63\u5728\u641C\u7D22\u6E90\u7801",
+  propose_plan: "\u5DF2\u63D0\u4EA4\u6A21\u5757\u62C6\u5206\u65B9\u6848",
+  run_verification: "\u6B63\u5728\u8FD0\u884C\u9690\u85CF\u6D4B\u8BD5",
+  submit_work: "\u6B63\u5728\u63D0\u4EA4\u6539\u52A8\u5BA1\u67E5",
+  submit_review: "\u5DF2\u63D0\u4EA4\u4EE3\u7801\u5BA1\u67E5\u7ED3\u8BBA",
+  signoff_qa: "\u5DF2\u63D0\u4EA4 QA \u9A8C\u6536\u7ED3\u8BBA",
+  report_bug: "\u5DF2\u63D0\u62A5\u7F3A\u9677\u5355",
+  reply: "\u6B63\u5728\u53C2\u4E0E\u56E2\u961F\u8BA8\u8BBA",
+  ask: "\u6B63\u5728\u5411\u540C\u4E8B\u53D1\u8D77\u95EE\u8BE2",
+  propose_contract_change: "\u6B63\u5728\u63D0\u4EA4\u63A5\u53E3\u53D8\u66F4\u5EFA\u8BAE"
+};
+function describeLiveActivity(event) {
+  if (event.kind === "tool_call") {
+    const rawTool = String(event.data.tool ?? event.summary.replace(/^tool_call:\s*/i, "")).trim();
+    const shortTool = rawTool.replace(/^mcp__.+?__/, "");
+    return LIVE_TOOL_LABELS[shortTool] ?? (shortTool ? `\u8C03\u7528\u5DE5\u5177 ${shortTool}` : null);
+  }
+  if (event.kind === "error") return "\u9047\u5230\u6267\u884C\u5F02\u5E38\uFF0C\u6B63\u5728\u5904\u7406";
+  if (event.kind === "done") return "\u5DF2\u5B8C\u6210\u672C\u8F6E\u52A8\u4F5C";
+  return null;
+}
 var TeamOrchestrator = class {
   configStore;
   defaultVerificationCommand;
@@ -13379,6 +13572,13 @@ var TeamOrchestrator = class {
           this.emitSnapshot(runId);
         },
         onLiveEvent: (agentId, event) => {
+          const text = describeLiveActivity(event);
+          if (text) {
+            this.sessions.get(runId)?.agentActivity.set(agentId, {
+              summary: text,
+              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          }
           this.emitUpdate({ type: "agent_event", runId, agentId, event });
         }
       });
@@ -13414,6 +13614,13 @@ var TeamOrchestrator = class {
       ...th,
       messages: store.listThreadMessages(th.threadId)
     }));
+    const busVerify = session.bus.getDefaultVerificationCommand();
+    const busVerifyStr = Array.isArray(busVerify) ? busVerify.join(" ") : String(busVerify ?? "");
+    const verification = !session.verificationInfo.configured && busVerifyStr && !busVerifyStr.includes("process.exit(0)") ? { configured: true, command: busVerifyStr, detectedFrom: "architect_plan" } : session.verificationInfo;
+    const agentActivity = {};
+    for (const [aid, act] of session.agentActivity.entries()) {
+      agentActivity[aid] = act;
+    }
     return {
       run: store.getRun(session.runId),
       modules: store.listModules(session.runId),
@@ -13423,11 +13630,26 @@ var TeamOrchestrator = class {
       openDecisions: store.listOpenDecisions(session.runId),
       revisions: store.listRevisions(session.runId),
       recentEvents: store.listEvents(session.runId).slice(-80),
-      timelineMarkdown: renderWhiteboxTimelineMarkdown(store, session.runId)
+      timelineMarkdown: renderWhiteboxTimelineMarkdown(store, session.runId),
+      verification,
+      agentActivity
     };
   }
   async resolveDecision(input) {
     const session = this.getSession(input.runId);
+    if (input.moduleOverrides && typeof input.moduleOverrides === "object") {
+      for (const [modId, count] of Object.entries(input.moduleOverrides)) {
+        const n = Math.max(1, Math.min(3, Math.trunc(Number(count))));
+        if (modId.trim() && Number.isFinite(n)) {
+          session.profile.roles.module_overrides[modId.trim()] = n;
+        }
+      }
+    }
+    if (typeof input.verificationCommand === "string" && input.verificationCommand.trim()) {
+      const cmd = input.verificationCommand.trim();
+      session.bus.setDefaultVerificationCommand(cmd);
+      session.verificationInfo = { configured: true, command: cmd, detectedFrom: "human_approval" };
+    }
     await session.bus.resolveHumanDecision({
       decisionId: input.decisionId,
       chosenOption: input.chosenOption,
@@ -13474,6 +13696,16 @@ var TeamOrchestrator = class {
     return getRevisionDiff(session.repoRoot, {
       gitSha: rev.gitSha,
       parentSha: rev.parentSha,
+      runner: session.runner
+    });
+  }
+  /** PR-style net diff across all verified merges (`sourceBranch...integrationBranch`). */
+  async getDeliverySummaryDiff(runId) {
+    const session = this.getSession(runId);
+    const run = session.store.getRun(session.runId);
+    return getIntegrationSummaryDiff(session.repoRoot, {
+      targetBranch: run.sourceBranch,
+      integrationBranch: run.integrationBranch,
       runner: session.runner
     });
   }
@@ -13530,6 +13762,13 @@ var TeamOrchestrator = class {
           this.emitSnapshot(activeRun.runId);
         },
         onLiveEvent: (agentId, event) => {
+          const text = describeLiveActivity(event);
+          if (text) {
+            this.sessions.get(activeRun.runId)?.agentActivity.set(agentId, {
+              summary: text,
+              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          }
           this.emitUpdate({ type: "agent_event", runId: activeRun.runId, agentId, event });
         }
       });
@@ -13582,8 +13821,86 @@ var AGENT_STATE_LABELS = {
   Blocked_Human: "\u7B49\u5F85\u62CD\u677F",
   Done: "\u5DF2\u5B8C\u6210",
   Paused: "\u5DF2\u6682\u505C",
-  Error: "\u5F02\u5E38"
+  Error: "\u9700\u5173\u6CE8"
 };
+var RUN_STATUS_LABELS = {
+  bootstrapping: "\u521D\u59CB\u5316\u4E2D",
+  awaiting_plan: "\u7B49\u5F85\u6279\u51C6\u65B9\u6848",
+  running: "\u534F\u4F5C\u8FDB\u884C\u4E2D",
+  paused: "\u5DF2\u6682\u505C",
+  awaiting_delivery: "\u5DF2\u9A8C\u6536 \xB7 \u7B49\u5F85\u4EA4\u4ED8\u4E3B\u5206\u652F",
+  delivered: "\u5DF2\u4EA4\u4ED8\u4E3B\u5206\u652F",
+  stopped: "\u5DF2\u7EC8\u6B62",
+  failed: "\u8FD0\u884C\u5F02\u5E38"
+};
+var TICKET_STATE_LABELS = {
+  Backlog: "\u5F85\u5F00\u59CB",
+  In_Progress: "\u5F00\u53D1\u4E2D",
+  In_Review: "\u5BA1\u67E5\u4E2D",
+  Rework: "\u8FD4\u5DE5\u4FEE\u590D",
+  Blocked_Human: "\u7B49\u5F85\u62CD\u677F",
+  Queued_Merge: "\u6392\u961F\u5408\u5165",
+  Merged: "\u5DF2\u9A8C\u6536\u5408\u5165",
+  Verified: "\u5DF2\u901A\u8FC7\u9A8C\u8BC1",
+  Failed: "\u9A8C\u8BC1\u672A\u901A\u8FC7",
+  Auto_Closed_Stale: "\u5DF2\u968F\u65B0\u7248\u5173\u95ED",
+  Cancelled: "\u5DF2\u53D6\u6D88"
+};
+var THREAD_STATE_LABELS = {
+  Open: "\u8FDB\u884C\u4E2D",
+  Resolved: "\u5DF2\u8FBE\u6210\u4E00\u81F4",
+  Resolved_Human: "\u5DF2\u6309\u62CD\u677F\u5B9A\u6848",
+  Escalated: "\u5DF2\u4E0A\u62A5\u4EBA\u7C7B",
+  Closed: "\u5DF2\u5F52\u6863"
+};
+var DECISION_OPTION_LABELS = {
+  approve_plan: "\u6279\u51C6\u65B9\u6848\u5E76\u5F00\u59CB\u5F00\u53D1",
+  reject_plan: "\u6253\u56DE\u5E76\u6309\u610F\u89C1\u91CD\u753B",
+  adopt_option_a: "\u91C7\u7528\u65B9\u6848 A",
+  adopt_option_b: "\u91C7\u7528\u65B9\u6848 B",
+  human_ruling: "\u6309\u6211\u7684\u610F\u89C1\u6267\u884C",
+  grant_two_more_rounds: "\u5141\u8BB8\u7EE7\u7EED\u8BA8\u8BBA 2 \u8F6E",
+  retry_with_guidance: "\u6309\u610F\u89C1\u91CD\u8BD5",
+  rollback_and_retry: "\u56DE\u9000\u540E\u91CD\u8BD5",
+  warn_and_retry: "\u8B66\u544A\u8D8A\u754C\u5E76\u91CD\u8BD5",
+  cancel_ticket: "\u53D6\u6D88\u8BE5\u4EFB\u52A1",
+  raise_budget_and_resume: "\u653E\u5BBD\u9884\u7B97\u5E76\u7EE7\u7EED",
+  stop_run: "\u505C\u6B62\u5F53\u524D\u4EFB\u52A1",
+  deliver_to_main: "\u7ACB\u5373\u5408\u5E76\u4EA4\u4ED8\u5230\u4E3B\u5206\u652F",
+  review_diff_first: "\u5148\u5BA1\u9605 Diff\uFF0C\u7A0D\u540E\u624B\u52A8\u4EA4\u4ED8"
+};
+var ISOLATION_MODE_LABELS = {
+  write_guard: "\u6807\u51C6\u9694\u79BB\uFF08\u5168\u91CF\u53EF\u8BFB\uFF0C\u8D8A\u754C\u5199\u5165\u81EA\u52A8\u56DE\u6EDA\uFF09",
+  strict_sparse: "\u4E25\u683C\u76EE\u5F55\u9694\u79BB\uFF08\u4EC5\u6302\u8F7D\u6240\u5C5E\u6A21\u5757\u76EE\u5F55\uFF09"
+};
+function formatDecisionTitle(title) {
+  if (title === "Approve Architecture & Dynamic Module Plan") return "\u786E\u8BA4\u67B6\u6784\u4E0E\u6A21\u5757\u62C6\u5206\u65B9\u6848";
+  return title;
+}
+function formatDecisionOption(option) {
+  return DECISION_OPTION_LABELS[option] ?? option;
+}
+function formatAgentLabel(agentId, role, moduleId) {
+  if (agentId === "human") return "\u6211";
+  if (agentId === "system") return "\u7CFB\u7EDF";
+  if (role && ROLE_LABELS[role]) {
+    return moduleId ? `${ROLE_LABELS[role]} \xB7 ${moduleId}` : ROLE_LABELS[role];
+  }
+  if (agentId.startsWith("architect")) return "\u67B6\u6784\u5E08";
+  if (agentId.startsWith("qa")) return "\u6D4B\u8BD5 QA";
+  if (agentId.startsWith("reviewer")) return "\u5BA1\u67E5";
+  const devMatch = /^dev-(.+)-\d+$/.exec(agentId);
+  return devMatch?.[1] ? `\u5F00\u53D1 \xB7 ${devMatch[1]}` : agentId;
+}
+function cleanDiscussionContent(raw) {
+  return raw.replace(/\n?When done, call submit_review\([^)]*\)\.?/gi, "").replace(/^Review request for review_id=[^\s]+ \((commit [a-f0-9]+)\):\s*/i, "\u63D0\u4EA4\u4EE3\u7801\u5BA1\u67E5\uFF08$1\uFF09\uFF1A").replace(/^\[QA-[a-f0-9]+\]\s*/i, "").replace(/^\[PLAN REJECTED\]\s*/i, "\u65B9\u6848\u9000\u56DE\u610F\u89C1\uFF1A").replace(/^\[HUMAN RULING:\s*([^\]]+)\]\s*/i, "\u4EBA\u7C7B\u88C1\u51B3\uFF08$1\uFF09\uFF1A").replace(/^\[DEADLOCK RESOLVED:\s*([^\]]+)\]\s*/i, "\u6B7B\u9501\u5DF2\u88C1\u51B3\uFF08$1\uFF09\uFF1A").trim();
+}
+function isBaselineRevision(rev) {
+  return rev.revId === 1 && !rev.sourceAgentId && rev.summary === "Initial integration baseline";
+}
+function countVerifiedRevisions(revisions) {
+  return revisions.filter((r) => !isBaselineRevision(r)).length;
+}
 var KEY_DECISION_RE = /(选型|架构|接口|契约|方案|权衡|调整|重构|兼容|风险|性能|安全|拆分|放弃|改用|采用|反对|分歧|trade-?off|schema|contract|breaking|refactor|migrate|architecture|decision|proposal|reject)/i;
 function isKeyDiscussionMessage(msg) {
   if (msg.stance === "disagree" || msg.stance === "proposal" || msg.kind === "contract" || msg.kind === "bug" || msg.kind === "human_interject") {
@@ -13592,17 +13909,28 @@ function isKeyDiscussionMessage(msg) {
   return KEY_DECISION_RE.test(msg.content);
 }
 function summarizeRunSnapshot(snap) {
-  const { run, agents, tickets, openDecisions, revisions, threads } = snap;
-  const latestRev = revisions.length > 0 ? revisions[revisions.length - 1].revId : 0;
+  const { run, modules, agents, tickets, openDecisions, revisions, threads } = snap;
+  const verifiedRevs = revisions.filter((r) => !isBaselineRevision(r));
+  const latestVerified = verifiedRevs.length > 0 ? verifiedRevs[verifiedRevs.length - 1] : null;
+  const statusLabel = RUN_STATUS_LABELS[run.status] ?? run.status;
   const lines = [
     `### AI Team \u8FDB\u5C55\u7B80\u62A5`,
     `- **\u76EE\u6807**\uFF1A${run.goal}`,
-    `- **\u5F53\u524D\u8FDB\u5C55**\uFF1A${run.status} \xB7 \u96C6\u6210\u5206\u652F \`${run.integrationBranch}\`\uFF08\u5DF2\u901A\u8FC7\u9A8C\u6536 **${revisions.length}** \u4E2A\u7248\u672C${latestRev > 0 ? `\uFF0C\u6700\u65B0 v${latestRev}` : ""}\uFF09`
+    `- **\u5F53\u524D\u8FDB\u5C55**\uFF1A**${statusLabel}** \xB7 \u96C6\u6210\u5206\u652F \`${run.integrationBranch}\`\uFF08\u5DF2\u9A8C\u6536\u5408\u5165 **${verifiedRevs.length}** \u4E2A\u7248\u672C${latestVerified ? `\uFF0C\u6700\u65B0 \`v${latestVerified.revId}\`` : ""}\uFF09`
   ];
+  if (snap.verification) {
+    if (snap.verification.configured && snap.verification.command) {
+      lines.push(`- **\u9690\u85CF\u9A8C\u6536\u547D\u4EE4**\uFF1A\`${snap.verification.command}\``);
+    } else {
+      lines.push(
+        `- **\u26A0\uFE0F \u9A8C\u6536\u63D0\u9192**\uFF1A\u672A\u81EA\u52A8\u68C0\u6D4B\u5230\u9879\u76EE\u6D4B\u8BD5\u547D\u4EE4\uFF08\u5F53\u524D\u4EC5\u4EE3\u7801\u5BA1\u67E5\uFF0C\u4E0D\u4EE3\u8868\u81EA\u52A8\u5355\u6D4B\u901A\u8FC7\uFF1B\u5EFA\u8BAE\u5728\u5BA1\u6279\u6216\u542F\u52A8\u65F6\u6307\u5B9A \`verification_command\`\uFF09\u3002`
+      );
+    }
+  }
   if (agents.length > 0) {
     lines.push(
       `- **\u6210\u5458\u6982\u51B5**\uFF1A${agents.map(
-        (a) => `${ROLE_LABELS[a.role] ?? a.role}(${a.moduleId ?? a.agentId})\uFF1A${AGENT_STATE_LABELS[a.state] ?? a.state}`
+        (a) => `${formatAgentLabel(a.agentId, a.role, a.moduleId)}\uFF08${AGENT_STATE_LABELS[a.state] ?? a.state}\uFF09`
       ).join("\uFF1B")}`
     );
   }
@@ -13612,11 +13940,24 @@ function summarizeRunSnapshot(snap) {
     ).length;
     lines.push(`- **\u4EFB\u52A1\u5B8C\u6210\u5EA6**\uFF1A${merged} / ${tickets.length} \u9879\u4EFB\u52A1\u5DF2\u9A8C\u6536\u5408\u5165`);
   }
+  if (modules.length > 0) {
+    lines.push("", "#### \u6A21\u5757\u8FB9\u754C\u5212\u5206");
+    for (const m of modules) {
+      const deps = m.dependsOn.length > 0 ? ` \xB7 \u4F9D\u8D56 ${m.dependsOn.join(", ")}` : "";
+      lines.push(
+        `- **${m.name}** (\`${m.moduleId}\`)\uFF1A\u5199\u6743\u9650 \`${m.writeScope.join("`, `")}\`${deps}`
+      );
+    }
+  }
   if (openDecisions.length > 0) {
     lines.push("", "#### \u7B49\u5F85\u4F60\u62CD\u677F");
     for (const d of openDecisions) {
-      lines.push(`- **${d.title}**\uFF08\u53EF\u9009\uFF1A${d.options.join(" / ")}\uFF09
-  ${d.summary}`);
+      const opts = d.options.map((o) => `**${formatDecisionOption(o)}** (\`${o}\`)`).join(" / ");
+      lines.push(
+        `- **${formatDecisionTitle(d.title)}** [\`${d.decisionId}\`]
+  ${d.summary}
+  \u53EF\u9009\u88C1\u51B3\uFF1A${opts}`
+      );
     }
   }
   const allMsgs = threads.flatMap((t) => t.messages);
@@ -13625,12 +13966,70 @@ function summarizeRunSnapshot(snap) {
   if (keyMsgs.length > 0 || routineCount > 0) {
     lines.push("", "#### \u5185\u90E8\u8BA8\u8BBA\u8981\u70B9");
     for (const m of keyMsgs.slice(-5)) {
-      const to = m.recipientId ? ` \u2192 ${m.recipientId}` : "";
-      lines.push(`- **${m.senderId}${to}**\uFF1A${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
+      const to = m.recipientId ? ` \u2192 ${formatAgentLabel(m.recipientId)}` : "";
+      const text = cleanDiscussionContent(m.content).replace(/\s+/g, " ").slice(0, 180);
+      lines.push(`- **${formatAgentLabel(m.senderId)}${to}**\uFF1A${text}`);
     }
     if (routineCount > 0) {
       lines.push(`- *\u53E6\u6709 ${routineCount} \u6761\u5E38\u89C4\u8FDB\u5EA6\u540C\u6B65\u5DF2\u81EA\u52A8\u6982\u62EC\u7701\u7565\uFF08\u53EF\u5728\u534F\u4F5C\u7B80\u62A5\u9762\u677F\u5C55\u5F00\u67E5\u770B\uFF09\u3002*`);
     }
+  }
+  let nextHint = "";
+  if (openDecisions.length > 0) {
+    nextHint = "\u8BF7\u76F4\u63A5\u56DE\u590D\u4F60\u7684\u9009\u62E9\u6216\u4FEE\u6539\u610F\u89C1\uFF08\u6216\u5728\u534F\u4F5C\u5BA4\u70B9\u51FB\u62CD\u677F\u6309\u94AE\uFF09\uFF0C\u56E2\u961F\u5C06\u7ACB\u5373\u7EE7\u7EED\u63A8\u8FDB\u3002";
+  } else if (run.status === "awaiting_delivery") {
+    nextHint = latestVerified ? `\u5168\u90E8\u9A8C\u6536\u5DF2\u901A\u8FC7\u3002\u4F60\u53EF\u4EE5\u5148\u5BA1\u9605 \`v${latestVerified.revId}\` \u7684\u4EE3\u7801\u5DEE\u5F02\uFF0C\u786E\u8BA4\u65E0\u8BEF\u540E\u518D\u4EA4\u4ED8\u81F3 \`${run.sourceBranch}\`\u3002` : `\u5168\u90E8\u9A8C\u6536\u5DF2\u901A\u8FC7\u3002\u786E\u8BA4\u65E0\u8BEF\u540E\u53EF\u4EA4\u4ED8\u81F3 \`${run.sourceBranch}\`\u3002`;
+  } else if (run.status === "running") {
+    nextHint = "\u56E2\u961F\u6B63\u5728\u9694\u79BB\u5DE5\u4F5C\u533A\u4E2D\u63A8\u8FDB\uFF1B\u4F60\u53EF\u4EE5\u968F\u65F6\u63D2\u8BDD\u6307\u5BFC\u3001\u67E5\u770B\u8FDB\u5EA6\u6216\u6682\u505C\u4EFB\u52A1\u3002";
+  } else if (run.status === "paused") {
+    nextHint = "\u4EFB\u52A1\u5F53\u524D\u5DF2\u6682\u505C\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED\u6216\u7EC8\u6B62\u3002";
+  } else if (run.status === "delivered") {
+    nextHint = `\u53D8\u66F4\u5DF2\u5B89\u5168\u5408\u5E76\u81F3 \`${run.sourceBranch}\`\uFF0C\u672C\u8F6E\u534F\u4F5C\u5DF2\u95ED\u73AF\u5B8C\u6210\u3002`;
+  }
+  if (nextHint) {
+    lines.push("", `> **\u4E0B\u4E00\u6B65**\uFF1A${nextHint}`);
+  }
+  return lines.join("\n");
+}
+function summarizeConfigProfile(profile, globalPath) {
+  const { roles, models, policy, custom_roles: customRoles } = profile;
+  const isoLabel = ISOLATION_MODE_LABELS[policy.isolation_mode] ?? policy.isolation_mode;
+  const overrides = Object.entries(models.role_overrides);
+  const efforts = Object.entries(models.role_reasoning_effort ?? {});
+  const modOverrides = Object.entries(roles.module_overrides ?? {});
+  const lines = [
+    "### AI Team \u5F53\u524D\u751F\u6548\u914D\u7F6E",
+    `- **\u56E2\u961F\u7F16\u5236**\uFF1A\u67B6\u6784\u5E08 \xD7${roles.architect} \xB7 \u6BCF\u6A21\u5757\u5F00\u53D1 \xD7${roles.dev_per_module}\uFF08\u6700\u5927\u5E76\u884C ${policy.max_concurrent_agents}\uFF09\xB7 \u6D4B\u8BD5 QA \xD7${roles.qa} \xB7 \u5BA1\u67E5 \xD7${roles.reviewer}${customRoles.length > 0 ? ` \xB7 \u81EA\u5B9A\u4E49\u89D2\u8272 ${customRoles.length} \u4E2A` : ""}`,
+    `- **\u5168\u5C40\u9ED8\u8BA4\u6A21\u578B**\uFF1A\`${models.default_slot_id}\`${overrides.length > 0 ? `\uFF08\u89D2\u8272\u8986\u76D6\uFF1A${overrides.map(([k, v]) => `${ROLE_LABELS[k] ?? k}=\`${v}\``).join("\u3001")}\uFF09` : ""}`,
+    ...efforts.length > 0 ? [`- **\u63A8\u7406\u5F3A\u5EA6**\uFF1A${efforts.map(([k, v]) => `${ROLE_LABELS[k] ?? k}=${v}`).join("\u3001")}`] : [],
+    ...modOverrides.length > 0 ? [`- **\u6309\u6A21\u5757\u4EBA\u6570\u8986\u76D6**\uFF1A${modOverrides.map(([m, c]) => `${m} \xD7${c}`).join("\u3001")}`] : [],
+    `- **\u5B89\u5168\u62A4\u680F**\uFF1A${isoLabel}\uFF1B${policy.hide_tests_from_devs ? "\u5F00\u53D1\u65F6\u9690\u85CF\u6D4B\u8BD5\u76EE\u5F55" : "\u5F00\u53D1\u53EF\u89C1\u6D4B\u8BD5"}\uFF1B${policy.require_plan_approval ? "\u65B9\u6848\u9700\u5148\u786E\u8BA4" : "\u65B9\u6848\u81EA\u52A8\u5F00\u5DE5"}\uFF1B${policy.require_delivery_approval ? "\u4EA4\u4ED8\u4E3B\u5206\u652F\u9700\u786E\u8BA4" : "\u9A8C\u6536\u540E\u81EA\u52A8\u4EA4\u4ED8"}`,
+    `- **\u9884\u7B97\u4E0E\u4E0A\u9650**\uFF1A\u5355\u6B21\u9884\u7B97\u4E0A\u9650 $${policy.budget_limit_usd} \xB7 \u8FA9\u8BBA\u4E0A\u9650 ${policy.max_debate_rounds} \u8F6E \xB7 \u4FEE\u590D\u91CD\u8BD5 ${policy.max_fix_retries} \u6B21`
+  ];
+  if (globalPath) lines.push(`- **\u5168\u5C40\u914D\u7F6E\u6587\u4EF6**\uFF1A\`${globalPath}\``);
+  return lines.join("\n");
+}
+function summarizeInventory(inv) {
+  const lines = [
+    `### \u5BBF\u4E3B\u53EF\u7528\u88C5\u5907\u6E05\u5355\uFF08\u63D2\u4EF6 ${inv.plugins.length} \xB7 Skills ${inv.skills.length} \xB7 MCP ${inv.mcpServers.length}\uFF09`
+  ];
+  if (inv.plugins.length > 0) {
+    lines.push(
+      `- **Codex \u63D2\u4EF6**\uFF1A${inv.plugins.map((p) => `${p.displayName} (\`${p.pluginId}\`)`).join("\u3001")}`
+    );
+  }
+  if (inv.mcpServers.length > 0) {
+    lines.push(
+      `- **MCP \u5DE5\u5177**\uFF1A${inv.mcpServers.map((m) => `\`${m.serverId}\` (${m.transport})`).join("\u3001")}`
+    );
+  }
+  if (inv.skills.length > 0) {
+    lines.push(
+      `- **Skills \u6280\u80FD**\uFF1A${inv.skills.slice(0, 12).map((s) => `\`${s.name}\``).join("\u3001")}${inv.skills.length > 12 ? ` \u7B49\u5171 ${inv.skills.length} \u9879` : ""}`
+    );
+  }
+  if (inv.plugins.length === 0 && inv.mcpServers.length === 0 && inv.skills.length === 0) {
+    lines.push("- \u6682\u672A\u68C0\u6D4B\u5230\u5176\u4ED6\u5BBF\u4E3B\u63D2\u4EF6\u3001MCP \u5DE5\u5177\u6216\u6280\u80FD\u3002");
   }
   return lines.join("\n");
 }
@@ -13681,20 +14080,27 @@ function sendDesktopNotification(title, body, options) {
 
 // ts/src/codex-plugin/elicitation-flow.ts
 function buildDecisionMessage(decision, snap) {
-  const lines = [`\u3010AI Team \u7B49\u5F85\u4F60\u62CD\u677F\u3011${decision.title}`, decision.summary];
+  const lines = [`\u3010AI Team \u7B49\u5F85\u4F60\u62CD\u677F\u3011${formatDecisionTitle(decision.title)}`, decision.summary];
   if (snap.modules.length > 0) {
     lines.push(
-      `\u6A21\u5757\u8FB9\u754C: ${snap.modules.map((m) => `${m.moduleId}(${m.writeScope.join(",")})`).join(" | ")}`
+      `\u6A21\u5757\u8FB9\u754C: ${snap.modules.map((m) => `${m.name}(${m.moduleId}: ${m.writeScope.join(", ")})`).join(" | ")}`
+    );
+  }
+  if (decision.options.length > 0) {
+    lines.push(
+      `\u9009\u9879\u8BF4\u660E: ${decision.options.map((o) => `${o} = ${formatDecisionOption(o)}`).join("\uFF1B")}`
     );
   }
   return lines.join("\n").slice(0, 1200);
 }
 function isReadyForMainDelivery(snap, requireDeliveryApproval) {
   if (!requireDeliveryApproval) return false;
-  if (snap.openDecisions.length > 0 || snap.revisions.length === 0) return false;
+  if (snap.openDecisions.length > 0) return false;
+  if (countVerifiedRevisions(snap.revisions) === 0) return false;
   if (snap.run.status === "delivered" || snap.run.status === "stopped" || snap.run.status === "failed") {
     return false;
   }
+  if (snap.run.status === "awaiting_delivery") return true;
   const anyActive = snap.agents.some((a) => a.state === "Working" || a.state === "Waiting");
   return !anyActive;
 }
@@ -13770,13 +14176,15 @@ async function driveElicitationCheckpoints(options) {
         { enabled: options.enableDesktopNotify }
       );
       if (canElicit && options.requestClient) {
+        const verifiedCount = countVerifiedRevisions(snap.revisions);
         options.onProgress?.(`\u{1F680} \u5168\u90E8\u9A8C\u6536\u901A\u8FC7 (v${latestRev.revId})\uFF0C\u7B49\u5F85\u786E\u8BA4\u4EA4\u4ED8\u81F3 ${snap.run.sourceBranch}...`);
         try {
           const resp = await options.requestClient(
             "elicitation/create",
             {
               mode: "form",
-              message: `\u3010AI Team \u5168\u90E8\u9A8C\u6536\u901A\u8FC7\u3011\u96C6\u6210\u5206\u652F ${snap.run.integrationBranch} \u5DF2\u5B8C\u6210 ${snap.revisions.length} \u4E2A\u5DF2\u9A8C\u8BC1\u7248\u672C\uFF08\u6700\u65B0 v${latestRev.revId}\uFF09\u3002\u662F\u5426\u7ACB\u5373\u5408\u5E76\u4EA4\u4ED8\u5230\u4E3B\u5206\u652F ${snap.run.sourceBranch}\uFF1F`,
+              message: `\u3010AI Team \u5168\u90E8\u9A8C\u6536\u901A\u8FC7\u3011\u96C6\u6210\u5206\u652F ${snap.run.integrationBranch} \u5DF2\u5B8C\u6210 ${verifiedCount} \u4E2A\u5DF2\u9A8C\u8BC1\u5408\u5165\u7248\u672C\uFF08\u6700\u65B0 v${latestRev.revId}\uFF09\u3002\u662F\u5426\u7ACB\u5373\u5408\u5E76\u4EA4\u4ED8\u5230\u4E3B\u5206\u652F ${snap.run.sourceBranch}\uFF1F
+\u9009\u9879\u8BF4\u660E: deliver_to_main = ${formatDecisionOption("deliver_to_main")}\uFF1Breview_diff_first = ${formatDecisionOption("review_diff_first")}`,
               requestedSchema: {
                 type: "object",
                 properties: {
@@ -13811,186 +14219,506 @@ async function driveElicitationCheckpoints(options) {
 
 // ts/src/codex-plugin/mcp-app-room.ts
 var MCP_APP_ROOM_JS = `
-  const STATE_CN = {
-    Working: ["\u8FDB\u884C\u4E2D", "ok"],
-    Waiting: ["\u7B49\u5F85\u534F\u4F5C", "info"],
-    Idle: ["\u5F85\u547D", ""],
-    Blocked_Human: ["\u7B49\u5F85\u4F60\u62CD\u677F", "warn"],
-    Done: ["\u5DF2\u5B8C\u6210", "ok"],
-    Error: ["\u9700\u5173\u6CE8", "danger"],
+  const STATE_CLS = {
+    Working: "ok",
+    Waiting: "info",
+    Idle: "",
+    Blocked_Human: "warn",
+    Done: "ok",
+    Paused: "warn",
+    Error: "danger",
   };
+  const STATE_CN = ${JSON.stringify(AGENT_STATE_LABELS)};
   const ROLE_CN = ${JSON.stringify(ROLE_LABELS)};
+  const RUN_CN = ${JSON.stringify(RUN_STATUS_LABELS)};
+  const TICKET_CN = ${JSON.stringify(TICKET_STATE_LABELS)};
+  const THREAD_CN = ${JSON.stringify(THREAD_STATE_LABELS)};
+  const OPT_CN = ${JSON.stringify(DECISION_OPTION_LABELS)};
   const KEY_RE = new RegExp(${JSON.stringify(KEY_DECISION_RE.source)}, "i");
+
+  function fmtActor(id, role, mod) {
+    if (id === "human") return "\u6211";
+    if (id === "system") return "\u7CFB\u7EDF";
+    if (role && ROLE_CN[role]) return mod ? ROLE_CN[role] + " \xB7 " + mod : ROLE_CN[role];
+    if (String(id).startsWith("architect")) return "\u67B6\u6784\u5E08";
+    if (String(id).startsWith("qa")) return "\u6D4B\u8BD5 QA";
+    if (String(id).startsWith("reviewer")) return "\u5BA1\u67E5";
+    const m = /^dev-(.+)-\\d+$/.exec(String(id));
+    return m && m[1] ? "\u5F00\u53D1 \xB7 " + m[1] : String(id || "");
+  }
+
+  function cleanMsg(raw) {
+    return String(raw || "")
+      .replace(/\\n?When done, call submit_review\\([^)]*\\)\\.?/gi, "")
+      .replace(/^Review request for review_id=[^\\s]+ \\((commit [a-f0-9]+)\\):\\s*/i, "\u63D0\u4EA4\u4EE3\u7801\u5BA1\u67E5\uFF08$1\uFF09\uFF1A")
+      .replace(/^\\[QA-[a-f0-9]+\\]\\s*/i, "")
+      .replace(/^\\[PLAN REJECTED\\]\\s*/i, "\u65B9\u6848\u9000\u56DE\u610F\u89C1\uFF1A")
+      .trim();
+  }
 
   function isKeyMsg(m) {
     return m.stance === "disagree" || m.stance === "proposal" || m.kind === "contract" || m.kind === "bug" || m.kind === "human_interject" || KEY_RE.test(m.content || "");
   }
 
+  function isBaselineRev(r) {
+    return r && r.revId === 1 && !r.sourceAgentId && r.summary === "Initial integration baseline";
+  }
+
   function computeStageIndex(snap) {
     if (!snap?.run) return -1;
-    if (snap.run.status === "delivered") return 4;
-    const revs = snap.revisions?.length || 0;
-    const mods = snap.modules?.length || 0;
+    const st = snap.run.status;
+    if (st === "delivered") return 4;
+    if (st === "awaiting_delivery") return 3;
+    if (st === "awaiting_plan") return 0;
+    const verifiedRevs = (snap.revisions || []).filter((r) => !isBaselineRev(r)).length;
     const hasQa = (snap.agents || []).some((a) => (a.role === "qa" || a.role === "reviewer") && a.state === "Working");
-    if (revs > 0 && hasQa) return 2;
-    if (revs > 0 && (snap.openDecisions?.length || 0) === 0 && !(snap.agents || []).some((a) => a.state === "Working")) return 3;
-    if (mods > 0) return 1;
+    if (verifiedRevs > 0 && hasQa) return 2;
+    if ((snap.modules?.length || 0) > 0) return 1;
     return 0;
   }
 
-  function renderRoom() {
+  function renderColoredDiff(diffText) {
+    return String(diffText || "(\u7A7A Diff)").split(/\\r?\\n/).map((line) => {
+      let cls = "";
+      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git") || line.startsWith("index ")) cls = "meta";
+      else if (line.startsWith("@@")) cls = "hunk";
+      else if (line.startsWith("+")) cls = "add";
+      else if (line.startsWith("-")) cls = "del";
+      return '<div class="diff-line ' + cls + '">' + esc(line || " ") + '</div>';
+    }).join("");
+  }
+
+  function fmtRelTime(iso) {
+    if (!iso) return "";
+    const diff = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+    if (!Number.isFinite(diff) || diff < 5) return "\u521A\u521A";
+    if (diff < 60) return diff + "s \u524D";
+    return Math.floor(diff / 60) + "m \u524D";
+  }
+
+  function computeRoomSig(snap) {
+    const run = snap?.run;
+    const msgCount = (snap?.threads || []).reduce((n, t) => n + (t.messages?.length || 0), 0);
+    const actEntries = Object.entries(snap?.agentActivity || {}).map(([k, v]) => k + ":" + (v?.summary || "") + ":" + (v?.updatedAt || ""));
+    return JSON.stringify([
+      run?.runId || "", run?.status || "", run?.totalTokens || 0,
+      snap?.verification?.configured ? snap?.verification?.command : "none",
+      snap?.modules?.length || 0,
+      (snap?.tickets || []).map((t) => t.ticketId + ":" + t.state),
+      (snap?.agents || []).map((a) => a.agentId + ":" + a.state),
+      actEntries,
+      (snap?.openDecisions || []).map((d) => d.decisionId),
+      (snap?.revisions || []).length,
+      msgCount,
+      Object.keys(state.diffs).sort(),
+      state.summaryDiff ? (state.summaryDiff.files_changed?.length || 1) : 0,
+      JSON.stringify(state.planModCounts),
+      state.confirmAction || "",
+      state.showNewRunForm ? 1 : 0,
+      state.config?.models?.default_slot_id || "",
+      state.config?.roles?.architect || 0,
+      state.config?.roles?.dev_per_module || 0,
+    ]);
+  }
+
+  function captureInteractionState(root) {
+    const scrollByRev = {};
+    root.querySelectorAll("[data-diff-box]").forEach((box) => {
+      scrollByRev[box.getAttribute("data-diff-box")] = box.scrollTop;
+    });
+    const active = document.activeElement;
+    let focusKey = null;
+    let selStart = null;
+    let selEnd = null;
+    if (active && root.contains(active)) {
+      if (active.id) focusKey = "#" + active.id;
+      else if (active.hasAttribute("data-interject-in")) focusKey = '[data-interject-in="' + active.getAttribute("data-interject-in") + '"]';
+      else if (active.hasAttribute("data-guide")) focusKey = '[data-guide="' + active.getAttribute("data-guide") + '"]';
+      else if (active.hasAttribute("data-plan-verify")) focusKey = '[data-plan-verify]';
+      if (typeof active.selectionStart === "number") { selStart = active.selectionStart; selEnd = active.selectionEnd; }
+    }
+    return { scrollByRev, focusKey, selStart, selEnd };
+  }
+
+  function restoreInteractionState(root, saved) {
+    for (const [rev, top] of Object.entries(saved.scrollByRev || {})) {
+      const box = root.querySelector('[data-diff-box="' + rev + '"]');
+      if (box) box.scrollTop = top;
+    }
+    if (saved.focusKey) {
+      const el = root.querySelector(saved.focusKey);
+      if (el && typeof el.focus === "function") {
+        el.focus();
+        if (saved.selStart != null && typeof el.setSelectionRange === "function") {
+          try { el.setSelectionRange(saved.selStart, saved.selEnd ?? saved.selStart); } catch {}
+        }
+      }
+    }
+  }
+
+  function renderRoom(force) {
     const snap = state.snapshot;
     const el = document.getElementById("panel-room");
     if (!el) return;
+    const sig = computeRoomSig(snap);
+    if (!force && sig === state.lastRoomSig) return;
+    const savedUi = captureInteractionState(el);
+    state.lastRoomSig = sig;
+
     const run = snap?.run;
+    const cfg = state.config;
+    const showIdle = !run || state.showNewRunForm;
 
-    let html = '<div class="card"><div class="card-head"><h3>\u53D1\u8D77\u65B0\u4EFB\u52A1</h3><span class="muted">\u67B6\u6784\u5148\u884C \xB7 \u7269\u7406\u9694\u79BB \xB7 \u9A8C\u6536\u540E\u4EA4\u4ED8</span></div>' +
-      '<div class="grid2"><label class="field">Git \u4ED3\u5E93\u8DEF\u5F84<input id="in-repo" placeholder="\u7559\u7A7A\u9ED8\u8BA4\u5F53\u524D\u5DE5\u4F5C\u533A" /></label>' +
-      '<label class="field">\u5F00\u53D1\u76EE\u6807<input id="in-goal" placeholder="\u4F8B\u5982\uFF1A\u5B9E\u73B0\u8BA2\u5355\u5BFC\u51FA\u6A21\u5757\u5E76\u8865\u5168\u5355\u5143\u6D4B\u8BD5" /></label></div>' +
-      '<div class="row" style="margin-top:10px"><button type="button" class="primary" id="btn-start">\u542F\u52A8 AI \u56E2\u961F</button>' +
-      '<button type="button" id="btn-refresh">\u5237\u65B0\u7B80\u62A5</button></div></div>';
-
-    if (!run) {
-      html += '<div class="card muted" style="text-align:center;padding:24px">\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u534F\u4F5C\u4EFB\u52A1\u3002\u53EF\u4EE5\u5728\u4E0A\u65B9\u53D1\u8D77\uFF0C\u6216\u76F4\u63A5\u5728 Codex \u5BF9\u8BDD\u4E2D\u4E0B\u8FBE\u76EE\u6807\u3002</div>';
-      el.innerHTML = html;
+    if (showIdle) {
+      const lineup = cfg
+        ? '\u67B6\u6784 \xD7' + esc(cfg.roles?.architect ?? 1) + ' \xB7 \u5F00\u53D1 \xD7' + esc(cfg.roles?.dev_per_module ?? 1) + '/\u6A21\u5757 \xB7 QA \xD7' + esc(cfg.roles?.qa ?? 1) + ' \xB7 \u5BA1\u67E5 \xD7' + esc(cfg.roles?.reviewer ?? 1) + ' \xB7 \u9ED8\u8BA4\u6A21\u578B <span class="mono">' + esc(cfg.models?.default_slot_id || "-") + '</span>'
+        : "\u6B63\u5728\u8BFB\u53D6\u56E2\u961F\u914D\u7F6E...";
+      const bestReal = typeof findBestRealModel === "function" ? findBestRealModel() : null;
+      const idleMockWarn = cfg?.models?.default_slot_id === "default-mock"
+        ? '<div class="dirty-bar"><span><strong>\u26A0\uFE0F \u5F53\u524D\u9ED8\u8BA4\u6A21\u578B\u4E3A\u6A21\u62DF\u6F14\u793A\uFF08Mock\uFF09</strong> <span class="muted">\u5EFA\u8BAE\u5148\u5207\u4E3A\u771F\u5B9E\u5BBF\u4E3B\u6A21\u578B\u518D\u5F00\u5DE5\u3002</span></span>' +
+          (bestReal ? '<button type="button" class="primary" data-room-use-real="' + esc(bestReal.slot_id) + '">\u4E00\u952E\u5207\u5230 ' + esc(bestReal.model_name) + '</button>' : '<button type="button" id="btn-goto-cfg">\u524D\u5F80\u914D\u7F6E\u6A21\u578B</button>') + '</div>'
+        : "";
+      let idleHtml =
+        idleMockWarn +
+        '<div class="flow-grid">' +
+        '<div class="flow-step"><strong>1. \u67B6\u6784\u5148\u51FA\u65B9\u6848</strong><span class="muted">\u5212\u6E05\u6A21\u5757\u8FB9\u754C\u4E0E\u9A8C\u6536\u547D\u4EE4\uFF0C\u4F60\u6279\u51C6\u540E\u518D\u5F00\u5DE5</span></div>' +
+        '<div class="flow-step"><strong>2. \u72EC\u7ACB Worktree \u5F00\u53D1</strong><span class="muted">\u5404\u6A21\u5757\u5E76\u884C\u7F16\u7801\uFF0C\u4E8B\u524D\u4E0E\u4E8B\u540E\u53CC\u91CD\u9632\u8D8A\u754C</span></div>' +
+        '<div class="flow-step"><strong>3. \u9690\u85CF\u5168\u91CF\u9A8C\u6536</strong><span class="muted">\u5F00\u53D1\u9636\u6BB5\u9690\u85CF\u6D4B\u8BD5\u9632\u4F5C\u5F0A\uFF0C\u5408\u5165\u540E\u81EA\u52A8 QA</span></div>' +
+        '<div class="flow-step"><strong>4. PR \u603B\u89C8\u518D\u4EA4\u4ED8</strong><span class="muted">\u53EA\u52A8\u96C6\u6210\u5206\u652F\uFF0C\u5BA1\u9605\u51C0\u6539\u52A8\u540E\u624D\u5408\u5165 main</span></div></div>' +
+        '<div class="card row between" style="padding:11px 15px">' +
+        '<div class="muted">\u5F53\u524D\u7F16\u5236\uFF1A' + lineup + '</div>' +
+        '<div class="row">' + (run ? '<button type="button" id="btn-back-run">\u8FD4\u56DE\u5F53\u524D\u4EFB\u52A1</button>' : '') +
+        '<button type="button" id="btn-goto-cfg">\u8C03\u6574\u56E2\u961F\u4E0E\u88C5\u5907</button></div></div>' +
+        '<div class="card"><div class="card-head"><h3>\u53D1\u8D77\u534F\u4F5C\u4EFB\u52A1</h3><span class="muted">\u4E5F\u53EF\u4EE5\u76F4\u63A5\u5728 Codex \u5BF9\u8BDD\u4E2D\u4E0B\u8FBE\u5F00\u53D1\u76EE\u6807</span></div>' +
+        '<div class="grid2"><label class="field">Git \u4ED3\u5E93\u8DEF\u5F84<input id="in-repo" placeholder="\u7559\u7A7A\u9ED8\u8BA4\u5F53\u524D\u5DE5\u4F5C\u533A" value="' + esc(state.startForm.repo || "") + '" /></label>' +
+        '<label class="field">\u5F00\u53D1\u76EE\u6807<input id="in-goal" placeholder="\u4F8B\u5982\uFF1A\u5B9E\u73B0\u8BA2\u5355\u5BFC\u51FA\u6A21\u5757\u5E76\u8865\u5168\u5355\u5143\u6D4B\u8BD5" value="' + esc(state.startForm.goal || "") + '" /></label></div>' +
+        '<div style="margin-top:8px"><label class="field">\u9690\u85CF\u9A8C\u6536\u547D\u4EE4\uFF08\u53EF\u9009\uFF0C\u7559\u7A7A\u81EA\u52A8\u63A2\u6D4B\u9879\u76EE\u6D4B\u8BD5\u811A\u672C\uFF09<input id="in-verify" placeholder="\u4F8B\u5982\uFF1Apnpm test / pytest -q / go test ./..." value="' + esc(state.startForm.verifyCmd || "") + '" /></label></div>' +
+        '<div class="row" style="margin-top:10px"><button type="button" class="primary" id="btn-start">\u542F\u52A8 AI \u56E2\u961F</button>' +
+        '<button type="button" id="btn-refresh">\u5237\u65B0\u72B6\u6001</button></div></div>';
+      el.innerHTML = idleHtml;
+      restoreInteractionState(el, savedUi);
       return;
     }
 
     const stageIdx = computeStageIndex(snap);
     const stageNames = ["1. \u65B9\u6848\u8BBE\u8BA1", "2. \u5E76\u884C\u5F00\u53D1", "3. \u9690\u85CF\u9A8C\u6536\u4E0E QA", "4. \u5BA1\u67E5\u4E0E\u4EA4\u4ED8"];
-    html += '<div class="stages-bar">' + stageNames.map((name, i) => {
+    let html = '<div class="stages-bar">' + stageNames.map((name, i) => {
       const cls = i < stageIdx ? "done" : i === stageIdx ? "active" : "";
       return '<div class="stage-step ' + cls + '">' + (i < stageIdx ? "\u2713 " : i === stageIdx ? "\u25CF " : "") + esc(name) + '</div>';
     }).join("") + '</div>';
 
     const revs = snap.revisions || [];
-    const latestRev = revs.length > 0 ? revs[revs.length - 1].revId : 0;
-    const runStatusCls = run.status === "delivered" ? "ok" : run.status === "paused" || run.status.includes("block") ? "warn" : "info";
-    html += '<div class="card"><div class="row between">' +
-      '<div class="row"><strong>\u4EFB\u52A1\u7B80\u62A5</strong><span class="badge ' + runStatusCls + '">' + esc(run.status) + '</span>' +
-      '<span class="muted">\u96C6\u6210\u5206\u652F <span class="mono">' + esc(run.integrationBranch) + '</span> \xB7 v' + esc(latestRev) + '</span></div>' +
-      '<div class="row"><button type="button" id="btn-pause">\u6682\u505C</button><button type="button" id="btn-resume">\u7EE7\u7EED</button>' +
-      '<button type="button" class="danger" id="btn-stop">\u505C\u6B62</button>' +
-      '<button type="button" class="primary" id="btn-deliver">\u786E\u8BA4\u4EA4\u4ED8\u81F3\u4E3B\u5206\u652F</button></div></div>' +
-      '<div style="margin-top:8px;font-size:13px">' + esc(run.goal) + '</div></div>';
+    const verifiedRevs = revs.filter((r) => !isBaselineRev(r));
+    const latestVer = verifiedRevs.length > 0 ? verifiedRevs[verifiedRevs.length - 1] : null;
+    const isTerminal = run.status === "delivered" || run.status === "stopped" || run.status === "failed";
+    const runStatusCls = run.status === "delivered" || run.status === "awaiting_delivery" ? "ok" : run.status === "paused" || run.status === "awaiting_plan" ? "warn" : run.status === "failed" ? "danger" : "info";
+    const runStatusText = RUN_CN[run.status] || run.status;
+    const tokenNote = run.totalTokens > 0 ? ' \xB7 \u5DF2\u6D88\u8017 ' + esc(run.totalTokens.toLocaleString()) + ' tokens' + (run.totalCostUsd > 0 ? ' ($' + esc(Number(run.totalCostUsd).toFixed(3)) + ')' : '') : '';
+    const verInfo = snap.verification;
+    const verBadge = verInfo
+      ? (verInfo.configured && verInfo.command
+          ? '<span class="badge ok" title="\u9690\u85CF\u6C99\u7BB1\u9A8C\u6536\u547D\u4EE4">\u9A8C\u6536\uFF1A' + esc(verInfo.command) + '</span>'
+          : '<span class="badge warn" title="\u672A\u68C0\u6D4B\u5230\u9879\u76EE\u6D4B\u8BD5\u811A\u672C\uFF0C\u5F53\u524D\u4EC5\u505A\u4EE3\u7801\u5BA1\u67E5">\u26A0\uFE0F \u672A\u68C0\u6D4B\u5230\u6D4B\u8BD5\u547D\u4EE4\uFF08\u4EC5\u4EE3\u7801\u5BA1\u67E5\uFF09</span>')
+      : "";
 
+    let actionBtns = '<button type="button" id="btn-refresh">\u5237\u65B0</button>';
+    if (run.status === "running") actionBtns += '<button type="button" id="btn-pause">\u6682\u505C</button>';
+    if (run.status === "paused") actionBtns += '<button type="button" class="primary" id="btn-resume">\u7EE7\u7EED\u63A8\u8FDB</button>';
+    if (!isTerminal) actionBtns += '<button type="button" class="danger" id="btn-ask-stop">\u505C\u6B62</button>';
+    if (run.status === "awaiting_delivery") actionBtns += '<button type="button" class="primary" id="btn-ask-deliver">\u786E\u8BA4\u4EA4\u4ED8\u81F3\u4E3B\u5206\u652F</button>';
+    if (isTerminal) actionBtns += '<button type="button" class="primary" id="btn-new-run">\u53D1\u8D77\u65B0\u4EFB\u52A1</button>';
+
+    let confirmHtml = "";
+    if (state.confirmAction === "stop") {
+      confirmHtml = '<div class="confirm-bar"><span><strong>\u786E\u8BA4\u505C\u6B62\u5F53\u524D\u4EFB\u52A1\uFF1F</strong>\u505C\u6B62\u540E\u5C06\u53D6\u6D88\u6B63\u5728\u8FDB\u884C\u7684\u8F6E\u6B21\uFF08\u5DF2\u6709\u96C6\u6210\u5206\u652F\u6539\u52A8\u4F1A\u4FDD\u7559\uFF09\u3002</span>' +
+        '<div class="row"><button type="button" id="btn-cancel-confirm">\u53D6\u6D88</button><button type="button" class="danger" id="btn-confirm-stop">\u786E\u8BA4\u505C\u6B62</button></div></div>';
+    } else if (state.confirmAction === "deliver") {
+      confirmHtml = '<div class="confirm-bar"><span><strong>\u786E\u8BA4\u5408\u5E76\u4EA4\u4ED8\u5230\u4E3B\u5206\u652F <span class="mono">' + esc(run.sourceBranch || "main") + '</span>\uFF1F</strong>\u8BF7\u786E\u4FDD\u5DF2\u5BA1\u9605\u4E0B\u65B9 PR \u603B Diff \u4E14\u76EE\u6807\u4ED3\u5E93\u65E0\u672A\u63D0\u4EA4\u4FEE\u6539\u3002</span>' +
+        '<div class="row"><button type="button" id="btn-cancel-confirm">\u5148\u770B Diff</button><button type="button" class="primary" id="btn-confirm-deliver">\u786E\u8BA4\u5408\u5E76\u81F3\u4E3B\u5206\u652F</button></div></div>';
+    }
+
+    html += '<div class="card"><div class="row between">' +
+      '<div class="row"><strong>\u5F53\u524D\u4EFB\u52A1</strong><span class="badge ' + runStatusCls + '">' + esc(runStatusText) + '</span>' + verBadge +
+      '<span class="muted">\u96C6\u6210\u5206\u652F <span class="mono">' + esc(run.integrationBranch) + '</span> \xB7 \u5DF2\u9A8C\u6536 ' + verifiedRevs.length + ' \u7248' + (latestVer ? ' (\u6700\u65B0 v' + esc(latestVer.revId) + ')' : '') + tokenNote + '</span></div>' +
+      '<div class="row">' + actionBtns + '</div></div>' +
+      '<div style="margin-top:8px;font-size:13.5px;font-weight:500">' + esc(run.goal) + '</div>' + confirmHtml + '</div>';
+
+    const mods = snap.modules || [];
     const decisions = snap.openDecisions || [];
     if (decisions.length > 0) {
-      html += '<div class="card"><div class="card-head"><h3><span class="stage-tag">\u9700\u62CD\u677F</span> \u7B49\u5F85\u4F60\u7684\u51B3\u65AD (' + decisions.length + ')</h3></div>';
+      html += '<div class="card"><div class="card-head"><h3><span class="stage-tag">\u9700\u62CD\u677F</span> \u7B49\u5F85\u4F60\u7684\u51B3\u65AD (' + decisions.length + ')</h3><span class="muted">\u62CD\u677F\u540E\u56E2\u961F\u5C06\u81EA\u52A8\u7EE7\u7EED\u63A8\u8FDB</span></div>';
       for (const d of decisions) {
-        html += '<div class="brief-item warn"><div><strong>' + esc(d.title) + '</strong></div>' +
-          '<div class="muted" style="margin-top:3px">' + esc(d.summary) + '</div>' +
-          '<input data-guide="' + esc(d.decisionId) + '" placeholder="\u53EF\u9009\uFF1A\u8865\u5145\u4FEE\u6539\u610F\u89C1\u6216\u6280\u672F\u8981\u6C42" style="margin:8px 0" />' +
+        const dTitle = d.title === "Approve Architecture & Dynamic Module Plan" ? "\u786E\u8BA4\u67B6\u6784\u4E0E\u6A21\u5757\u62C6\u5206\u65B9\u6848" : d.title;
+        let planControls = "";
+        if (d.triggerReason === "plan_approval") {
+          if (mods.length > 0) {
+            planControls += '<div style="margin:8px 0 6px">' + mods.map((m) => {
+              const curCnt = state.planModCounts[m.moduleId] ?? (cfg?.roles?.module_overrides?.[m.moduleId] ?? cfg?.roles?.dev_per_module ?? 1);
+              return '<div class="row between" style="padding:5px 0;border-bottom:1px dashed var(--border)">' +
+                '<div><strong>' + esc(m.name) + '</strong> <span class="mono muted">(' + esc(m.moduleId) + ')</span> ' +
+                (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' +
+                '<div class="row"><span class="muted">\u5F00\u53D1\u4EBA\u6570</span><div class="stepper">' +
+                '<button type="button" data-plan-mod="' + esc(m.moduleId) + '" data-plan-d="-1"' + (curCnt <= 1 ? " disabled" : "") + '>\u2212</button>' +
+                '<span class="val">' + esc(curCnt) + '</span>' +
+                '<button type="button" data-plan-mod="' + esc(m.moduleId) + '" data-plan-d="1"' + (curCnt >= 3 ? " disabled" : "") + '>+</button></div></div></div>';
+            }).join("") + '</div>';
+          }
+          const verifyVal = state.planVerifyCmd || verInfo?.command || "";
+          planControls += '<label class="field" style="margin:6px 0">\u9690\u85CF\u9A8C\u6536\u6D4B\u8BD5\u547D\u4EE4' +
+            (verInfo && !verInfo.configured ? ' <span style="color:var(--warn)">\uFF08\u26A0\uFE0F \u672A\u81EA\u52A8\u68C0\u6D4B\u5230\u6D4B\u8BD5\u547D\u4EE4\uFF0C\u5EFA\u8BAE\u5728\u6B64\u8865\u586B\uFF09</span>' : '') +
+            '<input data-plan-verify="1" value="' + esc(verifyVal) + '" placeholder="\u5982 pnpm test / pytest -q\uFF08\u7559\u7A7A\u6CBF\u7528\u5F53\u524D\u8BBE\u7F6E\uFF09" /></label>';
+        }
+        html += '<div class="brief-item warn"><div><strong>' + esc(dTitle) + '</strong></div>' +
+          '<div class="muted" style="margin-top:3px">' + esc(d.summary) + '</div>' + planControls +
+          '<input data-guide="' + esc(d.decisionId) + '" value="' + esc(state.guideDrafts[d.decisionId] || "") + '" placeholder="\u53EF\u9009\uFF1A\u8865\u5145\u4FEE\u6539\u610F\u89C1\u6216\u6280\u672F\u8981\u6C42\uFF08\u5982\u6253\u56DE\u65B9\u6848\u65F6\u8BF7\u586B\u5199\u6539\u52A8\u65B9\u5411\uFF09" style="margin:8px 0" />' +
           '<div class="row">' +
-          (d.options || []).map((opt) =>
-            '<button type="button" class="primary" data-decide="' + esc(d.decisionId) + '" data-opt="' + esc(opt) + '">' + esc(opt) + '</button>'
+          (d.options || []).map((opt, idx) =>
+            '<button type="button" class="' + (idx === 0 ? "primary" : "") + '" data-decide="' + esc(d.decisionId) + '" data-opt="' + esc(opt) + '">' + esc(OPT_CN[opt] || opt) + '</button>'
           ).join("") + '</div></div>';
       }
       html += '</div>';
     }
 
-    const mods = snap.modules || [];
+    let leftCol = "";
+    if (verifiedRevs.length > 0) {
+      const sd = state.summaryDiff;
+      const prCls = run.status === "awaiting_delivery" ? "card pr-card" : "card";
+      leftCol += '<div class="' + prCls + '"><div class="card-head"><h3><span class="stage-tag">PR \u603B\u89C8</span> \u4EA4\u4ED8\u524D\u51C0\u6539\u52A8\uFF08' + esc(run.sourceBranch || "main") + ' \u2192 ' + esc(run.integrationBranch) + '\uFF09</h3>' +
+        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "\u6536\u8D77\u603B Diff" : "\u67E5\u770B\u5168\u90E8\u51C0\u6539\u52A8") + '</button></div>';
+      if (sd) {
+        leftCol += '<div class="row" style="margin-bottom:6px">' +
+          '<span class="badge info">\u6539\u52A8 ' + esc(sd.files_changed?.length || 0) + ' \u4E2A\u6587\u4EF6</span>' +
+          '<span class="badge ok">+' + esc(sd.insertions || 0) + '</span>' +
+          '<span class="badge danger">-' + esc(sd.deletions || 0) + '</span></div>' +
+          (sd.files_changed?.length ? '<div style="margin-bottom:6px">' + sd.files_changed.map((f) => '<span class="scope-tag">' + esc(f) + '</span>').join("") + '</div>' : '') +
+          '<div class="diff" data-diff-box="summary">' + renderColoredDiff(sd.diff || "(\u65E0\u4EE3\u7801\u6587\u672C\u5DEE\u5F02)") + '</div>';
+      } else {
+        leftCol += '<div class="muted">\u5171\u7ECF\u8FC7 ' + verifiedRevs.length + ' \u6B21\u9A8C\u6536\u5408\u5165\u3002\u70B9\u51FB\u53F3\u4FA7\u6309\u94AE\u53EF\u4E00\u952E\u67E5\u770B\u5408\u5E76\u5230 <span class="mono">' + esc(run.sourceBranch || "main") + '</span> \u524D\u7684\u5168\u90E8\u51C0\u4EE3\u7801\u5DEE\u5F02\u3002</div>';
+      }
+      leftCol += '</div>';
+    }
+
     const tks = snap.tickets || [];
     if (mods.length > 0 || tks.length > 0) {
-      html += '<div class="card"><div class="card-head"><h3>\u6A21\u5757\u8FDB\u5EA6\u4E0E\u4EA4\u4ED8\u7269</h3><span class="muted">' + mods.length + ' \u4E2A\u6A21\u5757 \xB7 ' + tks.length + ' \u9879\u4EFB\u52A1</span></div><div class="grid2">';
-      for (const t of tks) {
-        const cls = t.state === "Merged" || t.state === "Verified" ? "ok" : t.state.includes("Fail") || t.state.includes("Block") ? "warn" : "info";
-        html += '<div class="brief-item"><div class="row between"><strong>' + esc(t.title) + '</strong><span class="badge ' + cls + '">' + esc(t.state) + '</span></div>' +
-          '<div class="muted" style="margin-top:3px">\u8D1F\u8D23\uFF1A' + esc(t.assigneeAgentId) + (t.moduleId ? ' \xB7 \u6A21\u5757 ' + esc(t.moduleId) : '') + '</div></div>';
+      leftCol += '<div class="card"><div class="card-head"><h3>\u6A21\u5757\u8FB9\u754C\u4E0E\u4EFB\u52A1\u8FDB\u5EA6</h3><span class="muted">' + mods.length + ' \u4E2A\u6A21\u5757 \xB7 ' + tks.length + ' \u9879\u4EFB\u52A1</span></div>';
+      if (mods.length > 0) {
+        leftCol += '<div style="margin-bottom:' + (tks.length > 0 ? "10px" : "0") + '">' + mods.map((m) =>
+          '<div class="brief-item"><div class="row between"><strong>' + esc(m.name) + '</strong><span class="badge">' + esc(m.moduleId) + '</span></div>' +
+          '<div style="margin-top:4px">' + (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div></div>'
+        ).join("") + '</div>';
       }
-      html += '</div></div>';
+      if (tks.length > 0) {
+        leftCol += tks.map((t) => {
+          const cls = t.state === "Merged" || t.state === "Verified" ? "ok" : t.state.includes("Fail") || t.state.includes("Block") || t.state === "Rework" ? "warn" : "info";
+          return '<div class="brief-item"><div class="row between"><strong>' + esc(t.title) + '</strong><span class="badge ' + cls + '">' + esc(TICKET_CN[t.state] || t.state) + '</span></div>' +
+            '<div class="muted" style="margin-top:3px">\u8D1F\u8D23\uFF1A' + esc(fmtActor(t.assigneeAgentId)) + (t.moduleId ? ' \xB7 \u6A21\u5757 ' + esc(t.moduleId) : '') + '</div></div>';
+        }).join("");
+      }
+      leftCol += '</div>';
     }
 
-    html += '<div class="card"><div class="card-head"><h3>\u56E2\u961F\u6210\u5458\u72B6\u6001</h3><span class="muted">\u5171 ' + (snap.agents?.length || 0) + ' \u4F4D</span></div><div class="grid3">';
-    for (const a of snap.agents || []) {
-      const [stText, stCls] = STATE_CN[a.state] || [a.state, ""];
-      const rLabel = ROLE_CN[a.role] || a.role;
-      html += '<div class="brief-item"><div class="row between"><div class="row"><span class="avatar">' + esc(rLabel.slice(0, 1)) + '</span><strong>' + esc(rLabel) + '</strong></div>' +
-        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' +
-        '<div class="muted" style="margin-top:4px">' + esc(a.agentId) + (a.moduleId ? ' \xB7 ' + esc(a.moduleId) : '') + '</div></div>';
-    }
-    html += '</div></div>';
-
-    if (revs.length > 0) {
-      html += '<div class="card"><div class="card-head"><h3>\u5DF2\u901A\u8FC7\u9A8C\u6536\u7684\u7248\u672C</h3><span class="muted">\u968F\u65F6\u53EF\u5C55\u5F00\u5BA1\u9605 Diff</span></div>';
-      for (const r of revs) {
+    if (verifiedRevs.length > 0) {
+      leftCol += '<div class="card"><div class="card-head"><h3>\u6309\u7248\u672C\u660E\u7EC6 (' + verifiedRevs.length + ')</h3><span class="muted">\u53EF\u5355\u72EC\u5C55\u5F00\u67D0\u6B21\u5408\u5165\u7684 Diff</span></div>';
+      for (const r of verifiedRevs) {
         const revKey = "v" + String(r.revId);
         const diffTxt = state.diffs[revKey];
-        html += '<div class="brief-item"><div class="row between">' +
-          '<div><strong class="mono">' + esc(revKey) + '</strong> <span class="muted">' + esc(r.summary || r.sourceTicketId || "\u5DF2\u901A\u8FC7\u9690\u85CF\u6D4B\u8BD5") + ' \xB7 ' + esc(r.sourceAgentId || "") + '</span></div>' +
+        leftCol += '<div class="brief-item"><div class="row between">' +
+          '<div><strong class="mono">' + esc(revKey) + '</strong> <span class="muted">' + esc(r.summary || r.sourceTicketId || "\u5DF2\u9A8C\u6536\u5408\u5165") + ' \xB7 ' + esc(fmtActor(r.sourceAgentId || "")) + '</span></div>' +
           '<button type="button" data-diff="' + esc(revKey) + '">' + (diffTxt ? "\u6536\u8D77 Diff" : "\u67E5\u770B Diff") + '</button></div>' +
-          (diffTxt ? '<div class="diff">' + esc(diffTxt) + '</div>' : '') + '</div>';
+          (diffTxt ? '<div class="diff" data-diff-box="' + esc(revKey) + '">' + renderColoredDiff(diffTxt) + '</div>' : '') + '</div>';
       }
-      html += '</div>';
+      leftCol += '</div>';
     }
 
     const threads = snap.threads || [];
-    html += '<div class="card"><div class="card-head"><h3>\u56E2\u961F\u8BA8\u8BBA\u6458\u8981</h3><span class="muted">\u7A81\u51FA\u5173\u952E\u6280\u672F\u6289\u62E9\uFF0C\u5E38\u89C4\u540C\u6B65\u81EA\u52A8\u6536\u8D77 \xB7 \u652F\u6301\u5B9E\u65F6\u63D2\u8BDD</span></div>';
+    leftCol += '<div class="card"><div class="card-head"><h3>\u56E2\u961F\u8BA8\u8BBA\u4E0E\u5B9E\u65F6\u63D2\u8BDD</h3><span class="muted">\u968F\u65F6\u53EF\u5411\u5168\u961F\u53D1\u8BDD\uFF08\u8FD0\u884C\u4E2D\u6210\u5458\u5373\u65F6\u6536\u5230\uFF09</span></div>' +
+      (!isTerminal
+        ? '<div class="row" style="margin-bottom:10px"><input id="in-team-steer" value="' + esc(state.teamSteerDraft || "") + '" placeholder="\u5411\u6B63\u5728\u5DE5\u4F5C\u7684\u56E2\u961F\u968F\u65F6\u53D1\u9001\u4E34\u65F6\u8981\u6C42\u6216\u7EA0\u6B63\u65B9\u5411\uFF08\u6309 Enter \u53D1\u9001\uFF09..." style="flex:1" />' +
+          '<button type="button" class="primary" id="btn-team-steer">\u53D1\u9001\u7ED9\u5168\u961F</button></div>'
+        : "");
     if (threads.length === 0) {
-      html += '<div class="muted">\u6682\u65E0\u5185\u90E8\u8BA8\u8BBA\u8BB0\u5F55\u3002</div>';
+      leftCol += '<div class="muted">\u6210\u5458\u6B63\u5728\u5404\u81EA\u5DE5\u4F5C\u533A\u72EC\u7ACB\u63A8\u8FDB\uFF0C\u6682\u65E0\u5185\u90E8\u8BA8\u8BBA\u8BB0\u5F55\u3002\u4F60\u53EF\u4EE5\u5728\u4E0A\u65B9\u76F4\u63A5\u7ED9\u5168\u961F\u53D1\u8BDD\u3002</div>';
     }
-    for (const t of threads.slice(-5)) {
+    for (const t of threads.slice(-6)) {
       const msgs = t.messages || [];
       const keyMsgs = msgs.filter(isKeyMsg);
       const routineMsgs = msgs.filter((m) => !isKeyMsg(m));
-      html += '<div class="brief-item"><div class="row between" style="margin-bottom:6px"><strong>' + esc(t.topic || "\u534F\u4F5C\u8BA8\u8BBA") + '</strong><span class="badge">' + esc(t.state) + '</span></div>';
+      const foldOpen = Boolean(state.openFolds[t.threadId]);
+      leftCol += '<div class="brief-item"><div class="row between" style="margin-bottom:6px"><strong>' + esc(t.topic || "\u534F\u4F5C\u8BA8\u8BBA") + '</strong><span class="badge">' + esc(THREAD_CN[t.state] || t.state) + '</span></div>';
       if (keyMsgs.length > 0) {
         for (const m of keyMsgs.slice(-5)) {
           const isWarn = m.stance === "disagree" || m.kind === "bug";
-          html += '<div class="brief-item ' + (isWarn ? "warn" : "key") + '">' +
-            '<div class="brief-meta"><strong>' + esc(m.senderId) + '</strong>' + (m.recipientId ? '<span class="muted">\u2192 ' + esc(m.recipientId) + '</span>' : '') +
-            '<span class="badge ' + (isWarn ? "warn" : "info") + '">' + (isWarn ? "\u5206\u6B67 / \u98CE\u9669" : "\u5173\u952E\u6289\u62E9") + '</span></div>' +
-            '<div>' + esc(m.content) + '</div></div>';
+          leftCol += '<div class="brief-item ' + (isWarn ? "warn" : "key") + '">' +
+            '<div class="brief-meta"><strong>' + esc(fmtActor(m.senderId)) + '</strong>' + (m.recipientId ? '<span class="muted">\u2192 ' + esc(fmtActor(m.recipientId)) + '</span>' : '') +
+            '<span class="badge ' + (isWarn ? "warn" : "info") + '">' + (m.senderId === "human" ? "\u6211\u7684\u6307\u5BFC" : isWarn ? "\u5206\u6B67 / \u98CE\u9669" : "\u5173\u952E\u6289\u62E9") + '</span></div>' +
+            '<div>' + esc(cleanMsg(m.content)) + '</div></div>';
         }
       } else if (routineMsgs.length > 0) {
         const latest = routineMsgs[routineMsgs.length - 1];
-        html += '<div class="muted">\u6700\u8FD1\u540C\u6B65\uFF08' + esc(latest.senderId) + '\uFF09\uFF1A' + esc(String(latest.content || "").slice(0, 110)) + '</div>';
+        leftCol += '<div class="muted">\u6700\u8FD1\u540C\u6B65\uFF08' + esc(fmtActor(latest.senderId)) + '\uFF09\uFF1A' + esc(cleanMsg(latest.content).slice(0, 110)) + '</div>';
       }
       if (routineMsgs.length > 0) {
-        html += '<details class="fold"><summary>\u5C55\u5F00\u5176\u4F59 ' + routineMsgs.length + ' \u6761\u5E38\u89C4\u540C\u6B65\u8BB0\u5F55</summary>' +
-          routineMsgs.slice(-8).map((m) => '<div class="muted" style="padding:3px 0"><strong>' + esc(m.senderId) + '</strong>\uFF1A' + esc(m.content) + '</div>').join("") + '</details>';
+        leftCol += '<details class="fold" data-fold-id="' + esc(t.threadId) + '"' + (foldOpen ? " open" : "") + '><summary>\u5C55\u5F00\u5176\u4F59 ' + routineMsgs.length + ' \u6761\u5E38\u89C4\u540C\u6B65\u8BB0\u5F55</summary>' +
+          routineMsgs.slice(-8).map((m) => '<div class="muted" style="padding:3px 0"><strong>' + esc(fmtActor(m.senderId)) + '</strong>\uFF1A' + esc(cleanMsg(m.content)) + '</div>').join("") + '</details>';
       }
-      html += '<div class="row" style="margin-top:8px"><input data-interject-in="' + esc(t.threadId) + '" placeholder="\u5411\u56E2\u961F\u5B9E\u65F6\u63D2\u8BDD\uFF08\u8FD0\u884C\u4E2D\u7684 Codex \u6210\u5458\u4F1A\u5373\u65F6\u6536\u5230\uFF09..." style="flex:1" />' +
-        '<button type="button" data-interject-btn="' + esc(t.threadId) + '">\u53D1\u9001\u63D2\u8BDD</button></div></div>';
+      leftCol += '<div class="row" style="margin-top:8px"><input data-interject-in="' + esc(t.threadId) + '" value="' + esc(state.interjectDrafts[t.threadId] || "") + '" placeholder="\u56DE\u590D\u8BE5\u8BA8\u8BBA\u4E32..." style="flex:1" />' +
+        '<button type="button" data-interject-btn="' + esc(t.threadId) + '">\u56DE\u590D</button></div></div>';
     }
-    html += '</div>';
+    leftCol += '</div>';
+
+    const activityMap = snap.agentActivity || {};
+    let rightCol = '<div class="card"><div class="card-head"><h3>\u56E2\u961F\u6210\u5458\u4E0E\u5B9E\u65F6\u52A8\u6001</h3><span class="muted">\u5171 ' + (snap.agents?.length || 0) + ' \u4F4D</span></div>';
+    for (const a of snap.agents || []) {
+      const stText = STATE_CN[a.state] || a.state;
+      const stCls = STATE_CLS[a.state] || "";
+      const actor = fmtActor(a.agentId, a.role, a.moduleId);
+      const act = activityMap[a.agentId];
+      const actLine = act?.summary
+        ? '<div class="muted" style="margin-top:4px">' + (a.state === "Working" ? '<span class="pulse-dot"></span>' : '') + esc(act.summary) + ' \xB7 ' + esc(fmtRelTime(act.updatedAt)) + '</div>'
+        : "";
+      rightCol += '<div class="brief-item"><div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong></div>' +
+        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine +
+        (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">\u53EA\u8BFB\u5206\u6790 / \u9A8C\u6536</div>') + '</div>';
+    }
+    rightCol += '</div>';
+
+    html += '<div class="room-cols"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
     el.innerHTML = html;
+    restoreInteractionState(el, savedUi);
   }
 
-  document.getElementById("panel-room")?.addEventListener("click", async (ev) => {
+  const roomPanelEl = document.getElementById("panel-room");
+  roomPanelEl?.addEventListener("input", (ev) => {
+    const t = ev.target;
+    if (!t) return;
+    if (t.id === "in-repo") state.startForm.repo = t.value || "";
+    else if (t.id === "in-goal") state.startForm.goal = t.value || "";
+    else if (t.id === "in-verify") state.startForm.verifyCmd = t.value || "";
+    else if (t.id === "in-team-steer") state.teamSteerDraft = t.value || "";
+    else if (t.hasAttribute?.("data-plan-verify")) state.planVerifyCmd = t.value || "";
+    else if (t.hasAttribute?.("data-interject-in")) state.interjectDrafts[t.getAttribute("data-interject-in")] = t.value || "";
+    else if (t.hasAttribute?.("data-guide")) state.guideDrafts[t.getAttribute("data-guide")] = t.value || "";
+  });
+  roomPanelEl?.addEventListener("toggle", (ev) => {
+    const det = ev.target;
+    if (det?.hasAttribute?.("data-fold-id")) {
+      state.openFolds[det.getAttribute("data-fold-id")] = Boolean(det.open);
+    }
+  }, true);
+  roomPanelEl?.addEventListener("keydown", async (ev) => {
+    if (ev.key === "Enter" && ev.target?.id === "in-team-steer") {
+      ev.preventDefault();
+      document.getElementById("btn-team-steer")?.click();
+    } else if (ev.key === "Enter" && ev.target?.hasAttribute?.("data-interject-in")) {
+      ev.preventDefault();
+      const tid = ev.target.getAttribute("data-interject-in");
+      const btn = roomPanelEl.querySelector('[data-interject-btn="' + tid + '"]');
+      if (btn) btn.click();
+    }
+  });
+  roomPanelEl?.addEventListener("click", async (ev) => {
     const btn = ev.target?.closest?.("button");
     if (!btn) return;
     const runId = state.snapshot?.run?.runId;
-    if (btn.id === "btn-start") {
-      const goal = document.getElementById("in-goal")?.value?.trim();
-      const repo_root = document.getElementById("in-repo")?.value?.trim() || undefined;
+    if (btn.hasAttribute("data-room-use-real")) {
+      const slotId = btn.getAttribute("data-room-use-real");
+      if (slotId && state.config) {
+        const nextModels = { ...(state.config.models || {}), default_slot_id: slotId };
+        const res = await callTool("ai_team_configure", { scope: "global", models: nextModels }, { forceRoom: true });
+        if (res?.ok) setToast("\u5DF2\u5207\u6362\u4E3A\u771F\u5B9E\u6A21\u578B");
+      }
+    } else if (btn.hasAttribute("data-plan-mod")) {
+      const modId = btn.getAttribute("data-plan-mod");
+      const delta = Number(btn.getAttribute("data-plan-d"));
+      const base = state.planModCounts[modId] ?? (state.config?.roles?.module_overrides?.[modId] ?? state.config?.roles?.dev_per_module ?? 1);
+      state.planModCounts[modId] = Math.max(1, Math.min(3, base + delta));
+      renderRoom(true);
+    } else if (btn.id === "btn-goto-cfg") {
+      state.tab = "settings";
+      state.hasExplicitTab = true;
+      render(true);
+    } else if (btn.id === "btn-new-run") {
+      state.showNewRunForm = true;
+      state.confirmAction = null;
+      renderRoom(true);
+    } else if (btn.id === "btn-back-run") {
+      state.showNewRunForm = false;
+      renderRoom(true);
+    } else if (btn.id === "btn-start") {
+      const goal = (state.startForm.goal || document.getElementById("in-goal")?.value || "").trim();
+      const repo_root = (state.startForm.repo || document.getElementById("in-repo")?.value || "").trim() || undefined;
+      const verification_command = (state.startForm.verifyCmd || document.getElementById("in-verify")?.value || "").trim() || undefined;
       if (!goal) return setToast("\u8BF7\u5148\u586B\u5199\u5F00\u53D1\u76EE\u6807");
-      await callTool("ai_team_start", { goal, repo_root, background: true });
-      rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User started AI Team run: " + goal }] });
+      state.showNewRunForm = false;
+      state.confirmAction = null;
+      state.summaryDiff = null;
+      state.planModCounts = {};
+      state.planVerifyCmd = "";
+      const res = await callTool("ai_team_start", { goal, repo_root, verification_command, background: true }, { forceRoom: true });
+      if (res?.ok) {
+        state.startForm.goal = "";
+        rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User started AI Team run: " + goal }] });
+      }
     } else if (btn.id === "btn-refresh") {
-      await callTool("ai_team_status", { run_id: runId });
-    } else if (btn.id === "btn-pause" || btn.id === "btn-resume" || btn.id === "btn-stop") {
-      await callTool("ai_team_control", { run_id: runId, action: btn.id.slice(4) });
-    } else if (btn.id === "btn-deliver") {
-      await callTool("ai_team_deliver", { run_id: runId });
+      await callTool("ai_team_status", { run_id: runId }, { forceRoom: true });
+    } else if (btn.id === "btn-summary-diff") {
+      if (state.summaryDiff) { state.summaryDiff = null; renderRoom(true); return; }
+      const res = await callTool("ai_team_diff", { run_id: runId, revision_id: "summary" });
+      if (res?.ok) { state.summaryDiff = res; renderRoom(true); }
+    } else if (btn.id === "btn-team-steer") {
+      const content = (state.teamSteerDraft || "").trim();
+      if (!content) return;
+      const res = await callTool("ai_team_interject", { run_id: runId, content }, { forceRoom: true });
+      if (res?.ok) {
+        state.teamSteerDraft = "";
+        setToast("\u5DF2\u5411\u5168\u961F\u53D1\u9001\u6307\u5BFC");
+        renderRoom(true);
+      }
+    } else if (btn.id === "btn-pause" || btn.id === "btn-resume") {
+      state.confirmAction = null;
+      await callTool("ai_team_control", { run_id: runId, action: btn.id.slice(4) }, { forceRoom: true });
+    } else if (btn.id === "btn-ask-stop") {
+      state.confirmAction = "stop";
+      renderRoom(true);
+    } else if (btn.id === "btn-ask-deliver") {
+      state.confirmAction = "deliver";
+      renderRoom(true);
+    } else if (btn.id === "btn-cancel-confirm") {
+      state.confirmAction = null;
+      renderRoom(true);
+    } else if (btn.id === "btn-confirm-stop") {
+      state.confirmAction = null;
+      await callTool("ai_team_control", { run_id: runId, action: "stop" }, { forceRoom: true });
+    } else if (btn.id === "btn-confirm-deliver") {
+      state.confirmAction = null;
+      await callTool("ai_team_deliver", { run_id: runId }, { forceRoom: true });
     } else if (btn.hasAttribute("data-decide")) {
       const decision_id = btn.getAttribute("data-decide");
       const option = btn.getAttribute("data-opt");
-      const guidance = document.querySelector('[data-guide="' + decision_id + '"]')?.value || "";
-      await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, background: true });
+      const guidance = (state.guideDrafts[decision_id] || "").trim();
+      const module_overrides = Object.keys(state.planModCounts).length > 0 ? { ...state.planModCounts } : undefined;
+      const verification_command = (state.planVerifyCmd || "").trim() || undefined;
+      const res = await callTool("ai_team_decide", { run_id: runId, decision_id, option, guidance, module_overrides, verification_command, background: true }, { forceRoom: true });
+      if (res?.ok) {
+        delete state.guideDrafts[decision_id];
+        state.planModCounts = {};
+        state.planVerifyCmd = "";
+      }
       rpcNotify("ui/update-model-context", { content: [{ type: "text", text: "User decided " + option + " on " + decision_id }] });
     } else if (btn.hasAttribute("data-interject-btn")) {
       const thread_id = btn.getAttribute("data-interject-btn");
-      const input = document.querySelector('[data-interject-in="' + thread_id + '"]');
-      const content = input?.value?.trim();
+      const content = (state.interjectDrafts[thread_id] || "").trim();
       if (!content) return;
-      await callTool("ai_team_interject", { run_id: runId, thread_id, content });
-      if (input) input.value = "";
+      const res = await callTool("ai_team_interject", { run_id: runId, thread_id, content }, { forceRoom: true });
+      if (res?.ok) {
+        state.interjectDrafts[thread_id] = "";
+        renderRoom(true);
+      }
     } else if (btn.hasAttribute("data-diff")) {
       const rev = btn.getAttribute("data-diff");
-      if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(); return; }
+      if (state.diffs[rev]) { delete state.diffs[rev]; renderRoom(true); return; }
       const res = await callTool("ai_team_diff", { run_id: runId, revision_id: rev });
-      if (res?.diff != null) { state.diffs[rev] = res.diff || "(\u7A7A Diff)"; renderRoom(); }
+      if (res?.diff != null) { state.diffs[rev] = res.diff || "(\u7A7A Diff)"; renderRoom(true); }
     }
   });
 `;
@@ -14099,13 +14827,29 @@ var MCP_APP_SETTINGS_JS = `
       '<button type="button" role="switch" aria-checked="' + (checked ? "true" : "false") + '" class="switch ' + (checked ? "on" : "") + '" data-sw="' + esc(swKey) + '"></button></div>';
   }
 
+  function markDirty() {
+    if (!state.dirty) {
+      state.dirty = true;
+      updateTabBadges();
+    }
+  }
+
   function renderChipPicker(draft, loadoutKey, label) {
     const lo = ensureLoadout(draft, loadoutKey);
     const invPlugins = state.inventory?.plugins || [];
     const invMcps = state.inventory?.mcpServers || [];
     const invSkills = state.inventory?.skills || [];
-    const activeCount = (lo.enabled_plugins?.length || 0) + (lo.mcp_servers?.length || 0) + (lo.skills?.length || 0);
+    const selectedPreview = [
+      ...(lo.enabled_plugins || []).map((id) => invPlugins.find((p) => p.pluginId === id)?.displayName || id),
+      ...(lo.mcp_servers || []),
+      ...(lo.skills || []).map((p) => invSkills.find((s) => s.path === p || s.name === p)?.name || p.split(/[\\/]/).pop()),
+    ];
+    const activeCount = selectedPreview.length;
     const open = Boolean(state.openPickers[loadoutKey]);
+    const previewHtml = !open && activeCount > 0
+      ? '<span class="preview-tags">' + selectedPreview.slice(0, 3).map((x) => '<span class="preview-tag">' + esc(x) + '</span>').join("") +
+        (activeCount > 3 ? '<span class="preview-tag">+' + (activeCount - 3) + '</span>' : '') + '</span>'
+      : '';
 
     const pluginChips = invPlugins.map((p) => {
       const on = (lo.enabled_plugins || []).includes(p.pluginId);
@@ -14129,7 +14873,7 @@ var MCP_APP_SETTINGS_JS = `
     }).join("") || '<span class="muted">\u6682\u672A\u68C0\u6D4B\u5230\u6280\u80FD</span>';
 
     return '<div class="subbox">' +
-      '<button type="button" class="ghost" data-toggle-picker="' + esc(loadoutKey) + '">' + (open ? "\u25BE " : "\u25B8 ") + esc(label) + '\u88C5\u5907\uFF08\u63D2\u4EF6 / MCP / Skills\uFF09' + (activeCount > 0 ? ' <span class="badge ok">\u5DF2\u9009 ' + activeCount + '</span>' : '') + '</button>' +
+      '<button type="button" class="ghost" data-toggle-picker="' + esc(loadoutKey) + '">' + (open ? "\u25BE " : "\u25B8 ") + esc(label) + '\u88C5\u5907\uFF08\u63D2\u4EF6 / MCP / Skills\uFF09' + (activeCount > 0 ? ' <span class="badge ok">\u5DF2\u9009 ' + activeCount + '</span>' : '') + previewHtml + '</button>' +
       (open
         ? '<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">' +
           '<div><div class="muted" style="margin-bottom:5px;font-weight:600">Codex \u63D2\u4EF6</div><div class="row">' + pluginChips + '</div></div>' +
@@ -14138,6 +14882,18 @@ var MCP_APP_SETTINGS_JS = `
           '<label class="field">\u8865\u5145\u8981\u6C42\uFF08\u53EF\u9009\uFF09<textarea data-lo-inst="' + esc(loadoutKey) + '" placeholder="\u8BE5\u89D2\u8272\u6216\u6A21\u5757\u91CD\u70B9\u9075\u5FAA\u7684\u89C4\u8303\u3001\u6280\u672F\u504F\u597D\u6216\u9A8C\u6536\u6807\u51C6">' + esc(lo.custom_instructions || "") + '</textarea></label>' +
           '</div>'
         : '') + '</div>';
+  }
+
+  function findBestRealModel() {
+    const models = (state.models || []).filter((m) => m.runnable && m.platform !== "mock" && m.slot_id !== "default-mock");
+    return models.find((m) => m.platform === "codex_cli") || models.find((m) => m.platform === "deepseek_harness") || models[0] || null;
+  }
+
+  function activePresetId(d) {
+    if (d.roles.qa === 0 && d.roles.reviewer === 1 && d.roles.dev_per_module === 1 && d.policy.isolation_mode === "write_guard") return "lite";
+    if (d.roles.qa === 1 && d.roles.reviewer === 1 && d.roles.dev_per_module === 1 && d.policy.isolation_mode === "write_guard" && !d.models.role_reasoning_effort?.architect) return "standard";
+    if (d.roles.qa >= 1 && d.roles.reviewer >= 1 && d.policy.isolation_mode === "strict_sparse") return "strict";
+    return "custom";
   }
 
   function renderSettings() {
@@ -14150,6 +14906,9 @@ var MCP_APP_SETTINGS_JS = `
     }
 
     const models = (state.models || []).filter((m) => m.runnable);
+    const bestReal = findBestRealModel();
+    const isMock = d.models.default_slot_id === "default-mock";
+    const preset = activePresetId(d);
     const inv = state.inventory || { plugins: [], mcpServers: [], skills: [] };
     const modNames = [...new Set([
       ...Object.keys(d.roles.module_overrides || {}),
@@ -14158,78 +14917,105 @@ var MCP_APP_SETTINGS_JS = `
     ])].sort();
     const apiSlots = (state.globalCfg?.slots || []).filter((s) => s.kind === "openai_compatible");
 
+    const mockBanner = isMock
+      ? '<div class="dirty-bar"><span><strong>\u26A0\uFE0F \u5F53\u524D\u9ED8\u8BA4\u6A21\u578B\u4E3A\u672C\u5730\u6A21\u62DF\u6F14\u793A\uFF08Mock\uFF09</strong> <span class="muted">\u6A21\u62DF\u6A21\u5F0F\u4E0D\u4F1A\u8C03\u7528\u771F\u5B9E\u5927\u6A21\u578B\u5199\u4EE3\u7801\uFF0C\u5EFA\u8BAE\u5207\u6362\u4E3A\u5DF2\u767B\u5F55\u7684\u771F\u5B9E\u6A21\u578B\u3002</span></span>' +
+        (bestReal ? '<button type="button" class="primary" data-use-real-model="' + esc(bestReal.slot_id) + '">\u4E00\u952E\u5207\u5230 ' + esc(bestReal.model_name) + '</button>' : '') + '</div>'
+      : "";
+
+    const dirtyBanner = state.dirty
+      ? '<div class="dirty-bar"><span><strong>\u6709\u672A\u4FDD\u5B58\u7684\u914D\u7F6E\u4FEE\u6539</strong> <span class="muted">\u4FDD\u5B58\u540E\u5C06\u5199\u5165\u5168\u5C40\u9ED8\u8BA4\u914D\u7F6E\uFF08~/.ai_team/config.json\uFF09\uFF0C\u65B0\u4EFB\u52A1\u7ACB\u5373\u751F\u6548</span></span>' +
+        '<div class="row"><button type="button" id="btn-discard-cfg">\u653E\u5F03\u4FEE\u6539</button><button type="button" class="primary" id="btn-save-top">\u7ACB\u5373\u4FDD\u5B58</button></div></div>'
+      : "";
+
+    const fineTuneHtml = !state.fineTuneOpen
+      ? ""
+      : '<div class="card"><div class="card-head"><h3><span class="stage-tag">01</span> \u67B6\u6784\u8BBE\u8BA1</h3><span class="muted">\u5148\u68B3\u7406\u6A21\u5757\u4E0E\u63A5\u53E3\u8FB9\u754C</span></div>' +
+        '<div class="grid3">' +
+        '<label class="field">\u67B6\u6784\u5E08\u4EBA\u6570' + renderStepper("roles.architect", d.roles.architect, 1, 2) + '</label>' +
+        '<label class="field">\u6A21\u578B' + renderModelPicker("role:architect", d.models.role_overrides.architect || "", true) + '</label>' +
+        '<label class="field">\u5206\u6B67\u4E0A\u62A5\u8F6E\u6570' + renderStepper("policy.max_debate_rounds", d.policy.max_debate_rounds, 1, 10) + '</label>' +
+        '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("architect", d.models.role_reasoning_effort.architect) + '</label></div>' +
+        renderChipPicker(d, "architect", "\u67B6\u6784\u5E08") + '</div>' +
+
+        '<div class="card"><div class="card-head"><h3><span class="stage-tag">02</span> \u5E76\u884C\u5F00\u53D1</h3><span class="muted">\u72EC\u7ACB Git Worktree + \u4E8B\u524D/\u4E8B\u540E\u53CC\u91CD\u9632\u8D8A\u754C</span></div>' +
+        '<div class="grid3">' +
+        '<label class="field">\u6BCF\u6A21\u5757\u5F00\u53D1\u4EBA\u6570' + renderStepper("roles.dev_per_module", d.roles.dev_per_module, 1, 3) + '</label>' +
+        '<label class="field">\u6700\u5927\u5E76\u884C\u6210\u5458' + renderStepper("policy.max_concurrent_agents", d.policy.max_concurrent_agents, 1, 8) + '</label>' +
+        '<label class="field">\u5F00\u53D1\u6A21\u578B' + renderModelPicker("role:dev", d.models.role_overrides.dev || "", true) + '</label>' +
+        '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("dev", d.models.role_reasoning_effort.dev) + '</label></div>' +
+        renderChipPicker(d, "dev", "\u901A\u7528\u5F00\u53D1") + '</div>' +
+
+        '<div class="card"><div class="card-head"><h3><span class="stage-tag">03</span> \u6309\u6A21\u5757\u9884\u8BBE\u8986\u76D6\uFF08\u53EF\u9009\uFF09</h3><span class="muted">\u4E5F\u53EF\u5728\u67B6\u6784\u5E08\u63D0\u4EA4\u65B9\u6848\u540E\u76F4\u63A5\u4E8E\u5BA1\u6279\u5361\u5FAE\u8C03\u5404\u6A21\u5757\u4EBA\u6570</span></div>' +
+        modNames.map((mod) => {
+          const cnt = d.roles.module_overrides[mod] ?? d.roles.dev_per_module;
+          return '<div class="brief-item"><div class="row between">' +
+            '<div class="row"><strong class="mono">' + esc(mod) + '</strong>' + renderStepper("mod:" + mod, cnt, 1, 3) + '</div>' +
+            '<button type="button" class="ghost" data-del-mod="' + esc(mod) + '">\u79FB\u9664</button></div>' +
+            renderChipPicker(d, "module:" + mod, "\u6A21\u5757 " + mod) + '</div>';
+        }).join("") +
+        '<div class="row" style="margin-top:8px"><input id="new-mod-id" placeholder="\u6DFB\u52A0\u6A21\u5757\u540D\uFF08\u5982 auth\u3001frontend\u3001billing\uFF09" style="flex:1;min-width:200px" />' +
+        '<button type="button" id="btn-add-mod">+ \u6DFB\u52A0\u6A21\u5757\u8986\u76D6</button></div></div>' +
+
+        '<div class="card"><div class="card-head"><h3><span class="stage-tag">04</span> \u6D4B\u8BD5\u9A8C\u6536\u4E0E\u4FEE\u590D</h3><span class="muted">\u5408\u5165\u540E\u81EA\u52A8\u5524\u9192\u72EC\u7ACB QA</span></div>' +
+        '<div class="grid3">' +
+        '<label class="field">QA \u4EBA\u6570' + renderStepper("roles.qa", d.roles.qa, 0, 3) + '</label>' +
+        '<label class="field">QA \u6A21\u578B' + renderModelPicker("role:qa", d.models.role_overrides.qa || "", true) + '</label>' +
+        '<label class="field">\u4FEE\u590D\u91CD\u8BD5\u4E0A\u9650' + renderStepper("policy.max_fix_retries", d.policy.max_fix_retries, 1, 10) + '</label>' +
+        '</div><div class="grid2" style="margin-top:10px">' +
+        '<label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("qa", d.models.role_reasoning_effort.qa) + '</label>' +
+        '<label class="field">\u7F3A\u9677\u4FEE\u590D\u65B9\u5F0F<div class="pills">' +
+        '<button type="button" class="pill ' + (d.roles.bugfix_mode === "module_owner" ? "on" : "") + '" data-bugfix="module_owner">\u6A21\u5757\u5F00\u53D1\u8005\u4FEE\u590D</button>' +
+        '<button type="button" class="pill ' + (d.roles.bugfix_mode === "leased_specialist" ? "on" : "") + '" data-bugfix="leased_specialist">\u4E13\u9879\u4FEE\u590D\u4EBA\u5458</button></div></label>' +
+        '</div>' + renderChipPicker(d, "qa", "\u6D4B\u8BD5 QA") + '</div>' +
+
+        '<div class="card"><div class="card-head"><h3><span class="stage-tag">05</span> \u4EE3\u7801\u5BA1\u67E5\u4E0E\u6269\u5C55</h3><span class="muted">\u5BA1\u67E5\u5458\u914D\u7F6E\u3001\u81EA\u5B9A\u4E49\u89D2\u8272\u4E0E\u5916\u90E8 API \u69FD\u4F4D</span></div>' +
+        '<div class="grid2">' +
+        '<label class="field">\u5BA1\u67E5\u4EBA\u6570' + renderStepper("roles.reviewer", d.roles.reviewer, 0, 3) + '</label>' +
+        '<label class="field">\u5BA1\u67E5\u6A21\u578B' + renderModelPicker("role:reviewer", d.models.role_overrides.reviewer || "", true) + '</label>' +
+        '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("reviewer", d.models.role_reasoning_effort.reviewer) + '</label></div>' +
+        renderChipPicker(d, "reviewer", "\u4EE3\u7801\u5BA1\u67E5") +
+        '<details class="fold" style="margin-top:12px"' + (state.advOpen ? " open" : "") + '><summary id="sum-adv">\u9AD8\u7EA7\u6269\u5C55\uFF1A\u81EA\u5B9A\u4E49\u89D2\u8272 (' + d.custom_roles.length + ') \u4E0E\u5916\u90E8\u517C\u5BB9 API \u69FD\u4F4D (' + apiSlots.length + ')</summary>' +
+        '<div style="margin-top:10px;display:flex;flex-direction:column;gap:12px">' +
+        '<div>' + d.custom_roles.map((r, i) => '<div class="brief-item row between"><span><strong>' + esc(r.title) + '</strong> <span class="badge">' + esc(r.role_id) + ' \xB7 ' + esc(r.stage) + ' \xD7' + esc(r.count) + '</span></span><button type="button" class="ghost" data-del-role="' + i + '">\u5220\u9664</button></div>').join("") +
+        '<div class="grid3"><input id="cr-id" placeholder="role_id (\u5982 sec_audit)" /><input id="cr-title" placeholder="\u89D2\u8272\u540D\u79F0" /><input id="cr-resp" placeholder="\u6838\u5FC3\u804C\u8D23\u8BF4\u660E" /></div>' +
+        '<div class="row" style="margin-top:6px"><button type="button" id="btn-add-role">+ \u6DFB\u52A0\u81EA\u5B9A\u4E49\u89D2\u8272</button></div></div>' +
+        '<div class="subbox">' + apiSlots.map((s, i) => '<div class="brief-item row between"><span><strong class="mono">' + esc(s.slot_id) + '</strong> <span class="muted">' + esc(s.model) + ' (' + esc(s.api_key_ref) + ')</span></span><button type="button" class="ghost" data-del-api="' + i + '">\u5220\u9664</button></div>').join("") +
+        '<div class="grid2"><input id="api-id" placeholder="\u69FD\u4F4D ID (\u5982 deepseek-api)" /><input id="api-url" placeholder="https://api.deepseek.com/v1" />' +
+        '<input id="api-model" placeholder="\u6A21\u578B\u540D" /><input id="api-key" placeholder="env:DEEPSEEK_API_KEY" /></div>' +
+        '<div class="row" style="margin-top:6px"><button type="button" id="btn-add-api">+ \u6DFB\u52A0\u5916\u90E8\u517C\u5BB9 API</button></div></div>' +
+        '</div></details></div>';
+
     el.innerHTML =
+      mockBanner +
+      dirtyBanner +
       '<div class="card row between" style="padding:12px 16px">' +
-      '<div class="row"><span class="badge info">\u6A21\u578B ' + models.length + '</span><span class="badge">\u63D2\u4EF6 ' + (inv.plugins?.length || 0) + '</span><span class="badge">MCP ' + (inv.mcpServers?.length || 0) + '</span><span class="badge">Skills ' + (inv.skills?.length || 0) + '</span></div>' +
+      '<div class="row"><span class="badge info">\u6A21\u578B ' + models.length + '</span><span class="badge">\u63D2\u4EF6 ' + (inv.plugins?.length || 0) + '</span><span class="badge">MCP ' + (inv.mcpServers?.length || 0) + '</span><span class="badge">Skills ' + (inv.skills?.length || 0) + '</span>' +
+      '<span class="muted">\u5F53\u524D\u7F16\u5236\uFF1A\u67B6\u6784\xD7' + esc(d.roles.architect) + ' \xB7 \u5F00\u53D1\xD7' + esc(d.roles.dev_per_module) + '/\u6A21\u5757 \xB7 QA\xD7' + esc(d.roles.qa) + ' \xB7 \u5BA1\u67E5\xD7' + esc(d.roles.reviewer) + '</span></div>' +
       '<div class="row"><button type="button" id="btn-reload-cfg">\u5237\u65B0</button><button type="button" class="primary" id="btn-save-top">\u4FDD\u5B58\u914D\u7F6E</button></div></div>' +
 
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">01</span> \u67B6\u6784\u8BBE\u8BA1</h3><span class="muted">\u5148\u68B3\u7406\u6A21\u5757\u4E0E\u63A5\u53E3\u8FB9\u754C</span></div>' +
-      '<div class="grid3">' +
-      '<label class="field">\u67B6\u6784\u5E08\u4EBA\u6570' + renderStepper("roles.architect", d.roles.architect, 1, 2) + '</label>' +
-      '<label class="field">\u6A21\u578B' + renderModelPicker("role:architect", d.models.role_overrides.architect || "", true) + '</label>' +
-      '<label class="field">\u5206\u6B67\u4E0A\u62A5\u8F6E\u6570' + renderStepper("policy.max_debate_rounds", d.policy.max_debate_rounds, 1, 10) + '</label>' +
-      '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("architect", d.models.role_reasoning_effort.architect) + '</label></div>' +
-      renderSwitch("policy.require_plan_approval", d.policy.require_plan_approval, "\u65B9\u6848\u5148\u786E\u8BA4\u518D\u5F00\u5DE5", "\u67B6\u6784\u5E08\u62C6\u5206\u6A21\u5757\u540E\u5148\u4EA4\u7ED9\u4F60\u5BA1\u6279\u6216\u6253\u56DE\u91CD\u753B") +
-      renderChipPicker(d, "architect", "\u67B6\u6784\u5E08") + '</div>' +
+      '<div class="card"><div class="card-head"><h3><span class="stage-tag">\u5FEB\u901F\u5F00\u59CB</span> 3 \u79D2\u9009\u62E9\u7F16\u961F\u9884\u8BBE</h3><span class="muted">\u5F00\u7BB1\u5373\u7528\uFF0C\u9009\u5B8C\u5373\u53EF\u5F00\u5DE5\uFF1B\u9700\u8981\u65F6\u518D\u5C55\u5F00\u7CBE\u7EC6\u8C03\u6574</span></div>' +
+      '<div class="preset-grid">' +
+      '<button type="button" class="preset-card ' + (preset === "lite" ? "on" : "") + '" data-preset="lite"><strong>\u26A1 \u8F7B\u91CF\u5FEB\u8DD1\u5C0F\u961F</strong><small>\u67B6\u6784 \xD71 \xB7 \u6BCF\u6A21\u5757\u5F00\u53D1 \xD71 \xB7 \u5BA1\u67E5 \xD71\uFF08\u8DF3\u8FC7\u72EC\u7ACB QA\uFF0C\u9002\u5408\u4E2D\u5C0F\u9700\u6C42\u6700\u5FEB\u4EA4\u4ED8\uFF09</small></button>' +
+      '<button type="button" class="preset-card ' + (preset === "standard" ? "on" : "") + '" data-preset="standard"><strong>\u{1F6E1}\uFE0F \u6807\u51C6\u7814\u53D1\u5C0F\u961F\uFF08\u63A8\u8350\uFF09</strong><small>\u67B6\u6784 \xD71 \xB7 \u6BCF\u6A21\u5757\u5F00\u53D1 \xD71 \xB7 QA \xD71 \xB7 \u5BA1\u67E5 \xD71\uFF08\u9690\u85CF\u5168\u91CF\u6D4B\u8BD5 + \u72EC\u7ACB QA \u95ED\u73AF\uFF09</small></button>' +
+      '<button type="button" class="preset-card ' + (preset === "strict" ? "on" : "") + '" data-preset="strict"><strong>\u{1F512} \u9AD8\u4FDD\u771F\u4E25\u683C\u62A4\u822A</strong><small>\u9AD8\u63A8\u7406\u67B6\u6784/\u5BA1\u67E5 \xB7 \u4E25\u683C\u76EE\u5F55\u9694\u79BB \xB7 \u72EC\u7ACB QA \u9A8C\u6536\uFF08\u9002\u5408\u6838\u5FC3\u6A21\u5757\u91CD\u6784\uFF09</small></button>' +
+      '</div></div>' +
 
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">02</span> \u5E76\u884C\u5F00\u53D1</h3><span class="muted">\u72EC\u7ACB Git Worktree + \u4E8B\u524D/\u4E8B\u540E\u53CC\u91CD\u9632\u8D8A\u754C</span></div>' +
-      '<div class="grid3">' +
-      '<label class="field">\u6BCF\u6A21\u5757\u5F00\u53D1\u4EBA\u6570' + renderStepper("roles.dev_per_module", d.roles.dev_per_module, 1, 3) + '</label>' +
-      '<label class="field">\u6700\u5927\u5E76\u884C\u6210\u5458' + renderStepper("policy.max_concurrent_agents", d.policy.max_concurrent_agents, 1, 8) + '</label>' +
-      '<label class="field">\u5F00\u53D1\u6A21\u578B' + renderModelPicker("role:dev", d.models.role_overrides.dev || "", true) + '</label>' +
-      '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("dev", d.models.role_reasoning_effort.dev) + '</label></div>' +
-      renderSwitch("policy.hide_tests_from_devs", d.policy.hide_tests_from_devs, "\u5F00\u53D1\u65F6\u9690\u85CF\u6D4B\u8BD5\u76EE\u5F55", "\u9632\u6B62\u9762\u5411\u6D4B\u8BD5\u4F5C\u5F0A\uFF0C\u7531\u72EC\u7ACB\u9690\u85CF\u6C99\u7BB1\u7EDF\u4E00\u8DD1\u901A\u9A8C\u6536") +
-      renderChipPicker(d, "dev", "\u901A\u7528\u5F00\u53D1") + '</div>' +
-
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">03</span> \u6309\u6A21\u5757\u7CBE\u7EC6\u5206\u914D</h3><span class="muted">\u4E3A\u7279\u5B9A\u6A21\u5757\u8986\u76D6\u4EBA\u6570\u4E0E\u4E13\u5C5E\u63D2\u4EF6 / MCP / Skills</span></div>' +
-      modNames.map((mod) => {
-        const cnt = d.roles.module_overrides[mod] ?? d.roles.dev_per_module;
-        return '<div class="brief-item"><div class="row between">' +
-          '<div class="row"><strong class="mono">' + esc(mod) + '</strong>' + renderStepper("mod:" + mod, cnt, 1, 3) + '</div>' +
-          '<button type="button" class="ghost" data-del-mod="' + esc(mod) + '">\u79FB\u9664</button></div>' +
-          renderChipPicker(d, "module:" + mod, "\u6A21\u5757 " + mod) + '</div>';
-      }).join("") +
-      '<div class="row" style="margin-top:8px"><input id="new-mod-id" placeholder="\u6DFB\u52A0\u6A21\u5757\u540D\uFF08\u5982 auth\u3001frontend\u3001billing\uFF09" style="flex:1;min-width:200px" />' +
-      '<button type="button" id="btn-add-mod">+ \u6DFB\u52A0\u6A21\u5757\u8986\u76D6</button></div></div>' +
-
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">04</span> \u6D4B\u8BD5\u9A8C\u6536\u4E0E\u4FEE\u590D</h3><span class="muted">\u5408\u5165\u540E\u81EA\u52A8\u5524\u9192\u72EC\u7ACB QA</span></div>' +
-      '<div class="grid3">' +
-      '<label class="field">QA \u4EBA\u6570' + renderStepper("roles.qa", d.roles.qa, 0, 3) + '</label>' +
-      '<label class="field">QA \u6A21\u578B' + renderModelPicker("role:qa", d.models.role_overrides.qa || "", true) + '</label>' +
-      '<label class="field">\u4FEE\u590D\u91CD\u8BD5\u4E0A\u9650' + renderStepper("policy.max_fix_retries", d.policy.max_fix_retries, 1, 10) + '</label>' +
-      '</div><div class="grid2" style="margin-top:10px">' +
-      '<label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("qa", d.models.role_reasoning_effort.qa) + '</label>' +
-      '<label class="field">\u7F3A\u9677\u4FEE\u590D\u65B9\u5F0F<div class="pills">' +
-      '<button type="button" class="pill ' + (d.roles.bugfix_mode === "module_owner" ? "on" : "") + '" data-bugfix="module_owner">\u6A21\u5757\u5F00\u53D1\u8005\u4FEE\u590D</button>' +
-      '<button type="button" class="pill ' + (d.roles.bugfix_mode === "leased_specialist" ? "on" : "") + '" data-bugfix="leased_specialist">\u4E13\u9879\u4FEE\u590D\u4EBA\u5458</button></div></label>' +
-      '</div>' + renderChipPicker(d, "qa", "\u6D4B\u8BD5 QA") + '</div>' +
-
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">05</span> \u4EE3\u7801\u5BA1\u67E5\u4E0E\u4EA4\u4ED8</h3><span class="muted">\u4FDD\u62A4 main \u5206\u652F\uFF0C\u4EBA\u7C7B\u663E\u5F0F\u62CD\u677F\u4EA4\u4ED8</span></div>' +
-      '<div class="grid2">' +
-      '<label class="field">\u5BA1\u67E5\u4EBA\u6570' + renderStepper("roles.reviewer", d.roles.reviewer, 0, 3) + '</label>' +
-      '<label class="field">\u5BA1\u67E5\u6A21\u578B' + renderModelPicker("role:reviewer", d.models.role_overrides.reviewer || "", true) + '</label>' +
-      '</div><div style="margin-top:10px"><label class="field">Codex \u63A8\u7406\u5F3A\u5EA6' + renderEffortPills("reviewer", d.models.role_reasoning_effort.reviewer) + '</label></div>' +
-      renderSwitch("policy.require_delivery_approval", d.policy.require_delivery_approval, "\u5408\u5E76\u4E3B\u5206\u652F\u524D\u5FC5\u987B\u7ECF\u6211\u786E\u8BA4", "\u9A8C\u6536\u901A\u8FC7\u4EC5\u505C\u7559\u5728 team/integration\uFF0C\u7B49\u4F60\u5BA1\u9605 Diff \u540E\u4EA4\u4ED8") +
-      renderChipPicker(d, "reviewer", "\u4EE3\u7801\u5BA1\u67E5") + '</div>' +
-
-      '<div class="card"><div class="card-head"><h3><span class="stage-tag">06</span> \u5168\u5C40\u9ED8\u8BA4\u3001\u9694\u79BB\u7B56\u7565\u4E0E\u6269\u5C55</h3></div>' +
+      '<div class="card"><div class="card-head"><h3>\u6838\u5FC3\u6A21\u578B\u4E0E\u5B89\u5168\u62A4\u680F</h3><span class="muted">\u5168\u5C40\u9ED8\u8BA4\u751F\u6548</span></div>' +
       '<div class="grid3">' +
       '<label class="field">\u5168\u5C40\u9ED8\u8BA4\u6A21\u578B' + renderModelPicker("default", d.models.default_slot_id, false) + '</label>' +
       '<label class="field">\u5355\u6B21\u9884\u7B97\u4E0A\u9650 ($)<input id="p-budget" type="number" min="1" max="500" value="' + esc(d.policy.budget_limit_usd) + '" /></label>' +
       '<label class="field">\u76EE\u5F55\u9694\u79BB\u7B56\u7565<div class="pills">' +
-      '<button type="button" class="pill ' + (d.policy.isolation_mode === "write_guard" ? "on" : "") + '" data-iso="write_guard">write_guard</button>' +
-      '<button type="button" class="pill ' + (d.policy.isolation_mode === "strict_sparse" ? "on" : "") + '" data-iso="strict_sparse">strict_sparse</button></div></label>' +
+      '<button type="button" class="pill ' + (d.policy.isolation_mode === "write_guard" ? "on" : "") + '" data-iso="write_guard" title="\u5168\u91CF\u6E90\u7801\u53EF\u8BFB\uFF0C\u8D8A\u754C\u5199\u5165\u4E8B\u524D\u62E6\u622A\u5E76\u4E8B\u540E\u81EA\u52A8\u56DE\u6EDA">\u6807\u51C6\u9694\u79BB\uFF08\u5168\u91CF\u53EF\u8BFB\uFF09</button>' +
+      '<button type="button" class="pill ' + (d.policy.isolation_mode === "strict_sparse" ? "on" : "") + '" data-iso="strict_sparse" title="\u4EC5\u6302\u8F7D\u5F53\u524D\u6A21\u5757\u76EE\u5F55\uFF0C\u7269\u7406\u9690\u85CF\u5176\u4ED6\u6A21\u5757">\u4E25\u683C\u9694\u79BB\uFF08\u4EC5\u672C\u6A21\u5757\uFF09</button></div></label>' +
       '</div>' +
-      '<details class="fold" style="margin-top:12px"' + (state.advOpen ? " open" : "") + '><summary id="sum-adv">\u9AD8\u7EA7\u6269\u5C55\uFF1A\u81EA\u5B9A\u4E49\u89D2\u8272 (' + d.custom_roles.length + ') \u4E0E\u5916\u90E8\u517C\u5BB9 API \u69FD\u4F4D (' + apiSlots.length + ')</summary>' +
-      '<div style="margin-top:10px;display:flex;flex-direction:column;gap:12px">' +
-      '<div>' + d.custom_roles.map((r, i) => '<div class="brief-item row between"><span><strong>' + esc(r.title) + '</strong> <span class="badge">' + esc(r.role_id) + ' \xB7 ' + esc(r.stage) + ' \xD7' + esc(r.count) + '</span></span><button type="button" class="ghost" data-del-role="' + i + '">\u5220\u9664</button></div>').join("") +
-      '<div class="grid3"><input id="cr-id" placeholder="role_id (\u5982 sec_audit)" /><input id="cr-title" placeholder="\u89D2\u8272\u540D\u79F0" /><input id="cr-resp" placeholder="\u6838\u5FC3\u804C\u8D23\u8BF4\u660E" /></div>' +
-      '<div class="row" style="margin-top:6px"><button type="button" id="btn-add-role">+ \u6DFB\u52A0\u81EA\u5B9A\u4E49\u89D2\u8272</button></div></div>' +
-      '<div class="subbox">' + apiSlots.map((s, i) => '<div class="brief-item row between"><span><strong class="mono">' + esc(s.slot_id) + '</strong> <span class="muted">' + esc(s.model) + ' (' + esc(s.api_key_ref) + ')</span></span><button type="button" class="ghost" data-del-api="' + i + '">\u5220\u9664</button></div>').join("") +
-      '<div class="grid2"><input id="api-id" placeholder="\u69FD\u4F4D ID (\u5982 deepseek-api)" /><input id="api-url" placeholder="https://api.deepseek.com/v1" />' +
-      '<input id="api-model" placeholder="\u6A21\u578B\u540D" /><input id="api-key" placeholder="env:DEEPSEEK_API_KEY" /></div>' +
-      '<div class="row" style="margin-top:6px"><button type="button" id="btn-add-api">+ \u6DFB\u52A0\u5916\u90E8\u517C\u5BB9 API</button></div></div>' +
-      '</div></details></div>' +
+      renderSwitch("policy.require_plan_approval", d.policy.require_plan_approval, "\u65B9\u6848\u5148\u786E\u8BA4\u518D\u5F00\u5DE5", "\u67B6\u6784\u5E08\u62C6\u5206\u6A21\u5757\u540E\u5148\u4EA4\u7ED9\u4F60\u5BA1\u6279\u3001\u8C03\u6574\u5404\u6A21\u5757\u4EBA\u6570\u6216\u6253\u56DE\u91CD\u753B") +
+      renderSwitch("policy.hide_tests_from_devs", d.policy.hide_tests_from_devs, "\u5F00\u53D1\u65F6\u9690\u85CF\u6D4B\u8BD5\u76EE\u5F55", "\u9632\u6B62\u9762\u5411\u6D4B\u8BD5\u4F5C\u5F0A\uFF0C\u7531\u72EC\u7ACB\u9690\u85CF\u6C99\u7BB1\u7EDF\u4E00\u8DD1\u901A\u9A8C\u6536") +
+      renderSwitch("policy.require_delivery_approval", d.policy.require_delivery_approval, "\u5408\u5E76\u4E3B\u5206\u652F\u524D\u5FC5\u987B\u7ECF\u6211\u786E\u8BA4", "\u9A8C\u6536\u901A\u8FC7\u4EC5\u505C\u7559\u5728 team/integration\uFF0C\u7B49\u4F60\u5BA1\u9605\u603B Diff \u540E\u4EA4\u4ED8") + '</div>' +
+
+      '<div class="card row between" style="padding:11px 16px">' +
+      '<div><strong>\u7CBE\u7EC6\u7F16\u6392\u3001\u63A8\u7406\u5F3A\u5EA6\u4E0E\u89D2\u8272\u88C5\u5907</strong> <span class="muted">\uFF08\u5206\u89D2\u8272\u6A21\u578B\u3001\u6309\u6A21\u5757\u8986\u76D6\u3001\u63D2\u4EF6 / MCP / Skills\u3001\u81EA\u5B9A\u4E49\u89D2\u8272\u4E0E\u5916\u90E8 API\uFF09</span></div>' +
+      '<button type="button" id="btn-toggle-finetune">' + (state.fineTuneOpen ? "\u25BE \u6536\u8D77\u7CBE\u7EC6\u914D\u7F6E" : "\u25B8 \u5C55\u5F00\u7CBE\u7EC6\u914D\u7F6E") + '</button></div>' +
+      fineTuneHtml +
 
       '<div class="row" style="justify-content:flex-end"><button type="button" class="primary" id="btn-save-cfg">\u4FDD\u5B58\u5168\u90E8\u914D\u7F6E</button></div>';
   }
@@ -14250,6 +15036,14 @@ var MCP_APP_SETTINGS_JS = `
       renderSettings();
       const inp = document.querySelector("[data-msearch]");
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      return;
+    }
+    if (ev.target?.id === "p-budget" || ev.target?.matches?.("[data-lo-inst]")) {
+      const d = getDraft();
+      if (d) {
+        syncDraftText(d);
+        markDirty();
+      }
     }
   });
   settingsPanelEl?.addEventListener("click", async (ev) => {
@@ -14260,7 +15054,38 @@ var MCP_APP_SETTINGS_JS = `
     if (!d) return;
     const apiSlots = (state.globalCfg?.slots || []).filter((s) => s.kind === "openai_compatible");
 
-    if (btn.hasAttribute("data-mopen")) {
+    if (btn.id === "btn-toggle-finetune") {
+      syncDraftText(d);
+      state.fineTuneOpen = !state.fineTuneOpen;
+      renderSettings();
+    } else if (btn.hasAttribute("data-use-real-model")) {
+      const slotId = btn.getAttribute("data-use-real-model");
+      if (slotId) {
+        d.models.default_slot_id = slotId;
+        const res = await callTool("ai_team_configure", { scope: "global", models: d.models });
+        if (res?.ok) { state.draft = null; state.dirty = false; updateTabBadges(); setToast("\u5DF2\u5207\u6362\u4E3A\u771F\u5B9E\u6A21\u578B"); renderSettings(); }
+      }
+    } else if (btn.hasAttribute("data-preset")) {
+      const p = btn.getAttribute("data-preset");
+      if (p === "lite") {
+        d.roles.architect = 1; d.roles.dev_per_module = 1; d.roles.qa = 0; d.roles.reviewer = 1;
+        d.policy.isolation_mode = "write_guard"; d.policy.max_concurrent_agents = 3;
+        delete d.models.role_reasoning_effort.architect; delete d.models.role_reasoning_effort.reviewer;
+      } else if (p === "standard") {
+        d.roles.architect = 1; d.roles.dev_per_module = 1; d.roles.qa = 1; d.roles.reviewer = 1;
+        d.policy.isolation_mode = "write_guard"; d.policy.hide_tests_from_devs = true;
+        d.policy.require_plan_approval = true; d.policy.require_delivery_approval = true;
+        delete d.models.role_reasoning_effort.architect; delete d.models.role_reasoning_effort.reviewer;
+      } else if (p === "strict") {
+        d.roles.architect = 1; d.roles.dev_per_module = 1; d.roles.qa = 1; d.roles.reviewer = 1;
+        d.policy.isolation_mode = "strict_sparse"; d.policy.hide_tests_from_devs = true;
+        d.policy.require_plan_approval = true; d.policy.require_delivery_approval = true;
+        d.models.role_reasoning_effort.architect = "high";
+        d.models.role_reasoning_effort.reviewer = "high";
+      }
+      markDirty();
+      renderSettings();
+    } else if (btn.hasAttribute("data-mopen")) {
       ev.stopPropagation();
       syncDraftText(d);
       const id = btn.getAttribute("data-mopen");
@@ -14278,6 +15103,7 @@ var MCP_APP_SETTINGS_JS = `
         else delete d.models.role_overrides[rk];
       }
       state.openModelMenu = null;
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-step")) {
       syncDraftText(d);
@@ -14295,21 +15121,25 @@ var MCP_APP_SETTINGS_JS = `
         const m = key.slice(4);
         d.roles.module_overrides[m] = Math.max(min, Math.min(max, Number(d.roles.module_overrides[m] ?? d.roles.dev_per_module) + delta));
       }
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-effort")) {
       const rk = btn.getAttribute("data-effort");
       const val = btn.getAttribute("data-eval") || "";
       if (val) d.models.role_reasoning_effort[rk] = val;
       else delete d.models.role_reasoning_effort[rk];
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-sw")) {
       const k = btn.getAttribute("data-sw");
-      if (k?.startsWith("policy.")) { d.policy[k.slice(7)] = !d.policy[k.slice(7)]; renderSettings(); }
+      if (k?.startsWith("policy.")) { d.policy[k.slice(7)] = !d.policy[k.slice(7)]; markDirty(); renderSettings(); }
     } else if (btn.hasAttribute("data-bugfix")) {
       d.roles.bugfix_mode = btn.getAttribute("data-bugfix");
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-iso")) {
       d.policy.isolation_mode = btn.getAttribute("data-iso");
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-toggle-picker")) {
       syncDraftText(d);
@@ -14326,6 +15156,7 @@ var MCP_APP_SETTINGS_JS = `
       const arr = [...(lo[field] || [])];
       const has = arr.includes(val) || (alt && arr.includes(alt));
       lo[field] = has ? arr.filter((x) => x !== val && x !== alt) : [...arr, val];
+      markDirty();
       renderSettings();
     } else if (btn.id === "btn-add-mod") {
       syncDraftText(d);
@@ -14334,11 +15165,13 @@ var MCP_APP_SETTINGS_JS = `
       d.roles.module_overrides[mod] = d.roles.dev_per_module || 1;
       ensureLoadout(d, "module:" + mod);
       state.openPickers["module:" + mod] = true;
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-del-mod")) {
       const mod = btn.getAttribute("data-del-mod");
       delete d.roles.module_overrides[mod];
       delete d.role_loadouts["module:" + mod];
+      markDirty();
       renderSettings();
     } else if (btn.id === "btn-add-role") {
       syncDraftText(d);
@@ -14348,10 +15181,12 @@ var MCP_APP_SETTINGS_JS = `
       if (!role_id || !title || !responsibility) return setToast("\u8BF7\u586B\u5168\u81EA\u5B9A\u4E49\u89D2\u8272\u4FE1\u606F");
       d.custom_roles.push({ role_id, title, stage: "review", count: 1, responsibility, write_scope: [], loadout: {} });
       state.advOpen = true;
+      markDirty();
       renderSettings();
     } else if (btn.hasAttribute("data-del-role")) {
       const idx = Number(btn.getAttribute("data-del-role"));
       d.custom_roles = d.custom_roles.filter((_, i) => i !== idx);
+      markDirty();
       renderSettings();
     } else if (btn.id === "btn-add-api") {
       const slot_id = document.getElementById("api-id")?.value?.trim();
@@ -14366,6 +15201,12 @@ var MCP_APP_SETTINGS_JS = `
       const idx = Number(btn.getAttribute("data-del-api"));
       await callTool("ai_team_configure", { scope: "global", custom_api_slots: apiSlots.filter((_, i) => i !== idx) });
       await callTool("ai_team_list_models", {});
+    } else if (btn.id === "btn-discard-cfg") {
+      state.draft = null;
+      state.dirty = false;
+      updateTabBadges();
+      setToast("\u5DF2\u653E\u5F03\u672A\u4FDD\u5B58\u66F4\u6539");
+      renderSettings();
     } else if (btn.id === "btn-save-cfg" || btn.id === "btn-save-top") {
       syncDraftText(d);
       const res = await callTool("ai_team_configure", {
@@ -14376,9 +15217,17 @@ var MCP_APP_SETTINGS_JS = `
         role_loadouts: d.role_loadouts,
         custom_roles: d.custom_roles,
       });
-      if (res?.ok) { state.draft = null; setToast("\u5DF2\u4FDD\u5B58\u914D\u7F6E"); }
+      if (res?.ok) {
+        state.draft = null;
+        state.dirty = false;
+        updateTabBadges();
+        setToast("\u5DF2\u4FDD\u5B58\u914D\u7F6E");
+        renderSettings();
+      }
     } else if (btn.id === "btn-reload-cfg") {
       state.draft = null;
+      state.dirty = false;
+      updateTabBadges();
       await Promise.all([callTool("ai_team_list_models", {}), callTool("ai_team_get_config", {}), callTool("ai_team_inventory", {})]);
     }
   });
@@ -14394,21 +15243,42 @@ var MCP_APP_CLIENT_JS = `
   let useHttpBridge = !isEmbeddedFrame;
   let state = {
     tab: urlTab === "room" || urlTab === "inv" ? urlTab : "settings",
+    hasExplicitTab: Boolean(urlTab === "room" || urlTab === "inv" || urlTab === "settings"),
+    autoSwitchedOnce: false,
     snapshot: null,
     models: [],
     config: null,
     globalCfg: null,
     draft: null,
+    dirty: false,
     openPickers: {},
     openModelMenu: null,
     modelSearch: "",
+    fineTuneOpen: false,
     advOpen: false,
     inventory: null,
     diffs: {},
+    summaryDiff: null,
+    interjectDrafts: {},
+    teamSteerDraft: "",
+    guideDrafts: {},
+    planModCounts: {},
+    planVerifyCmd: "",
+    startForm: { repo: "", goal: "", verifyCmd: "" },
+    openFolds: {},
+    confirmAction: null,
+    showNewRunForm: false,
+    lastRoomSig: "",
   };
 
   document.addEventListener("click", (ev) => {
     if (state.openModelMenu && !ev.target?.closest?.("[data-msel-box]")) {
+      state.openModelMenu = null;
+      if (state.tab === "settings") renderSettings();
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.openModelMenu) {
       state.openModelMenu = null;
       if (state.tab === "settings") renderSettings();
     }
@@ -14458,8 +15328,9 @@ var MCP_APP_CLIENT_JS = `
     return resp.json();
   }
 
-  async function callTool(name, args) {
-    setToast("\u540C\u6B65\u4E2D...");
+  async function callTool(name, args, opts) {
+    const silent = Boolean(opts && opts.silent);
+    if (!silent) setToast("\u540C\u6B65\u4E2D...");
     try {
       let res;
       if (useHttpBridge) {
@@ -14473,28 +15344,37 @@ var MCP_APP_CLIENT_JS = `
         }
       }
       const sc = res?.structuredContent;
-      if (sc) applyStructured(sc);
+      if (sc) applyStructured(sc, opts);
       if (res?.isError) setToast("\u9519\u8BEF: " + (sc?.error || "\u8C03\u7528\u5931\u8D25"));
-      else setToast("\u5DF2\u66F4\u65B0");
+      else if (!silent) setToast("\u5DF2\u66F4\u65B0");
       return sc || res;
     } catch (err) {
-      setToast("\u9519\u8BEF: " + (err?.message || String(err)));
+      if (!silent) setToast("\u9519\u8BEF: " + (err?.message || String(err)));
       return null;
     }
   }
 
-  function applyStructured(sc) {
-    if (sc.snapshot !== undefined) state.snapshot = sc.snapshot;
+  function applyStructured(sc, opts) {
+    if (sc.snapshot !== undefined) {
+      state.snapshot = sc.snapshot;
+      if (sc.snapshot?.run && !state.hasExplicitTab && !state.autoSwitchedOnce) {
+        const st = sc.snapshot.run.status;
+        if (st === "running" || st === "awaiting_plan" || st === "awaiting_delivery" || (sc.snapshot.openDecisions?.length || 0) > 0) {
+          state.tab = "room";
+          state.autoSwitchedOnce = true;
+        }
+      }
+    }
     if (Array.isArray(sc.entries)) state.models = sc.entries;
     if (sc.effective_profile) {
       state.config = sc.effective_profile;
-      state.draft = null;
+      if (!state.dirty) state.draft = null;
     }
     if (sc.global) state.globalCfg = sc.global;
     if (Array.isArray(sc.skills) || Array.isArray(sc.mcpServers) || Array.isArray(sc.plugins)) {
       state.inventory = sc;
     }
-    render();
+    render(Boolean(opts && opts.forceRoom));
   }
 
   function esc(s) {
@@ -14503,6 +15383,31 @@ var MCP_APP_CLIENT_JS = `
   function setToast(txt) {
     const el = document.getElementById("toast");
     if (el) el.textContent = txt;
+  }
+  function updateTabBadges() {
+    const sb = document.getElementById("badge-settings");
+    if (sb) {
+      sb.className = state.dirty ? "tab-badge dot-only" : "tab-badge hidden";
+      sb.textContent = "";
+    }
+    const rb = document.getElementById("badge-room");
+    if (!rb) return;
+    const snap = state.snapshot;
+    const run = snap?.run;
+    const decCount = snap?.openDecisions?.length || 0;
+    if (decCount > 0) {
+      rb.className = "tab-badge warn";
+      rb.textContent = "\u5F85\u62CD\u677F " + decCount;
+    } else if (run?.status === "awaiting_delivery") {
+      rb.className = "tab-badge ok";
+      rb.textContent = "\u5F85\u4EA4\u4ED8";
+    } else if (run && (run.status === "running" || run.status === "bootstrapping" || run.status === "awaiting_plan")) {
+      rb.className = "tab-badge";
+      rb.textContent = "\u8FDB\u884C\u4E2D";
+    } else {
+      rb.className = "tab-badge hidden";
+      rb.textContent = "";
+    }
   }
 
 ${MCP_APP_ROOM_JS}
@@ -14526,12 +15431,13 @@ ${MCP_APP_SETTINGS_JS}
       '</div>';
   }
 
-  function render() {
+  function render(forceRoom) {
+    updateTabBadges();
     for (const t of ["settings", "room", "inv"]) {
       document.getElementById("panel-" + t)?.classList.toggle("hidden", state.tab !== t);
       document.querySelector('[data-tab="' + t + '"]')?.classList.toggle("active", state.tab === t);
     }
-    if (state.tab === "room") renderRoom();
+    if (state.tab === "room") renderRoom(Boolean(forceRoom));
     if (state.tab === "settings") renderSettings();
     if (state.tab === "inv") renderInventory();
   }
@@ -14539,7 +15445,8 @@ ${MCP_APP_SETTINGS_JS}
   document.querySelectorAll("[data-tab]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.tab = btn.getAttribute("data-tab") || "settings";
-      render();
+      state.hasExplicitTab = true;
+      render(true);
       if (state.tab === "settings") {
         await Promise.all([callTool("ai_team_list_models", {}), callTool("ai_team_get_config", {}), callTool("ai_team_inventory", {})]);
       } else if (state.tab === "inv") {
@@ -14554,7 +15461,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.0.0" },
+          appInfo: { name: "harness-team-room", version: "2.1.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -14572,7 +15479,7 @@ ${MCP_APP_SETTINGS_JS}
     setInterval(() => {
       const st = state.snapshot?.run?.status;
       if (state.tab === "room" && st && st !== "delivered" && st !== "stopped" && st !== "failed") {
-        void callTool("ai_team_status", { run_id: state.snapshot.run.runId });
+        void callTool("ai_team_status", { run_id: state.snapshot.run.runId }, { silent: true });
       }
     }, 3000);
   })();
@@ -14639,7 +15546,7 @@ body {
   color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
-.shell { max-width: 920px; margin: 0 auto; padding: 14px 20px 36px; }
+.shell { max-width: 1040px; margin: 0 auto; padding: 14px 20px 44px; }
 .topbar {
   position: sticky; top: 0; z-index: 30;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
@@ -14663,9 +15570,17 @@ body {
 .tab {
   border: none; background: transparent; color: var(--muted);
   padding: 6px 13px; border-radius: 7px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
   transition: background 0.15s ease, color 0.15s ease;
 }
 .tab.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.tab-badge {
+  font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); line-height: 1.4;
+}
+.tab-badge.warn { background: var(--warn-bg); color: var(--warn); }
+.tab-badge.ok { background: var(--ok-bg); color: var(--ok); }
+.tab-badge.dot-only { width: 7px; height: 7px; padding: 0; background: var(--warn); }
 .card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; box-shadow: var(--shadow-sm);
@@ -14806,9 +15721,58 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--text);
 }
 .diff {
-  margin-top: 8px; padding: 10px; border-radius: 9px; background: var(--bg);
+  margin-top: 8px; padding: 8px 0; border-radius: 9px; background: var(--bg);
   border: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px;
-  white-space: pre-wrap; max-height: 280px; overflow: auto;
+  max-height: 320px; overflow: auto; line-height: 1.48;
+}
+.diff-line { padding: 0 10px; white-space: pre; min-width: max-content; }
+.diff-line.add { background: var(--ok-bg); color: var(--ok); }
+.diff-line.del { background: var(--danger-bg); color: var(--danger); }
+.diff-line.hunk { background: var(--info-bg); color: var(--info); font-weight: 600; }
+.diff-line.meta { color: var(--muted); font-weight: 600; }
+.room-cols { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.85fr); gap: 14px; align-items: start; }
+@media (max-width: 780px) { .room-cols { grid-template-columns: 1fr; } .stages-bar { grid-template-columns: repeat(2, 1fr); } }
+.flow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.flow-step {
+  padding: 12px 13px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface);
+}
+.flow-step strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.dirty-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; margin-bottom: 14px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-bg);
+}
+.confirm-bar {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-bg);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+.scope-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; margin: 2px 4px 2px 0;
+  background: var(--surface-2); font-family: var(--mono); font-size: 11px; color: var(--text);
+}
+.preview-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.preview-tag {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.preset-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong);
+  background: var(--bg); text-align: left; width: 100%;
+}
+.preset-card:hover { border-color: var(--accent); background: var(--surface-2); }
+.preset-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.preset-card strong { font-size: 13px; color: var(--text); }
+.preset-card small { font-size: 11.5px; color: var(--muted); font-weight: 400; line-height: 1.4; }
+.pulse-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--ok); margin-right: 5px; vertical-align: middle;
+}
+.pr-card {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok-bg) 35%, var(--surface));
 }
 details.fold summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; padding: 4px 0; }
 `;
@@ -14834,10 +15798,10 @@ function renderCodexLiveRoomHtml() {
         </div>
       </div>
       <div class="row">
-        <span id="toast" class="toast"></span>
+        <span id="toast" class="toast" role="status" aria-live="polite"></span>
         <nav class="seg-tabs" role="tablist">
-          <button class="tab active" data-tab="settings">\u56E2\u961F\u4E0E\u6A21\u5757\u914D\u7F6E</button>
-          <button class="tab" data-tab="room">\u534F\u4F5C\u7B80\u62A5</button>
+          <button class="tab active" data-tab="settings">\u56E2\u961F\u4E0E\u6A21\u5757\u914D\u7F6E<span id="badge-settings" class="tab-badge hidden"></span></button>
+          <button class="tab" data-tab="room">\u534F\u4F5C\u7B80\u62A5<span id="badge-room" class="tab-badge hidden"></span></button>
           <button class="tab" data-tab="inv">\u63D2\u4EF6\u4E0E\u6280\u80FD</button>
         </nav>
       </div>
@@ -14943,6 +15907,17 @@ var PLUMBING_TOOLS = /* @__PURE__ */ new Set([
   "list_threads",
   "mark_read"
 ]);
+var TOOL_NARRATION = {
+  propose_plan: (a) => `\u{1F4D0} ${a} \u5DF2\u63D0\u4EA4\u6A21\u5757\u62C6\u5206\u4E0E\u63A5\u53E3\u65B9\u6848`,
+  run_verification: (a) => `\u{1F9EA} ${a} \u6B63\u5728\u9690\u85CF\u5168\u91CF\u73AF\u5883\u4E2D\u8FD0\u884C\u9A8C\u8BC1\u6D4B\u8BD5`,
+  submit_work: (a) => `\u{1F4E6} ${a} \u5DF2\u63D0\u4EA4\u6539\u52A8\uFF0C\u8FDB\u5165\u8D8A\u754C\u68C0\u67E5\u4E0E\u5BA1\u67E5\u6D41\u7A0B`,
+  request_review: (a) => `\u{1F50E} ${a} \u5DF2\u53D1\u8D77\u4EE3\u7801\u5BA1\u67E5\u8BF7\u6C42`,
+  submit_review: (a) => `\u{1F4DD} ${a} \u5DF2\u63D0\u4EA4\u4EE3\u7801\u5BA1\u67E5\u7ED3\u8BBA`,
+  signoff_qa: (a) => `\u2705 ${a} \u5DF2\u63D0\u4EA4 QA \u9A8C\u6536\u7B7E\u5B57`,
+  report_bug: (a) => `\u{1F50D} ${a} \u53D1\u73B0\u95EE\u9898\uFF0C\u5DF2\u63D0\u4EA4\u7F3A\u9677\u5355\u5F85\u4FEE\u590D`,
+  propose_contract_change: (a) => `\u{1F4CB} ${a} \u63D0\u51FA\u4E86\u8DE8\u6A21\u5757\u63A5\u53E3\u53D8\u66F4\u5EFA\u8BAE`,
+  escalate_to_human: (a) => `\u{1F514} ${a} \u9047\u5230\u5173\u952E\u5206\u6B67\u6216\u963B\u585E\uFF0C\u6B63\u5728\u4E0A\u62A5\u7ED9\u4F60\u62CD\u677F`
+};
 function cleanSnippet(raw, maxLen) {
   const cleaned = raw.replace(/```[\s\S]*?```/g, "[\u4EE3\u7801\u7247\u6BB5]").replace(/[#*`>_]+/g, " ").replace(/\s+/g, " ").trim();
   if (cleaned.length <= maxLen) return cleaned;
@@ -14975,17 +15950,17 @@ var RunProgressNarrator = class {
     if (ev.type === "agent_event" && ev.event) {
       const summary = ev.event.summary.replace(/\s+/g, " ").trim();
       if (!summary) return out;
+      const actor = ev.agentId ? formatAgentLabel(ev.agentId) : "\u6210\u5458";
       if (summary.includes("GUARD DECLINED")) {
-        push(`\u{1F6E1}\uFE0F \u62A4\u680F\u5DF2\u62E6\u622A\u8D8A\u754C\u64CD\u4F5C\uFF08${ev.agentId ?? "\u6210\u5458"}\uFF09\uFF1A${cleanSnippet(summary.replace(/\[.*?\]\s*/, ""), 100)}`);
+        push(`\u{1F6E1}\uFE0F \u62A4\u680F\u5DF2\u62E6\u622A\u8D8A\u754C\u64CD\u4F5C\uFF08${actor}\uFF09\uFF1A${cleanSnippet(summary.replace(/\[.*?\]\s*/, ""), 100)}`);
       } else if (ev.event.kind === "error") {
-        push(`\u26A0\uFE0F ${ev.agentId ?? "\u6210\u5458"} \u9047\u5230\u5F02\u5E38\uFF1A${cleanSnippet(summary, 110)}`);
+        push(`\u26A0\uFE0F ${actor} \u9047\u5230\u5F02\u5E38\uFF1A${cleanSnippet(summary, 110)}`);
       } else if (ev.event.kind === "tool_call") {
         const tool = String(ev.event.data.tool ?? "");
-        const shortTool = tool.replace(/^mcp__[^_]+__/, "");
+        const shortTool = tool.replace(/^mcp__.+?__/, "");
         if (!shortTool || PLUMBING_TOOLS.has(shortTool)) return out;
-        if (shortTool === "propose_plan") push(`\u{1F4D0} ${ev.agentId ?? "\u67B6\u6784\u5E08"} \u5DF2\u63D0\u4EA4\u6A21\u5757\u62C6\u5206\u4E0E\u63A5\u53E3\u65B9\u6848`);
-        else if (shortTool === "submit_for_verification") push(`\u{1F9EA} ${ev.agentId ?? "\u5F00\u53D1"} \u5DF2\u63D0\u4EA4\u6539\u52A8\uFF0C\u8FDB\u5165\u9690\u85CF\u5168\u91CF\u6D4B\u8BD5`);
-        else if (shortTool === "report_bug") push(`\u{1F50D} ${ev.agentId ?? "QA"} \u53D1\u73B0\u95EE\u9898\uFF0C\u5DF2\u63D0\u4EA4\u7F3A\u9677\u5355\u5F85\u4FEE\u590D`);
+        const formatter = TOOL_NARRATION[shortTool];
+        if (formatter) push(formatter(actor));
       }
       return out;
     }
@@ -14997,12 +15972,14 @@ var RunProgressNarrator = class {
         for (const m of th.messages) {
           if (this.seenMsgIds.has(m.msgId)) continue;
           this.seenMsgIds.add(m.msgId);
-          const to = m.recipientId ? ` \u2192 ${m.recipientId}` : "";
+          const from = formatAgentLabel(m.senderId);
+          const to = m.recipientId ? ` \u2192 ${formatAgentLabel(m.recipientId)}` : "";
+          const cleaned = cleanDiscussionContent(m.content);
           if (isKeyDiscussionMessage(m)) {
-            push(`\u{1F4A1} \u5173\u952E\u8BA8\u8BBA\uFF08${m.senderId}${to}\uFF09\uFF1A${cleanSnippet(m.content, 125)}`);
+            push(`\u{1F4A1} \u5173\u952E\u8BA8\u8BBA\uFF08${from}${to}\uFF09\uFF1A${cleanSnippet(cleaned, 125)}`);
           } else {
             routineCount += 1;
-            lastRoutineActor = `${m.senderId}${to}`;
+            lastRoutineActor = `${from}${to}`;
           }
         }
       }
@@ -15014,7 +15991,8 @@ var RunProgressNarrator = class {
       for (const rev of snap.revisions) {
         if (this.seenRevIds.has(rev.revId)) continue;
         this.seenRevIds.add(rev.revId);
-        const mod = rev.moduleId ? `${rev.moduleId} \u6A21\u5757` : rev.sourceAgentId ?? "\u5F00\u53D1";
+        if (isBaselineRevision(rev)) continue;
+        const mod = rev.moduleId ? `${rev.moduleId} \u6A21\u5757` : formatAgentLabel(rev.sourceAgentId ?? "\u5F00\u53D1");
         const count = rev.filesChanged.length;
         const note = rev.summary ? `\uFF1A${cleanSnippet(rev.summary, 70)}` : "";
         push(`\u2705 ${mod} \u901A\u8FC7\u9690\u85CF\u9A8C\u6536\uFF0C\u5DF2\u5408\u5165\u96C6\u6210\u7248\u672C v${rev.revId}${count > 0 ? `\uFF08\u6539\u52A8 ${count} \u4E2A\u6587\u4EF6\uFF09` : ""}${note}`);
@@ -15022,19 +16000,19 @@ var RunProgressNarrator = class {
       for (const d of snap.openDecisions) {
         if (this.seenDecisionIds.has(d.decisionId)) continue;
         this.seenDecisionIds.add(d.decisionId);
-        push(`\u{1F514} \u9700\u8981\u4F60\u62CD\u677F\uFF1A${cleanSnippet(d.title, 90)}`);
+        push(`\u{1F514} \u9700\u8981\u4F60\u62CD\u677F\uFF1A${cleanSnippet(formatDecisionTitle(d.title), 90)}`);
       }
       for (const a of snap.agents) {
         const prev = this.lastAgentStates.get(a.agentId);
         if (prev === a.state) continue;
         this.lastAgentStates.set(a.agentId, a.state);
-        const roleLabel = ROLE_LABELS[a.role] ?? a.role;
+        const actor = formatAgentLabel(a.agentId, a.role, a.moduleId);
         if (a.state === "Working" && !prev) {
-          push(`\u{1F680} ${roleLabel}\uFF08${a.agentId}\uFF09\u5DF2\u5F00\u59CB\u5DE5\u4F5C`);
+          push(`\u{1F680} ${actor} \u5DF2\u5F00\u59CB\u5DE5\u4F5C`);
         } else if (a.state === "Blocked_Human") {
-          push(`\u23F8\uFE0F ${roleLabel}\uFF08${a.agentId}\uFF09\u5DF2\u6682\u505C\uFF0C\u7B49\u5F85\u4F60\u7684\u51B3\u65AD`);
+          push(`\u23F8\uFE0F ${actor} \u5DF2\u6682\u505C\uFF0C\u7B49\u5F85\u4F60\u7684\u51B3\u65AD`);
         } else if (a.state === "Error") {
-          push(`\u26A0\uFE0F ${roleLabel}\uFF08${a.agentId}\uFF09\u6267\u884C\u53D7\u963B\uFF0C\u6B63\u5728\u5904\u7406`);
+          push(`\u26A0\uFE0F ${actor} \u6267\u884C\u53D7\u963B\uFF0C\u6B63\u5728\u5904\u7406`);
         }
       }
     }
@@ -15082,6 +16060,10 @@ var CODEX_PLUGIN_TOOLS = [
       properties: {
         goal: { type: "string", description: "Clear engineering goal for the AI team." },
         repo_root: { type: "string", description: "Absolute path to target Git repository." },
+        verification_command: {
+          type: "string",
+          description: "Optional project test/build command for hidden Shadow Verification."
+        },
         background: {
           type: "boolean",
           description: "Default false (foreground live streaming with progress updates and native elicitation prompts at human checkpoints). Set true only if user explicitly asks for silent background mode."
@@ -15112,6 +16094,14 @@ var CODEX_PLUGIN_TOOLS = [
         decision_id: { type: "string" },
         option: { type: "string" },
         guidance: { type: "string" },
+        module_overrides: {
+          type: "object",
+          description: 'Optional per-module developer counts to apply when approving plan (e.g. {"auth": 2}).'
+        },
+        verification_command: {
+          type: "string",
+          description: "Optional verification command to set/override when approving plan."
+        },
         background: { type: "boolean" }
       }
     },
@@ -15119,20 +16109,20 @@ var CODEX_PLUGIN_TOOLS = [
   },
   {
     name: "ai_team_interject",
-    description: "Inject human guidance into an active multi-agent discussion thread and wake relevant agents.",
+    description: "Inject human guidance into a discussion thread (or omit thread_id to broadcast and steer all running agents).",
     inputSchema: {
       type: "object",
-      required: ["thread_id", "content"],
+      required: ["content"],
       properties: {
         run_id: { type: "string" },
-        thread_id: { type: "string" },
+        thread_id: { type: "string", description: "Optional thread ID; omit to broadcast to the whole team." },
         content: { type: "string" }
       }
     }
   },
   {
     name: "ai_team_diff",
-    description: "Inspect the exact Git Diff for a merged team/integration revision (e.g. v1, v2).",
+    description: "Inspect Git Diff for a merged revision (e.g. v2) or pass revision_id='summary' for the PR-style net diff from main to team/integration.",
     inputSchema: {
       type: "object",
       required: ["revision_id"],
@@ -15273,7 +16263,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.0.0" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.1.0" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
@@ -15411,13 +16401,17 @@ ${lines.join("\n")}`,
         }
         case "ai_team_get_config": {
           const repoRoot = args.repo_root ? String(args.repo_root) : void 0;
+          const effectiveProfile = this.configStore.loadProfile(repoRoot);
           const structured = {
             ok: true,
             global_path: this.configStore.globalConfigPath,
             global: this.configStore.loadGlobalConfig(),
-            effective_profile: this.configStore.loadProfile(repoRoot)
+            effective_profile: effectiveProfile
           };
-          return { text: JSON.stringify(structured, null, 2), structured };
+          return {
+            text: summarizeConfigProfile(effectiveProfile, this.configStore.globalConfigPath),
+            structured
+          };
         }
         case "ai_team_configure": {
           const res = this.tools.configure(args);
@@ -15425,7 +16419,9 @@ ${lines.join("\n")}`,
           const effectiveProfile = this.configStore.loadProfile(repoRoot);
           const saved = { profile: res.profile, slots: res.slots };
           return {
-            text: `\u5DF2\u66F4\u65B0 AI Team \u914D\u7F6E (scope=${String(res.scope)})\u3002\u9ED8\u8BA4\u6A21\u578B: \`${effectiveProfile.models.default_slot_id}\`\uFF0C\u9694\u79BB\u6A21\u5F0F: \`${effectiveProfile.policy.isolation_mode}\`\u3002`,
+            text: `\u5DF2\u4FDD\u5B58 AI Team \u914D\u7F6E\uFF08${res.scope === "project" ? "\u5F53\u524D\u9879\u76EE" : "\u5168\u5C40\u9ED8\u8BA4"}\uFF09\u3002
+
+${summarizeConfigProfile(effectiveProfile)}`,
             structured: {
               ok: true,
               scope: res.scope,
@@ -15437,11 +16433,8 @@ ${lines.join("\n")}`,
         }
         case "ai_team_inventory": {
           const inv = this.tools.getInventory(args);
-          const plugins = inv.plugins;
-          const skills = inv.skills;
-          const mcpServers = inv.mcpServers;
           return {
-            text: `\u53D1\u73B0 ${plugins.length} \u4E2A Codex \u63D2\u4EF6\u3001${skills.length} \u4E2A Skills \u4E0E ${mcpServers.length} \u4E2A MCP \u670D\u52A1\u3002`,
+            text: summarizeInventory(inv),
             structured: inv
           };
         }
@@ -15453,6 +16446,7 @@ ${lines.join("\n")}`,
           const initialSnap = await this.orchestrator.startRun({
             goal,
             repoRoot: path22.resolve(String(args.repo_root ?? process.cwd())),
+            verificationCommand: typeof args.verification_command === "string" && args.verification_command.trim() ? args.verification_command.trim() : void 0,
             autoDrain: !background,
             runInBackground: background,
             startHttpMcp: true
@@ -15477,12 +16471,16 @@ ${lines.join("\n")}`,
         }
         case "ai_team_decide": {
           const background = args.background === true;
-          emitNarrated(`\u{1F44D} \u6B63\u5728\u5E94\u7528\u4F60\u7684\u88C1\u51B3 (${String(args.option ?? "")}) \u5E76\u5524\u9192\u56E2\u961F...`);
+          const optRaw = String(args.option ?? "");
+          emitNarrated(`\u{1F44D} \u6B63\u5728\u5E94\u7528\u4F60\u7684\u88C1\u51B3\uFF08${formatDecisionOption(optRaw)}\uFF09\u5E76\u5524\u9192\u56E2\u961F...`);
+          const rawModOverrides = typeof args.module_overrides === "object" && args.module_overrides !== null ? args.module_overrides : void 0;
           const initialSnap = await this.orchestrator.resolveDecision({
             runId: args.run_id ? String(args.run_id) : void 0,
             decisionId: String(args.decision_id ?? ""),
-            chosenOption: String(args.option ?? ""),
+            chosenOption: optRaw,
             humanGuidance: args.guidance ? String(args.guidance) : null,
+            moduleOverrides: rawModOverrides,
+            verificationCommand: typeof args.verification_command === "string" ? args.verification_command : null,
             autoDrain: !background
           });
           const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
@@ -15501,11 +16499,35 @@ ${lines.join("\n")}`,
           return { text: summarizeRunSnapshot(snap), structured: { ok: true, snapshot: snap } };
         }
         case "ai_team_diff": {
-          const revNum = Number(String(args.revision_id ?? "").trim().replace(/^v/i, ""));
-          if (!Number.isInteger(revNum) || revNum <= 0) {
-            throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
-          }
+          const rawRev = String(args.revision_id ?? "").trim();
           const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : void 0);
+          if (rawRev === "summary" || rawRev === "all" || rawRev === "delivery") {
+            const sum = await this.orchestrator.getDeliverySummaryDiff(session.runId);
+            const header = `### \u4EA4\u4ED8\u603B\u89C8 Diff\uFF08\`${sum.targetBranch}...${sum.integrationBranch}\` \xB7 ${sum.filesChanged.length} \u4E2A\u6587\u4EF6\uFF0C+${sum.insertions} / -${sum.deletions}\uFF09`;
+            return {
+              text: `${header}
+\`\`\`diff
+${sum.diff || "(\u65E0\u4EE3\u7801\u6587\u672C\u5DEE\u5F02)"}
+\`\`\``,
+              structured: {
+                ok: true,
+                revision_id: "summary",
+                target_branch: sum.targetBranch,
+                integration_branch: sum.integrationBranch,
+                files_changed: sum.filesChanged,
+                insertions: sum.insertions,
+                deletions: sum.deletions,
+                stat: sum.statText,
+                diff: sum.diff
+              }
+            };
+          }
+          const revNum = Number(rawRev.replace(/^v/i, ""));
+          if (!Number.isInteger(revNum) || revNum <= 0) {
+            throw new Error(
+              "`revision_id` must be `summary` or a positive revision number (e.g. `2` or `v2`)"
+            );
+          }
           const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
           return {
             text: `### Revision \`v${revNum}\` Diff
@@ -15543,6 +16565,7 @@ ${summarizeRunSnapshot(snapshot)}`,
 };
 async function runCodexPluginMcpServer(configDir) {
   const store = new LayeredConfigStore(configDir);
+  store.ensureHostDefaultModel("codex_cli");
   let nextClientReqId = 1;
   const pendingClientReqs = /* @__PURE__ */ new Map();
   const requestClient = (method, params, timeoutMs = 3e5) => {

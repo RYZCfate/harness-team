@@ -26,19 +26,34 @@ export {
 export { TeamOrchestrator } from "./orchestrator.js";
 export {
   AGENT_STATE_LABELS,
+  DECISION_OPTION_LABELS,
+  ISOLATION_MODE_LABELS,
   KEY_DECISION_RE,
   ROLE_LABELS,
   RUN_STATUS_LABELS,
+  THREAD_STATE_LABELS,
+  TICKET_STATE_LABELS,
+  cleanDiscussionContent,
+  computeStageIndex,
+  countVerifiedRevisions,
+  formatAgentLabel,
+  formatDecisionOption,
+  formatDecisionTitle,
+  isBaselineRevision,
   isKeyDiscussionMessage,
+  summarizeConfigProfile,
+  summarizeInventory,
   summarizeRunSnapshot,
 } from "./presentation.js";
 export { detectProjectVerificationCommand } from "./verify-detector.js";
 export type { DetectedVerification } from "./verify-detector.js";
 export type {
+  AgentActivityEntry,
   LiveSubscriber,
   LiveUpdateEvent,
   RunSession,
   RunSnapshot,
   StartRunOptions,
   ThreadWithMessages,
+  VerificationInfo,
 } from "./orchestrator.js";

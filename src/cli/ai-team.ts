@@ -208,6 +208,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       // Not yet listening; start a fresh local console below.
     }
     const { CodexPluginMcpServer } = await import("../codex-plugin/index.js");
+    configStore.ensureHostDefaultModel("codex_cli");
     const srv = new CodexPluginMcpServer({ configStore });
     const url = await srv.startLocalConsole(port);
     console.log(`AI Team visual console running at ${url}/?tab=settings`);

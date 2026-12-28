@@ -12,21 +12,42 @@ export const MCP_APP_CLIENT_JS = `
   let useHttpBridge = !isEmbeddedFrame;
   let state = {
     tab: urlTab === "room" || urlTab === "inv" ? urlTab : "settings",
+    hasExplicitTab: Boolean(urlTab === "room" || urlTab === "inv" || urlTab === "settings"),
+    autoSwitchedOnce: false,
     snapshot: null,
     models: [],
     config: null,
     globalCfg: null,
     draft: null,
+    dirty: false,
     openPickers: {},
     openModelMenu: null,
     modelSearch: "",
+    fineTuneOpen: false,
     advOpen: false,
     inventory: null,
     diffs: {},
+    summaryDiff: null,
+    interjectDrafts: {},
+    teamSteerDraft: "",
+    guideDrafts: {},
+    planModCounts: {},
+    planVerifyCmd: "",
+    startForm: { repo: "", goal: "", verifyCmd: "" },
+    openFolds: {},
+    confirmAction: null,
+    showNewRunForm: false,
+    lastRoomSig: "",
   };
 
   document.addEventListener("click", (ev) => {
     if (state.openModelMenu && !ev.target?.closest?.("[data-msel-box]")) {
+      state.openModelMenu = null;
+      if (state.tab === "settings") renderSettings();
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.openModelMenu) {
       state.openModelMenu = null;
       if (state.tab === "settings") renderSettings();
     }
@@ -76,8 +97,9 @@ export const MCP_APP_CLIENT_JS = `
     return resp.json();
   }
 
-  async function callTool(name, args) {
-    setToast("同步中...");
+  async function callTool(name, args, opts) {
+    const silent = Boolean(opts && opts.silent);
+    if (!silent) setToast("同步中...");
     try {
       let res;
       if (useHttpBridge) {
@@ -91,28 +113,37 @@ export const MCP_APP_CLIENT_JS = `
         }
       }
       const sc = res?.structuredContent;
-      if (sc) applyStructured(sc);
+      if (sc) applyStructured(sc, opts);
       if (res?.isError) setToast("错误: " + (sc?.error || "调用失败"));
-      else setToast("已更新");
+      else if (!silent) setToast("已更新");
       return sc || res;
     } catch (err) {
-      setToast("错误: " + (err?.message || String(err)));
+      if (!silent) setToast("错误: " + (err?.message || String(err)));
       return null;
     }
   }
 
-  function applyStructured(sc) {
-    if (sc.snapshot !== undefined) state.snapshot = sc.snapshot;
+  function applyStructured(sc, opts) {
+    if (sc.snapshot !== undefined) {
+      state.snapshot = sc.snapshot;
+      if (sc.snapshot?.run && !state.hasExplicitTab && !state.autoSwitchedOnce) {
+        const st = sc.snapshot.run.status;
+        if (st === "running" || st === "awaiting_plan" || st === "awaiting_delivery" || (sc.snapshot.openDecisions?.length || 0) > 0) {
+          state.tab = "room";
+          state.autoSwitchedOnce = true;
+        }
+      }
+    }
     if (Array.isArray(sc.entries)) state.models = sc.entries;
     if (sc.effective_profile) {
       state.config = sc.effective_profile;
-      state.draft = null;
+      if (!state.dirty) state.draft = null;
     }
     if (sc.global) state.globalCfg = sc.global;
     if (Array.isArray(sc.skills) || Array.isArray(sc.mcpServers) || Array.isArray(sc.plugins)) {
       state.inventory = sc;
     }
-    render();
+    render(Boolean(opts && opts.forceRoom));
   }
 
   function esc(s) {
@@ -121,6 +152,31 @@ export const MCP_APP_CLIENT_JS = `
   function setToast(txt) {
     const el = document.getElementById("toast");
     if (el) el.textContent = txt;
+  }
+  function updateTabBadges() {
+    const sb = document.getElementById("badge-settings");
+    if (sb) {
+      sb.className = state.dirty ? "tab-badge dot-only" : "tab-badge hidden";
+      sb.textContent = "";
+    }
+    const rb = document.getElementById("badge-room");
+    if (!rb) return;
+    const snap = state.snapshot;
+    const run = snap?.run;
+    const decCount = snap?.openDecisions?.length || 0;
+    if (decCount > 0) {
+      rb.className = "tab-badge warn";
+      rb.textContent = "待拍板 " + decCount;
+    } else if (run?.status === "awaiting_delivery") {
+      rb.className = "tab-badge ok";
+      rb.textContent = "待交付";
+    } else if (run && (run.status === "running" || run.status === "bootstrapping" || run.status === "awaiting_plan")) {
+      rb.className = "tab-badge";
+      rb.textContent = "进行中";
+    } else {
+      rb.className = "tab-badge hidden";
+      rb.textContent = "";
+    }
   }
 
 ${MCP_APP_ROOM_JS}
@@ -144,12 +200,13 @@ ${MCP_APP_SETTINGS_JS}
       '</div>';
   }
 
-  function render() {
+  function render(forceRoom) {
+    updateTabBadges();
     for (const t of ["settings", "room", "inv"]) {
       document.getElementById("panel-" + t)?.classList.toggle("hidden", state.tab !== t);
       document.querySelector('[data-tab="' + t + '"]')?.classList.toggle("active", state.tab === t);
     }
-    if (state.tab === "room") renderRoom();
+    if (state.tab === "room") renderRoom(Boolean(forceRoom));
     if (state.tab === "settings") renderSettings();
     if (state.tab === "inv") renderInventory();
   }
@@ -157,7 +214,8 @@ ${MCP_APP_SETTINGS_JS}
   document.querySelectorAll("[data-tab]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.tab = btn.getAttribute("data-tab") || "settings";
-      render();
+      state.hasExplicitTab = true;
+      render(true);
       if (state.tab === "settings") {
         await Promise.all([callTool("ai_team_list_models", {}), callTool("ai_team_get_config", {}), callTool("ai_team_inventory", {})]);
       } else if (state.tab === "inv") {
@@ -172,7 +230,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.0.0" },
+          appInfo: { name: "harness-team-room", version: "2.1.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -190,7 +248,7 @@ ${MCP_APP_SETTINGS_JS}
     setInterval(() => {
       const st = state.snapshot?.run?.status;
       if (state.tab === "room" && st && st !== "delivered" && st !== "stopped" && st !== "failed") {
-        void callTool("ai_team_status", { run_id: state.snapshot.run.runId });
+        void callTool("ai_team_status", { run_id: state.snapshot.run.runId }, { silent: true });
       }
     }, 3000);
   })();

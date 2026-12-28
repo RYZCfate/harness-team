@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { formatAgentLabel } from "../runtime/presentation.js";
+
 export interface AgentView {
   agentId: string;
   role: string;
@@ -10,9 +12,25 @@ export interface AgentView {
   writeScope: string[];
 }
 
+export interface ModuleView {
+  moduleId: string;
+  name: string;
+  writeScope: string[];
+  dependsOn?: string[];
+}
+
+export interface TicketView {
+  ticketId: string;
+  title: string;
+  state: string;
+  assigneeAgentId: string;
+  moduleId: string | null;
+}
+
 export interface MessageView {
   msgId: number;
   senderId: string;
+  recipientId?: string | null;
   kind: string;
   stance: string | null;
   content: string;
@@ -29,6 +47,7 @@ export interface ThreadView {
 
 export interface DecisionView {
   decisionId: string;
+  triggerReason?: string;
   title: string;
   summary: string;
   options: string[];
@@ -37,6 +56,17 @@ export interface DecisionView {
 export interface RevisionView {
   revId: number;
   summary: string;
+  sourceAgentId?: string | null;
+}
+
+export interface DeliverySummaryView {
+  targetBranch: string;
+  integrationBranch: string;
+  filesChanged: string[];
+  insertions: number;
+  deletions: number;
+  statText: string;
+  diff: string;
 }
 
 export interface SnapshotView {
@@ -44,13 +74,19 @@ export interface SnapshotView {
     runId: string;
     goal: string;
     status: string;
+    sourceBranch?: string;
+    integrationBranch?: string;
     totalTokens: number;
     totalCostUsd: number;
   };
+  modules?: ModuleView[];
+  tickets?: TicketView[];
   agents: AgentView[];
   threads: ThreadView[];
   openDecisions: DecisionView[];
   revisions: RevisionView[];
+  verification?: { configured: boolean; command: string | null; detectedFrom: string | null };
+  agentActivity?: Record<string, { summary: string; updatedAt: string }>;
 }
 
 const TOOL_ACTION_LABEL: Record<string, string> = {
@@ -74,13 +110,7 @@ const TOOL_ACTION_LABEL: Record<string, string> = {
 };
 
 export function formatAgentDisplay(agentId: string): string {
-  if (agentId === "human") return "我";
-  if (agentId === "system") return "系统";
-  if (agentId.startsWith("architect")) return "架构师";
-  if (agentId.startsWith("qa")) return "测试";
-  if (agentId.startsWith("reviewer")) return "审查";
-  const devMatch = /^dev-(.+)-\d+$/.exec(agentId);
-  return devMatch?.[1] ? `开发 · ${devMatch[1]}` : agentId;
+  return formatAgentLabel(agentId);
 }
 
 function formatLiveActivity(agentId: string, kind: string, summary: string): string | null {
@@ -101,6 +131,7 @@ export function useLiveRoom(apiBaseUrl: string) {
   const [liveFeed, setLiveFeed] = useState<string[]>([]);
   const [expandedDiffRev, setExpandedDiffRev] = useState<number | null>(null);
   const [diffByRev, setDiffByRev] = useState<Record<number, string>>({});
+  const [summaryDiff, setSummaryDiff] = useState<DeliverySummaryView | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [starting, setStarting] = useState<boolean>(false);
 
@@ -231,9 +262,69 @@ export function useLiveRoom(apiBaseUrl: string) {
     }
   };
 
+  const recoverRun = async (repoRoot: string) => {
+    if (!repoRoot) {
+      setStatusMsg("请先填写项目 Git 目录，再尝试恢复上次未完成任务。");
+      return;
+    }
+    setStarting(true);
+    setStatusMsg("正在检查并恢复未完成任务...");
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/runs/recover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoRoot }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        recovered?: boolean;
+        snapshot?: SnapshotView;
+        error?: string;
+      };
+      if (data.ok && data.recovered && data.snapshot) {
+        setSnapshot(data.snapshot);
+        setStatusMsg("已恢复上次未完成任务，随时可以继续推进。");
+      } else if (data.ok) {
+        setStatusMsg("该仓库当前没有可恢复的未完成任务。");
+      } else {
+        setStatusMsg(`恢复失败：${data.error ?? "未知错误"}`);
+      }
+    } catch (err) {
+      setStatusMsg(`恢复失败：${String(err)}`);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const toggleSummaryDiff = async () => {
+    if (!snapshot) return;
+    if (summaryDiff) {
+      setSummaryDiff(null);
+      return;
+    }
+    try {
+      const res = await fetch(runUrl("/delivery-diff"));
+      const body = (await res.json()) as { ok?: boolean } & Partial<DeliverySummaryView>;
+      if (body.ok) {
+        setSummaryDiff({
+          targetBranch: body.targetBranch ?? snapshot.run.sourceBranch ?? "main",
+          integrationBranch: body.integrationBranch ?? snapshot.run.integrationBranch ?? "team/integration",
+          filesChanged: body.filesChanged ?? [],
+          insertions: body.insertions ?? 0,
+          deletions: body.deletions ?? 0,
+          statText: body.statText ?? "",
+          diff: body.diff ?? "",
+        });
+      }
+    } catch (err) {
+      setStatusMsg(`读取总 Diff 失败：${String(err)}`);
+    }
+  };
+
   const resetView = () => {
     setSnapshot(null);
     setLiveFeed([]);
+    setSummaryDiff(null);
     setStatusMsg("");
   };
 
@@ -242,12 +333,15 @@ export function useLiveRoom(apiBaseUrl: string) {
     liveFeed,
     expandedDiffRev,
     diffByRev,
+    summaryDiff,
     statusMsg,
     starting,
     runUrl,
     postAction,
     toggleDiff,
+    toggleSummaryDiff,
     quickStart,
+    recoverRun,
     resetView,
   };
 }

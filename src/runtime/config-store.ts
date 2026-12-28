@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { discoverPreferredHostSlot } from "../adapters/index.js";
 import {
   ExecutorSlotSchema,
   GlobalConfigFileSchema,
@@ -67,6 +68,21 @@ export class LayeredConfigStore {
       return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
     }
     return GlobalConfigFileSchema.parse({});
+  }
+
+  /**
+   * On first launch (when no global config file has been saved yet), automatically bind
+   * `default_slot_id` to the host's signed-in runnable model so users never run Mock by surprise.
+   */
+  ensureHostDefaultModel(
+    preferredPlatform: "codex_cli" | "deepseek_harness",
+    options?: { readonly homeDir?: string; readonly sourceEnv?: NodeJS.ProcessEnv },
+  ): string | null {
+    if (fs.existsSync(this.globalConfigPath)) return null;
+    const picked = discoverPreferredHostSlot(preferredPlatform, options);
+    if (!picked) return null;
+    this.applyPatch({ models: { default_slot_id: picked.slot_id } }, { scope: "global" });
+    return picked.slot_id;
   }
 
   saveGlobalConfig(cfg: GlobalConfigFile): GlobalConfigFile {

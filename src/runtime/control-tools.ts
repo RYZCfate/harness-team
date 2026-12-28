@@ -111,22 +111,29 @@ export class ControlToolService {
     if (!decisionId || !chosenOption) {
       throw new Error("decision_id and chosen_option are required");
     }
+    const rawMods =
+      typeof args.module_overrides === "object" && args.module_overrides !== null
+        ? (args.module_overrides as Record<string, number>)
+        : undefined;
     return this.orchestrator.resolveDecision({
       runId: typeof args.run_id === "string" ? args.run_id : undefined,
       decisionId,
       chosenOption,
       humanGuidance: typeof args.human_guidance === "string" ? args.human_guidance : null,
+      moduleOverrides: rawMods,
+      verificationCommand:
+        typeof args.verification_command === "string" ? args.verification_command : null,
       autoDrain: args.auto_drain !== false,
     });
   }
 
   async interject(args: Readonly<Record<string, unknown>>): Promise<RunSnapshot> {
-    const threadId = String(args.thread_id ?? "").trim();
+    const threadId = typeof args.thread_id === "string" ? args.thread_id.trim() : "";
     const content = String(args.content ?? "").trim();
-    if (!threadId || !content) throw new Error("thread_id and content are required");
+    if (!content) throw new Error("content is required");
     return this.orchestrator.interjectHuman({
       runId: typeof args.run_id === "string" ? args.run_id : undefined,
-      threadId,
+      threadId: threadId || null,
       content,
       autoDrain: args.auto_drain === true,
     });

@@ -51,6 +51,10 @@ export const CODEX_PLUGIN_TOOLS: readonly CodexMcpToolDef[] = [
       properties: {
         goal: { type: "string", description: "Clear engineering goal for the AI team." },
         repo_root: { type: "string", description: "Absolute path to target Git repository." },
+        verification_command: {
+          type: "string",
+          description: "Optional project test/build command for hidden Shadow Verification.",
+        },
         background: {
           type: "boolean",
           description:
@@ -84,6 +88,14 @@ export const CODEX_PLUGIN_TOOLS: readonly CodexMcpToolDef[] = [
         decision_id: { type: "string" },
         option: { type: "string" },
         guidance: { type: "string" },
+        module_overrides: {
+          type: "object",
+          description: "Optional per-module developer counts to apply when approving plan (e.g. {\"auth\": 2}).",
+        },
+        verification_command: {
+          type: "string",
+          description: "Optional verification command to set/override when approving plan.",
+        },
         background: { type: "boolean" },
       },
     },
@@ -91,20 +103,22 @@ export const CODEX_PLUGIN_TOOLS: readonly CodexMcpToolDef[] = [
   },
   {
     name: "ai_team_interject",
-    description: "Inject human guidance into an active multi-agent discussion thread and wake relevant agents.",
+    description:
+      "Inject human guidance into a discussion thread (or omit thread_id to broadcast and steer all running agents).",
     inputSchema: {
       type: "object",
-      required: ["thread_id", "content"],
+      required: ["content"],
       properties: {
         run_id: { type: "string" },
-        thread_id: { type: "string" },
+        thread_id: { type: "string", description: "Optional thread ID; omit to broadcast to the whole team." },
         content: { type: "string" },
       },
     },
   },
   {
     name: "ai_team_diff",
-    description: "Inspect the exact Git Diff for a merged team/integration revision (e.g. v1, v2).",
+    description:
+      "Inspect Git Diff for a merged revision (e.g. v2) or pass revision_id='summary' for the PR-style net diff from main to team/integration.",
     inputSchema: {
       type: "object",
       required: ["revision_id"],

@@ -4,9 +4,11 @@ export { CrashRecovery } from "./recovery.js";
 export type { CrashRecoveryOptions } from "./recovery.js";
 export {
   deliverToTargetBranch,
+  getIntegrationSummaryDiff,
   getRevisionDiff,
   isWorkingTreeClean,
 } from "./delivery.js";
+export type { IntegrationSummaryDiff } from "./delivery.js";
 export { MergeGate } from "./merge-gate.js";
 export type { BeforeCasHook, MergeGateOptions } from "./merge-gate.js";
 export {

@@ -15,7 +15,11 @@ import {
   ControlToolService,
   LayeredConfigStore,
   TeamOrchestrator,
+  formatDecisionOption,
+  summarizeConfigProfile,
+  summarizeInventory,
   summarizeRunSnapshot,
+  type HostInventory,
   type LiveUpdateEvent,
   type RunSnapshot,
 } from "../runtime/index.js";
@@ -110,7 +114,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.0.0" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.1.0" },
       }) as unknown as Record<string, unknown>;
     }
 
@@ -270,13 +274,17 @@ export class CodexPluginMcpServer {
 
         case "ai_team_get_config": {
           const repoRoot = args.repo_root ? String(args.repo_root) : undefined;
+          const effectiveProfile = this.configStore.loadProfile(repoRoot);
           const structured = {
             ok: true,
             global_path: this.configStore.globalConfigPath,
             global: this.configStore.loadGlobalConfig(),
-            effective_profile: this.configStore.loadProfile(repoRoot),
+            effective_profile: effectiveProfile,
           };
-          return { text: JSON.stringify(structured, null, 2), structured };
+          return {
+            text: summarizeConfigProfile(effectiveProfile, this.configStore.globalConfigPath),
+            structured,
+          };
         }
 
         case "ai_team_configure": {
@@ -285,7 +293,7 @@ export class CodexPluginMcpServer {
           const effectiveProfile = this.configStore.loadProfile(repoRoot);
           const saved = { profile: res.profile, slots: res.slots };
           return {
-            text: `已更新 AI Team 配置 (scope=${String(res.scope)})。默认模型: \`${effectiveProfile.models.default_slot_id}\`，隔离模式: \`${effectiveProfile.policy.isolation_mode}\`。`,
+            text: `已保存 AI Team 配置（${res.scope === "project" ? "当前项目" : "全局默认"}）。\n\n${summarizeConfigProfile(effectiveProfile)}`,
             structured: {
               ok: true,
               scope: res.scope,
@@ -298,11 +306,8 @@ export class CodexPluginMcpServer {
 
         case "ai_team_inventory": {
           const inv = this.tools.getInventory(args);
-          const plugins = inv.plugins as unknown[];
-          const skills = inv.skills as unknown[];
-          const mcpServers = inv.mcpServers as unknown[];
           return {
-            text: `发现 ${plugins.length} 个 Codex 插件、${skills.length} 个 Skills 与 ${mcpServers.length} 个 MCP 服务。`,
+            text: summarizeInventory(inv as unknown as HostInventory),
             structured: inv,
           };
         }
@@ -315,6 +320,10 @@ export class CodexPluginMcpServer {
           const initialSnap = await this.orchestrator.startRun({
             goal,
             repoRoot: path.resolve(String(args.repo_root ?? process.cwd())),
+            verificationCommand:
+              typeof args.verification_command === "string" && args.verification_command.trim()
+                ? args.verification_command.trim()
+                : undefined,
             autoDrain: !background,
             runInBackground: background,
             startHttpMcp: true,
@@ -338,12 +347,20 @@ export class CodexPluginMcpServer {
 
         case "ai_team_decide": {
           const background = args.background === true;
-          emitNarrated(`👍 正在应用你的裁决 (${String(args.option ?? "")}) 并唤醒团队...`);
+          const optRaw = String(args.option ?? "");
+          emitNarrated(`👍 正在应用你的裁决（${formatDecisionOption(optRaw)}）并唤醒团队...`);
+          const rawModOverrides =
+            typeof args.module_overrides === "object" && args.module_overrides !== null
+              ? (args.module_overrides as Record<string, number>)
+              : undefined;
           const initialSnap = await this.orchestrator.resolveDecision({
             runId: args.run_id ? String(args.run_id) : undefined,
             decisionId: String(args.decision_id ?? ""),
-            chosenOption: String(args.option ?? ""),
+            chosenOption: optRaw,
             humanGuidance: args.guidance ? String(args.guidance) : null,
+            moduleOverrides: rawModOverrides,
+            verificationCommand:
+              typeof args.verification_command === "string" ? args.verification_command : null,
             autoDrain: !background,
           });
           const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
@@ -364,11 +381,32 @@ export class CodexPluginMcpServer {
         }
 
         case "ai_team_diff": {
-          const revNum = Number(String(args.revision_id ?? "").trim().replace(/^v/i, ""));
-          if (!Number.isInteger(revNum) || revNum <= 0) {
-            throw new Error("`revision_id` must be a positive revision number (e.g. `1` or `v1`)");
-          }
+          const rawRev = String(args.revision_id ?? "").trim();
           const session = this.orchestrator.getSession(args.run_id ? String(args.run_id) : undefined);
+          if (rawRev === "summary" || rawRev === "all" || rawRev === "delivery") {
+            const sum = await this.orchestrator.getDeliverySummaryDiff(session.runId);
+            const header = `### 交付总览 Diff（\`${sum.targetBranch}...${sum.integrationBranch}\` · ${sum.filesChanged.length} 个文件，+${sum.insertions} / -${sum.deletions}）`;
+            return {
+              text: `${header}\n\`\`\`diff\n${sum.diff || "(无代码文本差异)"}\n\`\`\``,
+              structured: {
+                ok: true,
+                revision_id: "summary",
+                target_branch: sum.targetBranch,
+                integration_branch: sum.integrationBranch,
+                files_changed: sum.filesChanged,
+                insertions: sum.insertions,
+                deletions: sum.deletions,
+                stat: sum.statText,
+                diff: sum.diff,
+              },
+            };
+          }
+          const revNum = Number(rawRev.replace(/^v/i, ""));
+          if (!Number.isInteger(revNum) || revNum <= 0) {
+            throw new Error(
+              "`revision_id` must be `summary` or a positive revision number (e.g. `2` or `v2`)",
+            );
+          }
           const diff = await this.orchestrator.getRevisionDiff(session.runId, revNum);
           return {
             text: `### Revision \`v${revNum}\` Diff\n\`\`\`diff\n${diff || "(empty diff)"}\n\`\`\``,
@@ -405,6 +443,7 @@ export class CodexPluginMcpServer {
 
 export async function runCodexPluginMcpServer(configDir?: string): Promise<void> {
   const store = new LayeredConfigStore(configDir);
+  store.ensureHostDefaultModel("codex_cli");
   let nextClientReqId = 1;
   const pendingClientReqs = new Map<
     string,

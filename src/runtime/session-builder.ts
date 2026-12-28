@@ -220,13 +220,31 @@ export async function assembleRunSession(input: AssembleSessionInput): Promise<R
     !input.verificationCommand && !input.defaultVerificationCommand
       ? detectProjectVerificationCommand(repoRoot)
       : null;
+  const explicitVerify = input.verificationCommand ?? input.defaultVerificationCommand ?? null;
+  const formatCmd = (c: readonly string[] | string): string =>
+    Array.isArray(c) ? c.join(" ") : String(c);
+  const verificationInfo = explicitVerify
+    ? { configured: true, command: formatCmd(explicitVerify), detectedFrom: "configured" }
+    : detectedVerify
+      ? {
+          configured: true,
+          command: formatCmd(detectedVerify.command),
+          detectedFrom: detectedVerify.detectedFrom,
+        }
+      : { configured: false, command: null, detectedFrom: null };
   const verifyCmd: readonly string[] | string =
-    input.verificationCommand ??
-    input.defaultVerificationCommand ??
+    explicitVerify ??
     detectedVerify?.command ?? [process.execPath, "-e", "process.exit(0)"];
   if (detectedVerify && input.recordDetectedVerify) {
     store.recordEvent(runId, "VerificationCommandDetected", "orchestrator", {
       payload: { command: [...detectedVerify.command], detected_from: detectedVerify.detectedFrom },
+    });
+  } else if (!verificationInfo.configured && input.recordDetectedVerify) {
+    store.recordEvent(runId, "VerificationCommandMissing", "orchestrator", {
+      payload: {
+        warning:
+          "No project test command detected; verification defaults to no-op until configured.",
+      },
     });
   }
 
@@ -306,6 +324,8 @@ export async function assembleRunSession(input: AssembleSessionInput): Promise<R
     scheduler,
     slotsById,
     mcpBridge,
+    verificationInfo,
+    agentActivity: new Map(),
     closed: false,
   };
   attachPlanApprovedHandler(session, {

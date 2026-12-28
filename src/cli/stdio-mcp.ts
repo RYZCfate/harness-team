@@ -14,6 +14,7 @@ import {
   ControlToolService,
   LayeredConfigStore,
   TeamOrchestrator,
+  summarizeRunSnapshot,
   type RunSnapshot,
 } from "../runtime/index.js";
 
@@ -109,7 +110,8 @@ function formatSnapshotResult(snap: RunSnapshot): Record<string, unknown> {
     run_id: snap.run.runId,
     status: snap.run.status,
     open_decisions: snap.openDecisions,
-    markdown: snap.timelineMarkdown,
+    markdown: summarizeRunSnapshot(snap),
+    timeline_markdown: snap.timelineMarkdown,
   };
 }
 
@@ -205,7 +207,12 @@ export class StdioControlMcpDispatcher {
         );
       case "ai_team_interject": {
         const snap = await this.tools.interject(args);
-        return { ok: true, run_id: snap.run.runId, markdown: snap.timelineMarkdown };
+        return {
+          ok: true,
+          run_id: snap.run.runId,
+          markdown: summarizeRunSnapshot(snap),
+          timeline_markdown: snap.timelineMarkdown,
+        };
       }
       case "ai_team_deliver": {
         const { deliveredSha, snapshot } = await this.tools.deliver(args);
@@ -214,7 +221,8 @@ export class StdioControlMcpDispatcher {
           run_id: snapshot.run.runId,
           delivered_sha: deliveredSha,
           status: snapshot.run.status,
-          markdown: snapshot.timelineMarkdown,
+          markdown: `已将集成分支交付至 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})。\n\n${summarizeRunSnapshot(snapshot)}`,
+          timeline_markdown: snapshot.timelineMarkdown,
         };
       }
       default:

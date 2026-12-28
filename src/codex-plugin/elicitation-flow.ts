@@ -1,7 +1,13 @@
 /** Native Codex MCP `elicitation/create` human-decision & delivery loop with graceful fallback. */
 
 import type { HumanDecisionRecord } from "../domain/index.js";
-import type { RunSnapshot, TeamOrchestrator } from "../runtime/index.js";
+import {
+  countVerifiedRevisions,
+  formatDecisionOption,
+  formatDecisionTitle,
+  type RunSnapshot,
+  type TeamOrchestrator,
+} from "../runtime/index.js";
 import { sendDesktopNotification } from "./desktop-notify.js";
 
 export type ClientRequestFn = (
@@ -17,10 +23,15 @@ export interface ElicitationFlowResult {
 }
 
 function buildDecisionMessage(decision: HumanDecisionRecord, snap: RunSnapshot): string {
-  const lines = [`【AI Team 等待你拍板】${decision.title}`, decision.summary];
+  const lines = [`【AI Team 等待你拍板】${formatDecisionTitle(decision.title)}`, decision.summary];
   if (snap.modules.length > 0) {
     lines.push(
-      `模块边界: ${snap.modules.map((m) => `${m.moduleId}(${m.writeScope.join(",")})`).join(" | ")}`,
+      `模块边界: ${snap.modules.map((m) => `${m.name}(${m.moduleId}: ${m.writeScope.join(", ")})`).join(" | ")}`,
+    );
+  }
+  if (decision.options.length > 0) {
+    lines.push(
+      `选项说明: ${decision.options.map((o) => `${o} = ${formatDecisionOption(o)}`).join("；")}`,
     );
   }
   return lines.join("\n").slice(0, 1200);
@@ -28,10 +39,12 @@ function buildDecisionMessage(decision: HumanDecisionRecord, snap: RunSnapshot):
 
 function isReadyForMainDelivery(snap: RunSnapshot, requireDeliveryApproval: boolean): boolean {
   if (!requireDeliveryApproval) return false;
-  if (snap.openDecisions.length > 0 || snap.revisions.length === 0) return false;
+  if (snap.openDecisions.length > 0) return false;
+  if (countVerifiedRevisions(snap.revisions) === 0) return false;
   if (snap.run.status === "delivered" || snap.run.status === "stopped" || snap.run.status === "failed") {
     return false;
   }
+  if (snap.run.status === "awaiting_delivery") return true;
   const anyActive = snap.agents.some((a) => a.state === "Working" || a.state === "Waiting");
   return !anyActive;
 }
@@ -130,13 +143,16 @@ export async function driveElicitationCheckpoints(options: {
       );
 
       if (canElicit && options.requestClient) {
+        const verifiedCount = countVerifiedRevisions(snap.revisions);
         options.onProgress?.(`🚀 全部验收通过 (v${latestRev.revId})，等待确认交付至 ${snap.run.sourceBranch}...`);
         try {
           const resp = await options.requestClient(
             "elicitation/create",
             {
               mode: "form",
-              message: `【AI Team 全部验收通过】集成分支 ${snap.run.integrationBranch} 已完成 ${snap.revisions.length} 个已验证版本（最新 v${latestRev.revId}）。是否立即合并交付到主分支 ${snap.run.sourceBranch}？`,
+              message:
+                `【AI Team 全部验收通过】集成分支 ${snap.run.integrationBranch} 已完成 ${verifiedCount} 个已验证合入版本（最新 v${latestRev.revId}）。是否立即合并交付到主分支 ${snap.run.sourceBranch}？\n` +
+                `选项说明: deliver_to_main = ${formatDecisionOption("deliver_to_main")}；review_diff_first = ${formatDecisionOption("review_diff_first")}`,
               requestedSchema: {
                 type: "object",
                 properties: {

@@ -26,7 +26,11 @@ export {
 export type { DshPatchOptions } from "./deepseek-harness.js";
 export { MockAdapter, MockTurnContext } from "./mock-adapter.js";
 export type { MockTurnHandler } from "./mock-adapter.js";
-export { collectModelCatalog, formatDynamicSlotId } from "./model-catalog.js";
+export {
+  collectModelCatalog,
+  discoverPreferredHostSlot,
+  formatDynamicSlotId,
+} from "./model-catalog.js";
 export type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.js";
 export { OpenAICompatibleAdapter } from "./openai-compatible.js";
 export { AdapterRouter, buildAdapterForSlot, parseDynamicSlotId } from "./router.js";

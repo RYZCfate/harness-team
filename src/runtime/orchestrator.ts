@@ -32,7 +32,9 @@ import {
   deliverToTargetBranch,
   ensureIntegrationBranch,
   ensureRuntimeExcluded,
+  getIntegrationSummaryDiff,
   getRevisionDiff as gitGetRevisionDiff,
+  type IntegrationSummaryDiff,
 } from "../git-plane/index.js";
 import type { McpCollaborationServer, McpHttpBridge, TurnTokenRegistry } from "../mcp/index.js";
 import { renderWhiteboxTimelineMarkdown, type WakeupScheduler } from "../scheduler/index.js";
@@ -46,6 +48,17 @@ export interface ThreadWithMessages extends ThreadRecord {
   readonly messages: readonly MessageRecord[];
 }
 
+export interface VerificationInfo {
+  readonly configured: boolean;
+  readonly command: string | null;
+  readonly detectedFrom: string | null;
+}
+
+export interface AgentActivityEntry {
+  readonly summary: string;
+  readonly updatedAt: string;
+}
+
 export interface RunSnapshot {
   readonly run: RunRecord;
   readonly modules: readonly ModuleRecord[];
@@ -56,6 +69,8 @@ export interface RunSnapshot {
   readonly revisions: readonly RevisionRecord[];
   readonly recentEvents: readonly EventRecord[];
   readonly timelineMarkdown: string;
+  readonly verification?: VerificationInfo;
+  readonly agentActivity?: Readonly<Record<string, AgentActivityEntry>>;
 }
 
 export interface LiveUpdateEvent {
@@ -86,7 +101,40 @@ export interface RunSession {
   readonly scheduler: WakeupScheduler;
   readonly slotsById: Map<string, ExecutorSlot>;
   mcpBridge?: McpHttpBridge;
+  verificationInfo: VerificationInfo;
+  readonly agentActivity: Map<string, AgentActivityEntry>;
   closed: boolean;
+}
+
+const LIVE_TOOL_LABELS: Readonly<Record<string, string>> = {
+  read: "正在读取代码",
+  write: "正在编写文件",
+  edit: "正在修改代码",
+  patch: "正在应用代码补丁",
+  bash: "正在执行终端命令",
+  pwsh: "正在执行终端命令",
+  glob: "正在检索目录结构",
+  grep: "正在搜索源码",
+  propose_plan: "已提交模块拆分方案",
+  run_verification: "正在运行隐藏测试",
+  submit_work: "正在提交改动审查",
+  submit_review: "已提交代码审查结论",
+  signoff_qa: "已提交 QA 验收结论",
+  report_bug: "已提报缺陷单",
+  reply: "正在参与团队讨论",
+  ask: "正在向同事发起问询",
+  propose_contract_change: "正在提交接口变更建议",
+};
+
+function describeLiveActivity(event: NormalizedEvent): string | null {
+  if (event.kind === "tool_call") {
+    const rawTool = String(event.data.tool ?? event.summary.replace(/^tool_call:\s*/i, "")).trim();
+    const shortTool = rawTool.replace(/^mcp__.+?__/, "");
+    return LIVE_TOOL_LABELS[shortTool] ?? (shortTool ? `调用工具 ${shortTool}` : null);
+  }
+  if (event.kind === "error") return "遇到执行异常，正在处理";
+  if (event.kind === "done") return "已完成本轮动作";
+  return null;
 }
 
 export interface StartRunOptions {
@@ -210,6 +258,13 @@ export class TeamOrchestrator {
           this.emitSnapshot(runId);
         },
         onLiveEvent: (agentId, event) => {
+          const text = describeLiveActivity(event);
+          if (text) {
+            this.sessions.get(runId)?.agentActivity.set(agentId, {
+              summary: text,
+              updatedAt: new Date().toISOString(),
+            });
+          }
           this.emitUpdate({ type: "agent_event", runId, agentId, event });
         },
       });
@@ -252,6 +307,18 @@ export class TeamOrchestrator {
       ...th,
       messages: store.listThreadMessages(th.threadId),
     }));
+    const busVerify = session.bus.getDefaultVerificationCommand();
+    const busVerifyStr = Array.isArray(busVerify) ? busVerify.join(" ") : String(busVerify ?? "");
+    const verification: VerificationInfo =
+      !session.verificationInfo.configured &&
+      busVerifyStr &&
+      !busVerifyStr.includes("process.exit(0)")
+        ? { configured: true, command: busVerifyStr, detectedFrom: "architect_plan" }
+        : session.verificationInfo;
+    const agentActivity: Record<string, AgentActivityEntry> = {};
+    for (const [aid, act] of session.agentActivity.entries()) {
+      agentActivity[aid] = act;
+    }
     return {
       run: store.getRun(session.runId),
       modules: store.listModules(session.runId),
@@ -262,6 +329,8 @@ export class TeamOrchestrator {
       revisions: store.listRevisions(session.runId),
       recentEvents: store.listEvents(session.runId).slice(-80),
       timelineMarkdown: renderWhiteboxTimelineMarkdown(store, session.runId),
+      verification,
+      agentActivity,
     };
   }
 
@@ -270,9 +339,24 @@ export class TeamOrchestrator {
     decisionId: string;
     chosenOption: string;
     humanGuidance?: string | null;
+    moduleOverrides?: Readonly<Record<string, number>>;
+    verificationCommand?: string | null;
     autoDrain?: boolean;
   }): Promise<RunSnapshot> {
     const session = this.getSession(input.runId);
+    if (input.moduleOverrides && typeof input.moduleOverrides === "object") {
+      for (const [modId, count] of Object.entries(input.moduleOverrides)) {
+        const n = Math.max(1, Math.min(3, Math.trunc(Number(count))));
+        if (modId.trim() && Number.isFinite(n)) {
+          session.profile.roles.module_overrides[modId.trim()] = n;
+        }
+      }
+    }
+    if (typeof input.verificationCommand === "string" && input.verificationCommand.trim()) {
+      const cmd = input.verificationCommand.trim();
+      session.bus.setDefaultVerificationCommand(cmd);
+      session.verificationInfo = { configured: true, command: cmd, detectedFrom: "human_approval" };
+    }
     await session.bus.resolveHumanDecision({
       decisionId: input.decisionId,
       chosenOption: input.chosenOption,
@@ -284,7 +368,7 @@ export class TeamOrchestrator {
 
   async interjectHuman(input: {
     runId?: string;
-    threadId: string;
+    threadId?: string | null;
     content: string;
     autoDrain?: boolean;
   }): Promise<RunSnapshot> {
@@ -329,6 +413,17 @@ export class TeamOrchestrator {
     return gitGetRevisionDiff(session.repoRoot, {
       gitSha: rev.gitSha,
       parentSha: rev.parentSha,
+      runner: session.runner,
+    });
+  }
+
+  /** PR-style net diff across all verified merges (`sourceBranch...integrationBranch`). */
+  async getDeliverySummaryDiff(runId?: string): Promise<IntegrationSummaryDiff> {
+    const session = this.getSession(runId);
+    const run = session.store.getRun(session.runId);
+    return getIntegrationSummaryDiff(session.repoRoot, {
+      targetBranch: run.sourceBranch,
+      integrationBranch: run.integrationBranch,
       runner: session.runner,
     });
   }
@@ -394,6 +489,13 @@ export class TeamOrchestrator {
           this.emitSnapshot(activeRun.runId);
         },
         onLiveEvent: (agentId, event) => {
+          const text = describeLiveActivity(event);
+          if (text) {
+            this.sessions.get(activeRun.runId)?.agentActivity.set(agentId, {
+              summary: text,
+              updatedAt: new Date().toISOString(),
+            });
+          }
           this.emitUpdate({ type: "agent_event", runId: activeRun.runId, agentId, event });
         },
       });

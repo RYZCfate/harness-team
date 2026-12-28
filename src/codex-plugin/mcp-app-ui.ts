@@ -23,10 +23,10 @@ export function renderCodexLiveRoomHtml(): string {
         </div>
       </div>
       <div class="row">
-        <span id="toast" class="toast"></span>
+        <span id="toast" class="toast" role="status" aria-live="polite"></span>
         <nav class="seg-tabs" role="tablist">
-          <button class="tab active" data-tab="settings">团队与模块配置</button>
-          <button class="tab" data-tab="room">协作简报</button>
+          <button class="tab active" data-tab="settings">团队与模块配置<span id="badge-settings" class="tab-badge hidden"></span></button>
+          <button class="tab" data-tab="room">协作简报<span id="badge-room" class="tab-badge hidden"></span></button>
           <button class="tab" data-tab="inv">插件与技能</button>
         </nav>
       </div>

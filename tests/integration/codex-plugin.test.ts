@@ -234,7 +234,7 @@ describe("Codex App Plugin MCP Server (MCP Apps UI, progress notifications & rea
       expect(declined.elicitedDecisions).toBe(0);
       expect(declined.snapshot.openDecisions.length).toBe(1);
 
-      // 2. Seamless auto-resume when user accepts elicitation form
+      // 2. Seamless auto-resume when user accepts elicitation form; baseline v1 alone must NOT trigger delivery prompt
       const elicitedCalls: Record<string, unknown>[] = [];
       const accepted = await driveElicitationCheckpoints({
         orchestrator,
@@ -246,8 +246,10 @@ describe("Codex App Plugin MCP Server (MCP Apps UI, progress notifications & rea
           return { action: "accept", content: { option: "approve_plan", guidance: "Looks good" } };
         },
       });
+      expect(elicitedCalls).toHaveLength(1);
       expect(elicitedCalls[0]?.method).toBe("elicitation/create");
       expect(accepted.elicitedDecisions).toBe(1);
+      expect(accepted.delivered).toBeUndefined();
       expect(accepted.snapshot.openDecisions.some((d) => d.decisionId === dec.decisionId)).toBe(false);
     } finally {
       await orchestrator.closeAll();

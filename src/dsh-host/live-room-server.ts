@@ -141,6 +141,14 @@ export class LiveRoomServer {
           req.on("close", () => this.sseClients.delete(res));
           return;
         }
+        const deliveryDiffMatch = /^\/api\/runs\/([^/]+)\/delivery-diff$/.exec(pathname);
+        if (deliveryDiffMatch) {
+          const sum = await this.orchestrator.getDeliverySummaryDiff(
+            decodeURIComponent(deliveryDiffMatch[1]!),
+          );
+          sendCorsJson(req, res, 200, { ok: true, ...sum });
+          return;
+        }
         const diffMatch = /^\/api\/runs\/([^/]+)\/revisions\/(\d+)\/diff$/.exec(pathname);
         if (diffMatch) {
           const revId = Number(diffMatch[2]!);
@@ -182,9 +190,10 @@ export class LiveRoomServer {
           const action = runAction[2]!;
           if (action === "interject") {
             const body = await readJsonBody(req);
+            const rawTid = String(body.threadId ?? body.thread_id ?? "").trim();
             const snapshot = await this.orchestrator.interjectHuman({
               runId,
-              threadId: String(body.threadId ?? body.thread_id ?? ""),
+              threadId: rawTid || null,
               content: String(body.content ?? ""),
               autoDrain: Boolean(body.autoDrain),
             });
@@ -223,6 +232,12 @@ export class LiveRoomServer {
                 : typeof body.humanGuidance === "string"
                   ? body.humanGuidance
                   : null,
+            moduleOverrides:
+              typeof body.moduleOverrides === "object" && body.moduleOverrides !== null
+                ? (body.moduleOverrides as Record<string, number>)
+                : undefined,
+            verificationCommand:
+              typeof body.verificationCommand === "string" ? body.verificationCommand : null,
             autoDrain: runInBackground ? false : body.autoDrain !== false,
           });
           if (runInBackground) {

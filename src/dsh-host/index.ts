@@ -9,6 +9,7 @@ import {
   ControlToolService,
   LayeredConfigStore,
   TeamOrchestrator,
+  summarizeRunSnapshot,
   type RunSnapshot,
 } from "../runtime/index.js";
 import { buildDshVolatileConfigSchema } from "./config-schema.js";
@@ -53,7 +54,8 @@ function formatRunResult(snap: RunSnapshot): Record<string, unknown> {
     run_id: snap.run.runId,
     status: snap.run.status,
     open_decisions: snap.openDecisions,
-    markdown: snap.timelineMarkdown,
+    markdown: summarizeRunSnapshot(snap),
+    timeline_markdown: snap.timelineMarkdown,
   };
 }
 
@@ -227,6 +229,8 @@ export function apply(
         decision_id: { type: "string" },
         option: { type: "string" },
         guidance: { type: "string" },
+        module_overrides: { type: "object" },
+        verification_command: { type: "string" },
         background: { type: "boolean" },
       },
       required: ["decision_id", "option"],
@@ -237,23 +241,30 @@ export function apply(
             decision_id: args.decision_id,
             chosen_option: args.option,
             human_guidance: args.guidance,
+            module_overrides: args.module_overrides,
+            verification_command: args.verification_command,
             auto_drain: args.background !== true,
           }),
         ),
     },
     {
       toolName: "ai_team_interject",
-      title: "向协作讨论串插话指导",
-      description: "Inject human guidance into an active discussion thread and wake participating agents.",
+      title: "向协作讨论串或全队插话指导",
+      description: "Inject human guidance into a discussion thread (or omit thread_id to broadcast and steer running agents).",
       properties: {
         run_id: { type: "string" },
         thread_id: { type: "string" },
         content: { type: "string" },
       },
-      required: ["thread_id", "content"],
+      required: ["content"],
       handler: async (args) => {
         const snap = await tools.interject(args);
-        return { ok: true, run_id: snap.run.runId, markdown: snap.timelineMarkdown };
+        return {
+          ok: true,
+          run_id: snap.run.runId,
+          markdown: summarizeRunSnapshot(snap),
+          timeline_markdown: snap.timelineMarkdown,
+        };
       },
     },
     {
@@ -268,7 +279,8 @@ export function apply(
           run_id: snapshot.run.runId,
           delivered_sha: deliveredSha,
           status: snapshot.run.status,
-          markdown: snapshot.timelineMarkdown,
+          markdown: `已将集成分支交付至 \`${snapshot.run.sourceBranch}\` (${deliveredSha.slice(0, 8)})。\n\n${summarizeRunSnapshot(snapshot)}`,
+          timeline_markdown: snapshot.timelineMarkdown,
         };
       },
     },

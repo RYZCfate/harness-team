@@ -34,6 +34,68 @@ export async function getRevisionDiff(
   return text;
 }
 
+export interface IntegrationSummaryDiff {
+  readonly targetBranch: string;
+  readonly integrationBranch: string;
+  readonly filesChanged: readonly string[];
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly statText: string;
+  readonly diff: string;
+}
+
+/** PR-style net summary diff between target branch and `team/integration` (`target...integration`). */
+export async function getIntegrationSummaryDiff(
+  repoRoot: string,
+  options: {
+    targetBranch: string;
+    integrationBranch?: string;
+    runner?: GitRunner;
+    maxChars?: number;
+  },
+): Promise<IntegrationSummaryDiff> {
+  const runner = options.runner ?? new GitRunner();
+  const integrationBranch = options.integrationBranch ?? "team/integration";
+  const maxChars = options.maxChars ?? 20_000;
+  const range = `${options.targetBranch}...${integrationBranch}`;
+
+  const [numstatRes, statRes, diffRes] = await Promise.all([
+    runner.run(["diff", "--numstat", range], { cwd: repoRoot, check: false }),
+    runner.run(["diff", "--stat", range], { cwd: repoRoot, check: false }),
+    runner.run(["diff", range], { cwd: repoRoot, check: false }),
+  ]);
+
+  const filesChanged: string[] = [];
+  let insertions = 0;
+  let deletions = 0;
+  for (const line of numstatRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split("\t");
+    if (parts.length >= 3) {
+      const ins = Number(parts[0]);
+      const del = Number(parts[1]);
+      if (Number.isFinite(ins)) insertions += ins;
+      if (Number.isFinite(del)) deletions += del;
+      filesChanged.push(parts.slice(2).join("\t"));
+    }
+  }
+
+  let diff = redactText(diffRes.stdout.trim());
+  if (diff.length > maxChars) {
+    diff = `${diff.slice(0, maxChars)}\n... (diff truncated)`;
+  }
+  return {
+    targetBranch: options.targetBranch,
+    integrationBranch,
+    filesChanged,
+    insertions,
+    deletions,
+    statText: redactText(statRes.stdout.trim()),
+    diff,
+  };
+}
+
 /** Explicitly merge `team/integration` into user target branch after clean-tree check. */
 export async function deliverToTargetBranch(
   repoRoot: string,

@@ -272,3 +272,19 @@ export async function collectModelCatalog(options: {
 
   return { entries, warnings };
 }
+
+/**
+ * Synchronously discover the highest-priority runnable real host model (Codex or DeepSeek Harness)
+ * so first-time users never accidentally run `default-mock` when a real host model is signed in.
+ */
+export function discoverPreferredHostSlot(
+  preferredPlatform: "codex_cli" | "deepseek_harness" = "codex_cli",
+  options?: { readonly homeDir?: string; readonly sourceEnv?: NodeJS.ProcessEnv },
+): ModelCatalogEntry | null {
+  const homeDir = options?.homeDir ?? os.homedir();
+  const env = options?.sourceEnv ?? process.env;
+  const codex = scanCodexConfig(homeDir, env).filter((e) => e.runnable);
+  const dsh = scanDshDefaultModel(homeDir).filter((e) => e.runnable);
+  const ordered = preferredPlatform === "deepseek_harness" ? [...dsh, ...codex] : [...codex, ...dsh];
+  return ordered[0] ?? null;
+}

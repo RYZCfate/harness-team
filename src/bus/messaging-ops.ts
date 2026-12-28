@@ -303,14 +303,51 @@ export async function handleProposeContractChange(
 
 export async function handleInterjectHuman(
   bus: BusBase,
-  threadId: string,
+  threadId: string | null | undefined,
   content: string,
-): Promise<void> {
-  bus.store.getThread(threadId);
-  const msgs = bus.store.listThreadMessages(threadId);
+): Promise<string> {
   const { revId } = await bus.currentBaseline();
+  let targetThreadId = typeof threadId === "string" ? threadId.trim() : "";
+
+  if (!targetThreadId || targetThreadId === "__team__") {
+    const existingBroadcast = bus.store
+      .listThreads(bus.runId)
+      .find((t) => t.topic === "人类实时指导（全队广播）" && t.state === "Open");
+    if (existingBroadcast) {
+      targetThreadId = existingBroadcast.threadId;
+    } else {
+      targetThreadId = bus.newId("TH");
+      bus.store.createThread({
+        threadId: targetThreadId,
+        runId: bus.runId,
+        kind: "question",
+        topic: "人类实时指导（全队广播）",
+        maxRounds: bus.profile.policy.max_debate_rounds,
+        actor: "human",
+      });
+    }
+    bus.store.appendMessage({
+      threadId: targetThreadId,
+      runId: bus.runId,
+      senderId: "human",
+      recipientId: null,
+      kind: "human_interject",
+      stance: "neutral",
+      content,
+      basedOnRevId: revId,
+    });
+    for (const ag of bus.store.listAgents(bus.runId)) {
+      if (ag.state === "Idle" || ag.state === "Waiting") {
+        await bus.notifyWake(ag.agentId, `human_interject:${targetThreadId}`);
+      }
+    }
+    return targetThreadId;
+  }
+
+  bus.store.getThread(targetThreadId);
+  const msgs = bus.store.listThreadMessages(targetThreadId);
   bus.store.appendMessage({
-    threadId,
+    threadId: targetThreadId,
     runId: bus.runId,
     senderId: "human",
     recipientId: null,
@@ -320,6 +357,7 @@ export async function handleInterjectHuman(
     basedOnRevId: revId,
   });
   for (const agentId of bus.extractAgentParticipants(msgs)) {
-    await bus.notifyWake(agentId, `human_interject:${threadId}`);
+    await bus.notifyWake(agentId, `human_interject:${targetThreadId}`);
   }
+  return targetThreadId;
 }
