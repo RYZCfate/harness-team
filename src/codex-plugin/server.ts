@@ -69,6 +69,10 @@ export class CodexPluginMcpServer {
     return this.consoleServer?.url ?? null;
   }
 
+  subscribeLive(listener: (update: LiveUpdateEvent) => void): () => void {
+    return this.orchestrator.subscribe(listener);
+  }
+
   async startLocalConsole(preferredPort?: number): Promise<string> {
     if (!this.consoleServer) {
       this.consoleServer = new LocalConsoleServer(this, preferredPort);
@@ -114,7 +118,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.2.0" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.3.0" },
       }) as unknown as Record<string, unknown>;
     }
 
@@ -450,6 +454,31 @@ export class CodexPluginMcpServer {
               delivered_sha: deliveredSha,
               target_branch: snapshot.run.sourceBranch,
               snapshot,
+            },
+          };
+        }
+
+        case "ai_team_request_rework": {
+          const background = args.background === true;
+          emitNarrated(`🔁 已将审阅返工意见打回给团队，正在唤醒对应成员修改...`);
+          const { ticketId, assigneeAgentId, snapshot: initialSnap } =
+            await this.tools.requestRework({
+              ...args,
+              auto_drain: !background,
+            });
+          if (background) {
+            void this.orchestrator
+              .drainWithQaGate(this.orchestrator.getSession(initialSnap.run.runId))
+              .catch(() => {});
+          }
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          return {
+            text: `已创建返工单 \`${ticketId}\` 并派发给 \`${assigneeAgentId}\`。\n\n${summarizeRunSnapshot(flow.snapshot)}`,
+            structured: {
+              ok: true,
+              ticket_id: ticketId,
+              assignee_agent_id: assigneeAgentId,
+              snapshot: flow.snapshot,
             },
           };
         }

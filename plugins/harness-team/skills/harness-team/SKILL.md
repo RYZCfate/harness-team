@@ -16,12 +16,14 @@ Use this skill whenever the user wants multi-agent parallel coding, module-scope
    - 也可以通过 `ai_team_list_models`、`ai_team_inventory`、`ai_team_get_config`、`ai_team_configure` 在对话中直接修改配置（严禁写入明文 API Key，仅允许 `env:VAR_NAME`）。
 2. **启动隔离多智能体开发（默认前台流式直播）**：
    - 确认目标 Git 仓库路径后直接调用 `ai_team_start`（保持默认 `background: false`，实时向用户推送成员沟通、越界拦截、隐藏验收与 QA 进度；遇到方案审批或主分支交付会自动触发弹窗确认或在决断点停下）；
-   - 若返回了 `openDecisions`，**绝不代人类批准**，必须清晰呈现模块边界与选项并等用户回复后再调用 `ai_team_decide` 继续流式推进。
-3. **实时追踪、插话与审阅 Diff**：
-   - 通过 `ai_team_status` 展示成员实时状态、工单、讨论摘要与待拍板项；
-   - 用户提出指导时调 `ai_team_interject` 注入讨论串；
-   - 用户想审查某集成版本代码改动时调 `ai_team_diff` 展示完整 Git Diff；
-   - 支持通过 `ai_team_control` 随时暂停、继续或停止任务。
+   - 若返回了 `openDecisions`，**绝不代人类批准**，必须清晰呈现模块边界、依赖关系与选项；用户批准方案时可在 `ai_team_decide` 中一并传入 `module_overrides`（按模块调整开发人数）与 `verification_command`（补充或覆盖隐藏验收测试命令）。
+3. **自由操控单个 Agent、工作进度群插话与按文件 PR 审阅/打回返工**：
+   - 通过 `ai_team_status` 展示成员实时状态、分成员用量归因（tokens / KV 缓存命中率 / 费用）、工单、工作进度对话群与待拍板项；
+   - 用户要自由暂停、恢复、毫秒级打断本轮、唤醒或实时增删单个 Agent 的独立插件 / MCP / Skills 装备时，调用 `ai_team_agent_control`；
+   - 用户提出指导时调 `ai_team_interject`：传入 `target_agent` 可定向发送给单个成员并保持其余成员上下文干净，省略 `target_agent` 则发给全队；
+   - 用户想审查代码改动时调 `ai_team_diff`：传入 `revision_id="summary"` 可查看合并主分支前的完整 PR 净改动，传入 `v2` 等可查看单次版本 Diff；
+   - 用户审阅 Diff 发现瑕疵想打回修改时，调 `ai_team_request_rework` 指定 `feedback`（及可选 `module_id` / `target_agent`），自动建立返工工单、在工作群播报并唤醒对应开发者修复后重新走隐藏验收与审查；
+   - 支持通过 `ai_team_control` 随时暂停、继续或停止整个任务。
 4. **人类显式确认交付 `main`**：
    - 所有通过验证的改动只合入 `team/integration`，**仅当用户明确要求交付主分支时**才调用 `ai_team_deliver`。
 

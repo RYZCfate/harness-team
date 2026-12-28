@@ -203,6 +203,22 @@ export class ControlToolService {
     );
   }
 
+  async requestRework(args: Readonly<Record<string, unknown>>): Promise<{
+    ticketId: string;
+    assigneeAgentId: string;
+    snapshot: RunSnapshot;
+  }> {
+    const feedback = String(args.feedback ?? "").trim();
+    if (!feedback) throw new Error("feedback is required");
+    return this.orchestrator.requestDeliveryRework({
+      runId: typeof args.run_id === "string" ? args.run_id : undefined,
+      feedback,
+      moduleId: typeof args.module_id === "string" ? args.module_id : null,
+      targetAgentId: typeof args.target_agent === "string" ? args.target_agent : null,
+      autoDrain: args.auto_drain === true,
+    });
+  }
+
   async getDiff(args: Readonly<Record<string, unknown>>): Promise<{
     ok: true;
     run_id: string;

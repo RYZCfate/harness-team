@@ -8989,6 +8989,17 @@ var ControlToolService = class {
       typeof args.run_id === "string" ? args.run_id : void 0
     );
   }
+  async requestRework(args) {
+    const feedback = String(args.feedback ?? "").trim();
+    if (!feedback) throw new Error("feedback is required");
+    return this.orchestrator.requestDeliveryRework({
+      runId: typeof args.run_id === "string" ? args.run_id : void 0,
+      feedback,
+      moduleId: typeof args.module_id === "string" ? args.module_id : null,
+      targetAgentId: typeof args.target_agent === "string" ? args.target_agent : null,
+      autoDrain: args.auto_drain === true
+    });
+  }
   async getDiff(args) {
     const runId = typeof args.run_id === "string" ? args.run_id : this.orchestrator.getLatestRunId();
     const revId = Number(args.rev_id);
@@ -11405,7 +11416,7 @@ var WakeupScheduler = class {
           enabledHostPlugins: loadout.enabled_plugins,
           disabledHostPlugins: loadout.disabled_plugins,
           requiredToolPrefixes: loadout.required_tool_prefixes,
-          reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? null
+          reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? (agent.role === "developer" ? this.profile.models.role_reasoning_effort["dev"] : void 0) ?? null
         };
         const outcome = await streamAdapterTurnWithTimeout({
           adapter: this.adapter,
@@ -13818,6 +13829,7 @@ async function assembleRunSession(input) {
     verificationInfo,
     agentActivity: /* @__PURE__ */ new Map(),
     agentLogs: /* @__PURE__ */ new Map(),
+    agentUsage: /* @__PURE__ */ new Map(),
     usageTotals: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
     closed: false
   };
@@ -13915,9 +13927,24 @@ var TeamOrchestrator = class {
       const inTok = Number(event.data.input_tokens ?? 0);
       const cachedTok = Number(event.data.cached_input_tokens ?? 0);
       const outTok = Number(event.data.output_tokens ?? 0);
+      const totTok = Number(event.tokens ?? 0);
+      const cost = Number(event.costUsd ?? 0);
       if (Number.isFinite(inTok) && inTok > 0) session.usageTotals.inputTokens += inTok;
       if (Number.isFinite(cachedTok) && cachedTok > 0) session.usageTotals.cachedInputTokens += cachedTok;
       if (Number.isFinite(outTok) && outTok > 0) session.usageTotals.outputTokens += outTok;
+      const cur = session.agentUsage.get(agentId) ?? {
+        totalTokens: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0
+      };
+      if (Number.isFinite(totTok) && totTok > 0) cur.totalTokens += totTok;
+      if (Number.isFinite(inTok) && inTok > 0) cur.inputTokens += inTok;
+      if (Number.isFinite(cachedTok) && cachedTok > 0) cur.cachedInputTokens += cachedTok;
+      if (Number.isFinite(outTok) && outTok > 0) cur.outputTokens += outTok;
+      if (Number.isFinite(cost) && cost > 0) cur.costUsd = Number((cur.costUsd + cost).toFixed(6));
+      session.agentUsage.set(agentId, cur);
     }
     const text = describeLiveActivity(event);
     if (!text) return;
@@ -14029,15 +14056,26 @@ var TeamOrchestrator = class {
     for (const ag of agents) {
       const { loadout } = resolveLoadoutForAgent(session.profile, ag.agentId, ag.role, ag.moduleId);
       const effortKey = ag.role === "developer" ? "dev" : ag.role;
+      const au = session.agentUsage.get(ag.agentId) ?? {
+        totalTokens: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0
+      };
+      const agHitRate = au.inputTokens > 0 ? Math.min(1, Number((au.cachedInputTokens / au.inputTokens).toFixed(4))) : 0;
       agentInspect[ag.agentId] = {
         slotId: ag.slotId,
         reasoningEffort: session.profile.models.role_reasoning_effort[ag.role] ?? session.profile.models.role_reasoning_effort[effortKey] ?? null,
         nativeSessionId: ag.nativeSessionId,
+        worktreePath: ag.worktreePath,
+        branchName: ag.branchName,
         equippedSkills: [...loadout.skills],
         equippedMcps: [...loadout.mcp_servers],
         enabledPlugins: [...loadout.enabled_plugins],
         customInstructions: loadout.custom_instructions,
-        recentActions: [...session.agentLogs.get(ag.agentId) ?? []]
+        recentActions: [...session.agentLogs.get(ag.agentId) ?? []],
+        usage: { ...au, cacheHitRate: agHitRate }
       };
     }
     const { inputTokens, cachedInputTokens, outputTokens } = session.usageTotals;
@@ -14276,6 +14314,72 @@ var TeamOrchestrator = class {
     });
     session.store.updateRunStatus(session.runId, "delivered", "human");
     return { deliveredSha, snapshot: this.emitSnapshot(session.runId) };
+  }
+  /**
+   * PR Review -> Rework closure: when inspecting the pre-delivery diff and spotting issues,
+   * send structured rework feedback back to the target module/developer, reopen the run to
+   * `running`, create a rework ticket, and wake the owner to fix & re-verify.
+   */
+  async requestDeliveryRework(input) {
+    const feedback = input.feedback.trim();
+    if (!feedback) throw new Error("Rework feedback is required");
+    const session = this.getSession(input.runId);
+    const agents = session.store.listAgents(session.runId);
+    const explicitTarget = input.targetAgentId?.trim();
+    const modTarget = input.moduleId?.trim();
+    const owner = (explicitTarget ? agents.find((a) => a.agentId === explicitTarget) : void 0) ?? (modTarget ? agents.find((a) => a.role === "developer" && a.moduleId === modTarget) : void 0) ?? agents.find((a) => a.role === "developer") ?? agents.find((a) => a.role === "architect") ?? agents[0];
+    if (!owner) throw new RecordNotFoundError(`No agents available for rework in run ${session.runId}`);
+    const run = session.store.getRun(session.runId);
+    if (run.status !== "running") {
+      session.store.updateRunStatus(session.runId, "running", "human");
+    }
+    const { revId, integrationSha, contractEpoch } = await session.bus.currentBaseline();
+    const ticketId = shortId("RW");
+    session.store.createTicket({
+      ticketId,
+      runId: session.runId,
+      kind: "bug",
+      title: `\u4EA4\u4ED8\u5BA1\u9605\u8FD4\u5DE5\uFF1A${feedback.slice(0, 64)}`,
+      objective: `Human pre-delivery PR review requested changes:
+${feedback}
+Please fix within your write_scope, run hidden verification, and resubmit.`,
+      moduleId: owner.moduleId ?? modTarget ?? null,
+      creatorAgentId: "human",
+      assigneeAgentId: owner.agentId,
+      basedOnRevId: revId,
+      basedOnSha: integrationSha,
+      contractEpoch,
+      state: "In_Progress",
+      actor: "human"
+    });
+    session.store.updateTicketHumanGuidance(ticketId, feedback, "In_Progress", false, "human");
+    await session.bus.openThreadAndNotify({
+      kind: "review",
+      topic: `\u4EA4\u4ED8\u5BA1\u9605\u6253\u56DE (${ticketId})`,
+      relatedTicketId: ticketId,
+      senderId: "human",
+      recipientId: owner.agentId,
+      messageKind: "human_interject",
+      stance: "disagree",
+      content: `[\u4EA4\u4ED8\u5BA1\u9605\u6253\u56DE ${ticketId}] ${feedback}`,
+      basedOnRevId: revId,
+      wakeTargets: [owner.agentId],
+      wakeReason: `delivery_rework:${ticketId}`,
+      actor: "human"
+    });
+    if (owner.state === "Paused" || owner.state === "Error" || owner.state === "Blocked_Human") {
+      session.bus.transitionAgent(owner.agentId, "Idle", { actor: "human" });
+    } else if (owner.state === "Working") {
+      await session.router.steerTurn(session.runId, owner.agentId, feedback).catch(() => false);
+    }
+    if (input.autoDrain) {
+      await this.drainWithQaGate(session);
+    }
+    return {
+      ticketId,
+      assigneeAgentId: owner.agentId,
+      snapshot: this.emitSnapshot(session.runId)
+    };
   }
   async closeRun(runId) {
     const session = this.getSession(runId);
@@ -14784,6 +14888,39 @@ var MCP_APP_ROOM_JS = `
     }).join("");
   }
 
+  function splitDiffByFile(diffText) {
+    const raw = String(diffText || "").trim();
+    if (!raw) return [];
+    const chunks = raw.split(/(?=^diff --git )/m).filter((c) => c.trim());
+    if (chunks.length <= 1 && !raw.startsWith("diff --git ")) {
+      return [{ file: "\u53D8\u66F4\u8BE6\u60C5", add: 0, del: 0, body: raw }];
+    }
+    return chunks.map((chunk) => {
+      const lines = chunk.split(/\\r?\\n/);
+      const hdr = /^diff --git a/(.+?) b/(.+)$/.exec(lines[0] || "");
+      const file = hdr ? hdr[2] : (lines[0] || "file");
+      let add = 0;
+      let del = 0;
+      for (const ln of lines) {
+        if (ln.startsWith("+") && !ln.startsWith("+++")) add += 1;
+        else if (ln.startsWith("-") && !ln.startsWith("---")) del += 1;
+      }
+      return { file, add, del, body: chunk };
+    });
+  }
+
+  function renderFileGroupedDiff(diffText) {
+    const files = splitDiffByFile(diffText);
+    if (files.length === 0) return '<div class="muted">(\u65E0\u4EE3\u7801\u6587\u672C\u5DEE\u5F02)</div>';
+    return files.map((f, idx) =>
+      '<details class="diff-file"' + (idx < 4 ? " open" : "") + '>' +
+      '<summary><span>' + esc(f.file) + '</span><span>' +
+      (f.add > 0 ? '<span class="badge ok">+' + f.add + '</span> ' : '') +
+      (f.del > 0 ? '<span class="badge danger">-' + f.del + '</span>' : '') +
+      '</span></summary><div class="diff">' + renderColoredDiff(f.body) + '</div></details>'
+    ).join("");
+  }
+
   function fmtRelTime(iso) {
     if (!iso) return "";
     const diff = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
@@ -14829,7 +14966,7 @@ var MCP_APP_ROOM_JS = `
     const run = snap?.run;
     const msgCount = (snap?.threads || []).reduce((n, t) => n + (t.messages?.length || 0), 0);
     const actEntries = Object.entries(snap?.agentActivity || {}).map(([k, v]) => k + ":" + (v?.summary || "") + ":" + (v?.updatedAt || ""));
-    const inspectEntries = Object.entries(snap?.agentInspect || {}).map(([k, v]) => k + ":" + (v?.equippedMcps?.length || 0) + ":" + (v?.equippedSkills?.length || 0) + ":" + (v?.enabledPlugins?.length || 0) + ":" + (v?.recentActions?.length || 0));
+    const inspectEntries = Object.entries(snap?.agentInspect || {}).map(([k, v]) => k + ":" + (v?.equippedMcps?.length || 0) + ":" + (v?.equippedSkills?.length || 0) + ":" + (v?.enabledPlugins?.length || 0) + ":" + (v?.recentActions?.length || 0) + ":" + (v?.usage?.totalTokens || 0));
     return JSON.stringify([
       run?.runId || "", run?.status || "", run?.totalTokens || 0,
       snap?.verification?.configured ? snap?.verification?.command : "none",
@@ -14846,6 +14983,7 @@ var MCP_APP_ROOM_JS = `
       state.selectedAgentId || "",
       state.chatFilter || "all",
       state.chatTarget || "",
+      state.reworkTarget || "",
       JSON.stringify(state.planModCounts),
       state.confirmAction || "",
       state.showNewRunForm ? 1 : 0,
@@ -14857,8 +14995,13 @@ var MCP_APP_ROOM_JS = `
 
   function captureInteractionState(root) {
     const scrollByRev = {};
+    let chatAtBottom = !state.chatHasRendered;
     root.querySelectorAll("[data-diff-box]").forEach((box) => {
-      scrollByRev[box.getAttribute("data-diff-box")] = box.scrollTop;
+      const k = box.getAttribute("data-diff-box");
+      if (k === "chat-stream") {
+        chatAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 48;
+      }
+      scrollByRev[k] = box.scrollTop;
     });
     const active = document.activeElement;
     let focusKey = null;
@@ -14871,13 +15014,21 @@ var MCP_APP_ROOM_JS = `
       else if (active.hasAttribute("data-plan-verify")) focusKey = '[data-plan-verify]';
       if (typeof active.selectionStart === "number") { selStart = active.selectionStart; selEnd = active.selectionEnd; }
     }
-    return { scrollByRev, focusKey, selStart, selEnd };
+    return { scrollByRev, chatAtBottom, focusKey, selStart, selEnd };
   }
 
   function restoreInteractionState(root, saved) {
     for (const [rev, top] of Object.entries(saved.scrollByRev || {})) {
       const box = root.querySelector('[data-diff-box="' + rev + '"]');
-      if (box) box.scrollTop = top;
+      if (box) {
+        if (rev === "chat-stream" && saved.chatAtBottom) box.scrollTop = box.scrollHeight;
+        else box.scrollTop = top;
+      }
+    }
+    const chatBox = root.querySelector('[data-diff-box="chat-stream"]');
+    if (chatBox) {
+      if (!state.chatHasRendered || saved.chatAtBottom) chatBox.scrollTop = chatBox.scrollHeight;
+      state.chatHasRendered = true;
     }
     if (saved.focusKey) {
       const el = root.querySelector(saved.focusKey);
@@ -15000,7 +15151,8 @@ var MCP_APP_ROOM_JS = `
               const curCnt = state.planModCounts[m.moduleId] ?? (cfg?.roles?.module_overrides?.[m.moduleId] ?? cfg?.roles?.dev_per_module ?? 1);
               return '<div class="row between" style="padding:5px 0;border-bottom:1px dashed var(--border)">' +
                 '<div><strong>' + esc(m.name) + '</strong> <span class="mono muted">(' + esc(m.moduleId) + ')</span> ' +
-                (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' +
+                (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") +
+                ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">\u4F9D\u8D56 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') + '</div>' +
                 '<div class="row"><span class="muted">\u5F00\u53D1\u4EBA\u6570</span><div class="stepper">' +
                 '<button type="button" data-plan-mod="' + esc(m.moduleId) + '" data-plan-d="-1"' + (curCnt <= 1 ? " disabled" : "") + '>\u2212</button>' +
                 '<span class="val">' + esc(curCnt) + '</span>' +
@@ -15028,16 +15180,25 @@ var MCP_APP_ROOM_JS = `
       const sd = state.summaryDiff;
       const prCls = run.status === "awaiting_delivery" ? "card pr-card" : "card";
       leftCol += '<div class="' + prCls + '"><div class="card-head"><h3><span class="stage-tag">PR \u603B\u89C8</span> \u4EA4\u4ED8\u524D\u51C0\u6539\u52A8\uFF08' + esc(run.sourceBranch || "main") + ' \u2192 ' + esc(run.integrationBranch) + '\uFF09</h3>' +
-        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "\u6536\u8D77\u603B Diff" : "\u67E5\u770B\u5168\u90E8\u51C0\u6539\u52A8") + '</button></div>';
+        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "\u6536\u8D77\u603B Diff" : "\u6309\u6587\u4EF6\u5BA1\u9605\u5168\u90E8\u51C0\u6539\u52A8") + '</button></div>';
       if (sd) {
-        leftCol += '<div class="row" style="margin-bottom:6px">' +
+        leftCol += '<div class="row" style="margin-bottom:8px">' +
           '<span class="badge info">\u6539\u52A8 ' + esc(sd.files_changed?.length || 0) + ' \u4E2A\u6587\u4EF6</span>' +
           '<span class="badge ok">+' + esc(sd.insertions || 0) + '</span>' +
           '<span class="badge danger">-' + esc(sd.deletions || 0) + '</span></div>' +
-          (sd.files_changed?.length ? '<div style="margin-bottom:6px">' + sd.files_changed.map((f) => '<span class="scope-tag">' + esc(f) + '</span>').join("") + '</div>' : '') +
-          '<div class="diff" data-diff-box="summary">' + renderColoredDiff(sd.diff || "(\u65E0\u4EE3\u7801\u6587\u672C\u5DEE\u5F02)") + '</div>';
+          renderFileGroupedDiff(sd.diff || "");
       } else {
-        leftCol += '<div class="muted">\u5171\u7ECF\u8FC7 ' + verifiedRevs.length + ' \u6B21\u9A8C\u6536\u5408\u5165\u3002\u70B9\u51FB\u53F3\u4FA7\u6309\u94AE\u53EF\u4E00\u952E\u67E5\u770B\u5408\u5E76\u5230 <span class="mono">' + esc(run.sourceBranch || "main") + '</span> \u524D\u7684\u5168\u90E8\u51C0\u4EE3\u7801\u5DEE\u5F02\u3002</div>';
+        leftCol += '<div class="muted">\u5171\u7ECF\u8FC7 ' + verifiedRevs.length + ' \u6B21\u9A8C\u6536\u5408\u5165\u3002\u70B9\u51FB\u53F3\u4FA7\u6309\u94AE\u53EF\u50CF GitHub PR \u4E00\u6837\u6309\u6587\u4EF6\u6298\u53E0\u5BA1\u9605\u5168\u90E8\u51C0\u4EE3\u7801\u5DEE\u5F02\u3002</div>';
+      }
+      if (!isTerminal) {
+        const modPills = mods.length > 0
+          ? '<div class="row" style="margin-top:8px;margin-bottom:5px"><span class="muted">\u6253\u56DE\u7ED9\uFF1A</span>' +
+            '<button type="button" class="chip ' + (!state.reworkTarget ? "on" : "") + '" data-rework-mod="">\u81EA\u52A8\u6307\u6D3E</button>' +
+            mods.map((m) => '<button type="button" class="chip ' + (state.reworkTarget === m.moduleId ? "on" : "") + '" data-rework-mod="' + esc(m.moduleId) + '">' + esc(m.name) + ' (' + esc(m.moduleId) + ')</button>').join("") + '</div>'
+          : "";
+        leftCol += '<div class="subbox">' + modPills +
+          '<div class="row"><input id="in-rework-fb" value="' + esc(state.reworkDraft || "") + '" placeholder="\u5BA1\u9605 Diff \u53D1\u73B0\u7455\u75B5\uFF1F\u5199\u4E0B\u4FEE\u6539\u610F\u89C1\uFF0C\u4E00\u952E\u6253\u56DE\u5BF9\u5E94\u5F00\u53D1\u8005\u8FD4\u5DE5\u5E76\u91CD\u65B0\u9A8C\u6536..." style="flex:1" />' +
+          '<button type="button" id="btn-send-rework">\u6253\u56DE\u8FD4\u5DE5\u4FEE\u6539</button></div></div>';
       }
       leftCol += '</div>';
     }
@@ -15047,7 +15208,9 @@ var MCP_APP_ROOM_JS = `
       leftCol += '<div class="card"><div class="card-head"><h3>\u6A21\u5757\u8FB9\u754C\u4E0E\u4EFB\u52A1\u8FDB\u5EA6</h3><span class="muted">' + mods.length + ' \u4E2A\u6A21\u5757 \xB7 ' + tks.length + ' \u9879\u4EFB\u52A1</span></div>';
       if (mods.length > 0) {
         leftCol += '<div style="margin-bottom:' + (tks.length > 0 ? "10px" : "0") + '">' + mods.map((m) =>
-          '<div class="brief-item"><div class="row between"><strong>' + esc(m.name) + '</strong><span class="badge">' + esc(m.moduleId) + '</span></div>' +
+          '<div class="brief-item"><div class="row between"><div><strong>' + esc(m.name) + '</strong>' +
+          ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">\u4F9D\u8D56 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') +
+          '</div><span class="badge">' + esc(m.moduleId) + '</span></div>' +
           '<div style="margin-top:4px">' + (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div></div>'
         ).join("") + '</div>';
       }
@@ -15146,6 +15309,12 @@ var MCP_APP_ROOM_JS = `
         ? '<div class="muted" style="margin-top:4px">' + (a.state === "Working" ? '<span class="pulse-dot"></span>' : '') + esc(act.summary) + ' \xB7 ' + esc(fmtRelTime(act.updatedAt)) + '</div>'
         : "";
       const equipCount = (insp?.equippedMcps?.length || 0) + (insp?.equippedSkills?.length || 0) + (insp?.enabledPlugins?.length || 0);
+      const agUsage = insp?.usage;
+      const agUsageLine = agUsage && (agUsage.totalTokens > 0 || agUsage.costUsd > 0)
+        ? '<div class="muted" style="margin-top:3px;font-size:11px">\u7528\u91CF\uFF1A' + esc(agUsage.totalTokens.toLocaleString()) + ' tok' +
+          (agUsage.inputTokens > 0 ? ' \xB7 \u7F13\u5B58 ' + Math.round(agUsage.cacheHitRate * 100) + '%' : '') +
+          (agUsage.costUsd > 0 ? ' \xB7 $' + esc(Number(agUsage.costUsd).toFixed(3)) : '') + '</div>'
+        : "";
 
       let drawerHtml = "";
       if (isSel) {
@@ -15176,11 +15345,17 @@ var MCP_APP_ROOM_JS = `
         }).join("");
 
         const trail = insp?.recentActions || [];
+        const wtPath = insp?.worktreePath || a.worktreePath || "";
+        const brName = insp?.branchName || a.branchName || "";
         drawerHtml = '<div class="agent-drawer">' +
           '<div class="row">' + ctrlBtns + '</div>' +
           '<div class="muted">\u6A21\u578B\uFF1A<span class="mono">' + esc(insp?.slotId || a.slotId || "-") + '</span>' +
           (insp?.reasoningEffort ? ' \xB7 \u63A8\u7406 ' + esc(insp.reasoningEffort) : '') +
           (insp?.nativeSessionId ? ' \xB7 \u539F\u751F\u7EBF\u7A0B <span class="mono">' + esc(insp.nativeSessionId.slice(0, 14)) + '</span>' : '') + '</div>' +
+          (wtPath
+            ? '<div class="row between"><span class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1" title="' + esc(wtPath) + '">' + (brName ? esc(brName) + ' \xB7 ' : '') + esc(wtPath) + '</span>' +
+              '<button type="button" class="ghost" style="padding:2px 7px;font-size:11px" data-copy-text="' + esc(wtPath) + '">\u590D\u5236\u8DEF\u5F84</button></div>'
+            : '') +
           (agTickets.length > 0
             ? '<div><div class="muted" style="font-weight:600;margin-bottom:3px">\u5F53\u524D\u5DE5\u5355</div>' +
               agTickets.map((t) => '<div class="muted">\u2022 ' + esc(t.title) + '\uFF08' + esc(TICKET_CN[t.state] || t.state) + '\uFF09</div>').join("") + '</div>'
@@ -15198,7 +15373,7 @@ var MCP_APP_ROOM_JS = `
       rightCol += '<div class="brief-item agent-card ' + (isSel ? "selected" : "") + '" data-select-agent="' + esc(a.agentId) + '">' +
         '<div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong>' +
         (equipCount > 0 ? '<span class="badge">\u88C5\u5907 ' + equipCount + '</span>' : '') + '</div>' +
-        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine +
+        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine + agUsageLine +
         (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">\u53EA\u8BFB\u5206\u6790 / \u9A8C\u6536</div>') +
         drawerHtml + '</div>';
     }
@@ -15217,6 +15392,7 @@ var MCP_APP_ROOM_JS = `
     else if (t.id === "in-goal") state.startForm.goal = t.value || "";
     else if (t.id === "in-verify") state.startForm.verifyCmd = t.value || "";
     else if (t.id === "in-team-steer") state.teamSteerDraft = t.value || "";
+    else if (t.id === "in-rework-fb") state.reworkDraft = t.value || "";
     else if (t.hasAttribute?.("data-plan-verify")) state.planVerifyCmd = t.value || "";
     else if (t.hasAttribute?.("data-interject-in")) state.interjectDrafts[t.getAttribute("data-interject-in")] = t.value || "";
     else if (t.hasAttribute?.("data-guide")) state.guideDrafts[t.getAttribute("data-guide")] = t.value || "";
@@ -15231,6 +15407,9 @@ var MCP_APP_ROOM_JS = `
     if (ev.key === "Enter" && ev.target?.id === "in-team-steer") {
       ev.preventDefault();
       document.getElementById("btn-team-steer")?.click();
+    } else if (ev.key === "Enter" && ev.target?.id === "in-rework-fb") {
+      ev.preventDefault();
+      document.getElementById("btn-send-rework")?.click();
     } else if (ev.key === "Enter" && ev.target?.hasAttribute?.("data-interject-in")) {
       ev.preventDefault();
       const tid = ev.target.getAttribute("data-interject-in");
@@ -15251,7 +15430,44 @@ var MCP_APP_ROOM_JS = `
       }
       return;
     }
-    if (btn.hasAttribute("data-chat-filter")) {
+    if (btn.hasAttribute("data-copy-text")) {
+      ev.stopPropagation();
+      const val = btn.getAttribute("data-copy-text") || "";
+      if (val) {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(val);
+          else {
+            const ta = document.createElement("textarea");
+            ta.value = val;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          setToast("\u5DF2\u590D\u5236\u5DE5\u4F5C\u533A\u8DEF\u5F84");
+        } catch {
+          setToast("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u590D\u5236");
+        }
+      }
+    } else if (btn.hasAttribute("data-rework-mod")) {
+      state.reworkTarget = btn.getAttribute("data-rework-mod") || "";
+      renderRoom(true);
+    } else if (btn.id === "btn-send-rework") {
+      const feedback = (state.reworkDraft || document.getElementById("in-rework-fb")?.value || "").trim();
+      if (!feedback) return setToast("\u8BF7\u5148\u586B\u5199\u8FD4\u5DE5\u4FEE\u6539\u610F\u89C1");
+      const res = await callTool("ai_team_request_rework", {
+        run_id: runId,
+        feedback,
+        module_id: state.reworkTarget || undefined,
+        background: true,
+      }, { forceRoom: true });
+      if (res?.ok) {
+        state.reworkDraft = "";
+        state.summaryDiff = null;
+        setToast("\u5DF2\u6253\u56DE\u8FD4\u5DE5\uFF0C\u76F8\u5173\u6210\u5458\u6B63\u5728\u4FEE\u6539");
+        renderRoom(true);
+      }
+    } else if (btn.hasAttribute("data-chat-filter")) {
       state.chatFilter = btn.getAttribute("data-chat-filter") || "all";
       renderRoom(true);
     } else if (btn.hasAttribute("data-chat-target")) {
@@ -15929,6 +16145,10 @@ var MCP_APP_CLIENT_JS = `
     selectedAgentId: null,
     chatFilter: "all",
     chatTarget: "",
+    reworkDraft: "",
+    reworkTarget: "",
+    chatHasRendered: false,
+    sseConnected: false,
     interjectDrafts: {},
     teamSteerDraft: "",
     guideDrafts: {},
@@ -16131,7 +16351,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.2.0" },
+          appInfo: { name: "harness-team-room", version: "2.3.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -16146,9 +16366,22 @@ ${MCP_APP_SETTINGS_JS}
       callTool("ai_team_inventory", {}),
       callTool("ai_team_status", {}),
     ]);
+    if (useHttpBridge && typeof EventSource !== "undefined") {
+      try {
+        const es = new EventSource("/api/events");
+        es.onopen = () => { state.sseConnected = true; };
+        es.onerror = () => { state.sseConnected = false; };
+        es.addEventListener("snapshot", (ev) => {
+          try {
+            const parsed = JSON.parse(ev.data || "{}");
+            if (parsed.snapshot) applyStructured({ snapshot: parsed.snapshot });
+          } catch {}
+        });
+      } catch {}
+    }
     setInterval(() => {
       const st = state.snapshot?.run?.status;
-      if (state.tab === "room" && st && st !== "delivered" && st !== "stopped" && st !== "failed") {
+      if (!state.sseConnected && state.tab === "room" && st && st !== "delivered" && st !== "stopped" && st !== "failed") {
         void callTool("ai_team_status", { run_id: state.snapshot.run.runId }, { silent: true });
       }
     }, 3000);
@@ -16466,6 +16699,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .trail-list { max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .trail-item { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.diff-file {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+  margin-bottom: 8px; overflow: hidden;
+}
+.diff-file summary {
+  cursor: pointer; padding: 7px 10px; font-family: var(--mono); font-size: 12px;
+  font-weight: 600; background: var(--surface-2); display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; list-style: none;
+}
+.diff-file .diff { margin-top: 0; border: none; border-radius: 0; max-height: 260px; }
+.dep-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; margin-left: 4px;
+  background: var(--info-bg); color: var(--info); font-size: 10.5px; font-weight: 600;
+}
 details.fold summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; padding: 4px 0; }
 `;
 
@@ -16517,6 +16764,8 @@ var LocalConsoleServer = class {
   preferredPort;
   server = null;
   boundPort = null;
+  sseClients = /* @__PURE__ */ new Set();
+  unsubscribe = null;
   constructor(dispatcher, preferredPort = DEFAULT_CODEX_CONSOLE_PORT) {
     this.dispatcher = dispatcher;
     this.preferredPort = preferredPort;
@@ -16531,13 +16780,39 @@ var LocalConsoleServer = class {
     }, this.preferredPort);
     this.server = bound.server;
     this.boundPort = bound.port;
+    if (typeof this.dispatcher.subscribeLive === "function") {
+      this.unsubscribe = this.dispatcher.subscribeLive((ev) => this.broadcast(ev));
+    }
     return `http://127.0.0.1:${bound.port}`;
   }
   async stop() {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    for (const client of this.sseClients) {
+      try {
+        client.end();
+      } catch {
+      }
+    }
+    this.sseClients.clear();
     const srv = this.server;
     this.server = null;
     this.boundPort = null;
     await closeHttpServer(srv);
+  }
+  broadcast(update) {
+    if (this.sseClients.size === 0) return;
+    const frame = `event: ${update.type}
+data: ${JSON.stringify(update)}
+
+`;
+    for (const client of this.sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        this.sseClients.delete(client);
+      }
+    }
   }
   async handleRequest(req, res) {
     if (!isAllowedLoopbackOrigin(req.headers.origin)) {
@@ -16554,7 +16829,18 @@ var LocalConsoleServer = class {
       return;
     }
     if (req.method === "GET" && reqUrl.pathname === "/api/health") {
-      sendJson2(res, 200, { ok: true, url: this.url });
+      sendJson2(res, 200, { ok: true, url: this.url, sse: true });
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive"
+      });
+      res.write(": connected\n\n");
+      this.sseClients.add(res);
+      req.on("close", () => this.sseClients.delete(res));
       return;
     }
     if (req.method === "POST" && reqUrl.pathname === "/api/tool") {
@@ -16873,6 +17159,22 @@ var CODEX_PLUGIN_TOOLS = [
     _meta: ROOM_UI_META
   },
   {
+    name: "ai_team_request_rework",
+    description: "Send pre-delivery PR review feedback back to a module/agent, reopen the run, create a rework ticket, and wake the owner to fix and re-verify.",
+    inputSchema: {
+      type: "object",
+      required: ["feedback"],
+      properties: {
+        run_id: { type: "string" },
+        feedback: { type: "string", description: "Specific PR review comments or requested changes." },
+        module_id: { type: "string", description: "Optional target module ID." },
+        target_agent: { type: "string", description: "Optional target agent ID." },
+        background: { type: "boolean" }
+      }
+    },
+    _meta: ROOM_UI_META
+  },
+  {
     name: "ai_team_list_models",
     description: "Discover runnable models across Codex (~/.codex/models_cache.json), DeepSeek Harness, configured slots, and OpenAI-compatible APIs.",
     inputSchema: {
@@ -16949,6 +17251,9 @@ var CodexPluginMcpServer = class {
   get consoleUrl() {
     return this.consoleServer?.url ?? null;
   }
+  subscribeLive(listener) {
+    return this.orchestrator.subscribe(listener);
+  }
   async startLocalConsole(preferredPort) {
     if (!this.consoleServer) {
       this.consoleServer = new LocalConsoleServer(this, preferredPort);
@@ -16980,7 +17285,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.2.0" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.3.0" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
@@ -17292,6 +17597,30 @@ ${summarizeRunSnapshot(snapshot)}`,
               delivered_sha: deliveredSha,
               target_branch: snapshot.run.sourceBranch,
               snapshot
+            }
+          };
+        }
+        case "ai_team_request_rework": {
+          const background = args.background === true;
+          emitNarrated(`\u{1F501} \u5DF2\u5C06\u5BA1\u9605\u8FD4\u5DE5\u610F\u89C1\u6253\u56DE\u7ED9\u56E2\u961F\uFF0C\u6B63\u5728\u5524\u9192\u5BF9\u5E94\u6210\u5458\u4FEE\u6539...`);
+          const { ticketId, assigneeAgentId, snapshot: initialSnap } = await this.tools.requestRework({
+            ...args,
+            auto_drain: !background
+          });
+          if (background) {
+            void this.orchestrator.drainWithQaGate(this.orchestrator.getSession(initialSnap.run.runId)).catch(() => {
+            });
+          }
+          const flow = await this.runCheckpointFlow(initialSnap, background, emitNarrated);
+          return {
+            text: `\u5DF2\u521B\u5EFA\u8FD4\u5DE5\u5355 \`${ticketId}\` \u5E76\u6D3E\u53D1\u7ED9 \`${assigneeAgentId}\`\u3002
+
+${summarizeRunSnapshot(flow.snapshot)}`,
+            structured: {
+              ok: true,
+              ticket_id: ticketId,
+              assignee_agent_id: assigneeAgentId,
+              snapshot: flow.snapshot
             }
           };
         }

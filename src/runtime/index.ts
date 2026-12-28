@@ -53,6 +53,7 @@ export type { DetectedVerification } from "./verify-detector.js";
 export type {
   AgentActivityEntry,
   AgentInspectInfo,
+  AgentUsageSummary,
   LiveSubscriber,
   LiveUpdateEvent,
   RunSession,

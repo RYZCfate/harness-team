@@ -73,11 +73,21 @@ export interface AgentInspectView {
   slotId: string;
   reasoningEffort: string | null;
   nativeSessionId: string | null;
+  worktreePath: string | null;
+  branchName: string | null;
   equippedSkills: string[];
   equippedMcps: string[];
   enabledPlugins: string[];
   customInstructions: string;
   recentActions: { summary: string; updatedAt: string }[];
+  usage?: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cacheHitRate: number;
+    costUsd: number;
+  };
 }
 
 export interface HostInventoryView {
@@ -364,6 +374,8 @@ export function useLiveRoom(apiBaseUrl: string) {
     setStatusMsg("");
   };
 
+  const clearSummaryDiff = () => setSummaryDiff(null);
+
   return {
     snapshot,
     liveFeed,
@@ -377,6 +389,7 @@ export function useLiveRoom(apiBaseUrl: string) {
     postAction,
     toggleDiff,
     toggleSummaryDiff,
+    clearSummaryDiff,
     quickStart,
     recoverRun,
     resetView,

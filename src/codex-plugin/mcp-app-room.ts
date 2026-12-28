@@ -80,6 +80,39 @@ export const MCP_APP_ROOM_JS = `
     }).join("");
   }
 
+  function splitDiffByFile(diffText) {
+    const raw = String(diffText || "").trim();
+    if (!raw) return [];
+    const chunks = raw.split(/(?=^diff --git )/m).filter((c) => c.trim());
+    if (chunks.length <= 1 && !raw.startsWith("diff --git ")) {
+      return [{ file: "变更详情", add: 0, del: 0, body: raw }];
+    }
+    return chunks.map((chunk) => {
+      const lines = chunk.split(/\\r?\\n/);
+      const hdr = /^diff --git a\/(.+?) b\/(.+)$/.exec(lines[0] || "");
+      const file = hdr ? hdr[2] : (lines[0] || "file");
+      let add = 0;
+      let del = 0;
+      for (const ln of lines) {
+        if (ln.startsWith("+") && !ln.startsWith("+++")) add += 1;
+        else if (ln.startsWith("-") && !ln.startsWith("---")) del += 1;
+      }
+      return { file, add, del, body: chunk };
+    });
+  }
+
+  function renderFileGroupedDiff(diffText) {
+    const files = splitDiffByFile(diffText);
+    if (files.length === 0) return '<div class="muted">(无代码文本差异)</div>';
+    return files.map((f, idx) =>
+      '<details class="diff-file"' + (idx < 4 ? " open" : "") + '>' +
+      '<summary><span>' + esc(f.file) + '</span><span>' +
+      (f.add > 0 ? '<span class="badge ok">+' + f.add + '</span> ' : '') +
+      (f.del > 0 ? '<span class="badge danger">-' + f.del + '</span>' : '') +
+      '</span></summary><div class="diff">' + renderColoredDiff(f.body) + '</div></details>'
+    ).join("");
+  }
+
   function fmtRelTime(iso) {
     if (!iso) return "";
     const diff = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
@@ -125,7 +158,7 @@ export const MCP_APP_ROOM_JS = `
     const run = snap?.run;
     const msgCount = (snap?.threads || []).reduce((n, t) => n + (t.messages?.length || 0), 0);
     const actEntries = Object.entries(snap?.agentActivity || {}).map(([k, v]) => k + ":" + (v?.summary || "") + ":" + (v?.updatedAt || ""));
-    const inspectEntries = Object.entries(snap?.agentInspect || {}).map(([k, v]) => k + ":" + (v?.equippedMcps?.length || 0) + ":" + (v?.equippedSkills?.length || 0) + ":" + (v?.enabledPlugins?.length || 0) + ":" + (v?.recentActions?.length || 0));
+    const inspectEntries = Object.entries(snap?.agentInspect || {}).map(([k, v]) => k + ":" + (v?.equippedMcps?.length || 0) + ":" + (v?.equippedSkills?.length || 0) + ":" + (v?.enabledPlugins?.length || 0) + ":" + (v?.recentActions?.length || 0) + ":" + (v?.usage?.totalTokens || 0));
     return JSON.stringify([
       run?.runId || "", run?.status || "", run?.totalTokens || 0,
       snap?.verification?.configured ? snap?.verification?.command : "none",
@@ -142,6 +175,7 @@ export const MCP_APP_ROOM_JS = `
       state.selectedAgentId || "",
       state.chatFilter || "all",
       state.chatTarget || "",
+      state.reworkTarget || "",
       JSON.stringify(state.planModCounts),
       state.confirmAction || "",
       state.showNewRunForm ? 1 : 0,
@@ -153,8 +187,13 @@ export const MCP_APP_ROOM_JS = `
 
   function captureInteractionState(root) {
     const scrollByRev = {};
+    let chatAtBottom = !state.chatHasRendered;
     root.querySelectorAll("[data-diff-box]").forEach((box) => {
-      scrollByRev[box.getAttribute("data-diff-box")] = box.scrollTop;
+      const k = box.getAttribute("data-diff-box");
+      if (k === "chat-stream") {
+        chatAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 48;
+      }
+      scrollByRev[k] = box.scrollTop;
     });
     const active = document.activeElement;
     let focusKey = null;
@@ -167,13 +206,21 @@ export const MCP_APP_ROOM_JS = `
       else if (active.hasAttribute("data-plan-verify")) focusKey = '[data-plan-verify]';
       if (typeof active.selectionStart === "number") { selStart = active.selectionStart; selEnd = active.selectionEnd; }
     }
-    return { scrollByRev, focusKey, selStart, selEnd };
+    return { scrollByRev, chatAtBottom, focusKey, selStart, selEnd };
   }
 
   function restoreInteractionState(root, saved) {
     for (const [rev, top] of Object.entries(saved.scrollByRev || {})) {
       const box = root.querySelector('[data-diff-box="' + rev + '"]');
-      if (box) box.scrollTop = top;
+      if (box) {
+        if (rev === "chat-stream" && saved.chatAtBottom) box.scrollTop = box.scrollHeight;
+        else box.scrollTop = top;
+      }
+    }
+    const chatBox = root.querySelector('[data-diff-box="chat-stream"]');
+    if (chatBox) {
+      if (!state.chatHasRendered || saved.chatAtBottom) chatBox.scrollTop = chatBox.scrollHeight;
+      state.chatHasRendered = true;
     }
     if (saved.focusKey) {
       const el = root.querySelector(saved.focusKey);
@@ -296,7 +343,8 @@ export const MCP_APP_ROOM_JS = `
               const curCnt = state.planModCounts[m.moduleId] ?? (cfg?.roles?.module_overrides?.[m.moduleId] ?? cfg?.roles?.dev_per_module ?? 1);
               return '<div class="row between" style="padding:5px 0;border-bottom:1px dashed var(--border)">' +
                 '<div><strong>' + esc(m.name) + '</strong> <span class="mono muted">(' + esc(m.moduleId) + ')</span> ' +
-                (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' +
+                (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") +
+                ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">依赖 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') + '</div>' +
                 '<div class="row"><span class="muted">开发人数</span><div class="stepper">' +
                 '<button type="button" data-plan-mod="' + esc(m.moduleId) + '" data-plan-d="-1"' + (curCnt <= 1 ? " disabled" : "") + '>−</button>' +
                 '<span class="val">' + esc(curCnt) + '</span>' +
@@ -324,16 +372,25 @@ export const MCP_APP_ROOM_JS = `
       const sd = state.summaryDiff;
       const prCls = run.status === "awaiting_delivery" ? "card pr-card" : "card";
       leftCol += '<div class="' + prCls + '"><div class="card-head"><h3><span class="stage-tag">PR 总览</span> 交付前净改动（' + esc(run.sourceBranch || "main") + ' → ' + esc(run.integrationBranch) + '）</h3>' +
-        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "收起总 Diff" : "查看全部净改动") + '</button></div>';
+        '<button type="button" class="' + (run.status === "awaiting_delivery" ? "primary" : "") + '" id="btn-summary-diff">' + (sd ? "收起总 Diff" : "按文件审阅全部净改动") + '</button></div>';
       if (sd) {
-        leftCol += '<div class="row" style="margin-bottom:6px">' +
+        leftCol += '<div class="row" style="margin-bottom:8px">' +
           '<span class="badge info">改动 ' + esc(sd.files_changed?.length || 0) + ' 个文件</span>' +
           '<span class="badge ok">+' + esc(sd.insertions || 0) + '</span>' +
           '<span class="badge danger">-' + esc(sd.deletions || 0) + '</span></div>' +
-          (sd.files_changed?.length ? '<div style="margin-bottom:6px">' + sd.files_changed.map((f) => '<span class="scope-tag">' + esc(f) + '</span>').join("") + '</div>' : '') +
-          '<div class="diff" data-diff-box="summary">' + renderColoredDiff(sd.diff || "(无代码文本差异)") + '</div>';
+          renderFileGroupedDiff(sd.diff || "");
       } else {
-        leftCol += '<div class="muted">共经过 ' + verifiedRevs.length + ' 次验收合入。点击右侧按钮可一键查看合并到 <span class="mono">' + esc(run.sourceBranch || "main") + '</span> 前的全部净代码差异。</div>';
+        leftCol += '<div class="muted">共经过 ' + verifiedRevs.length + ' 次验收合入。点击右侧按钮可像 GitHub PR 一样按文件折叠审阅全部净代码差异。</div>';
+      }
+      if (!isTerminal) {
+        const modPills = mods.length > 0
+          ? '<div class="row" style="margin-top:8px;margin-bottom:5px"><span class="muted">打回给：</span>' +
+            '<button type="button" class="chip ' + (!state.reworkTarget ? "on" : "") + '" data-rework-mod="">自动指派</button>' +
+            mods.map((m) => '<button type="button" class="chip ' + (state.reworkTarget === m.moduleId ? "on" : "") + '" data-rework-mod="' + esc(m.moduleId) + '">' + esc(m.name) + ' (' + esc(m.moduleId) + ')</button>').join("") + '</div>'
+          : "";
+        leftCol += '<div class="subbox">' + modPills +
+          '<div class="row"><input id="in-rework-fb" value="' + esc(state.reworkDraft || "") + '" placeholder="审阅 Diff 发现瑕疵？写下修改意见，一键打回对应开发者返工并重新验收..." style="flex:1" />' +
+          '<button type="button" id="btn-send-rework">打回返工修改</button></div></div>';
       }
       leftCol += '</div>';
     }
@@ -343,7 +400,9 @@ export const MCP_APP_ROOM_JS = `
       leftCol += '<div class="card"><div class="card-head"><h3>模块边界与任务进度</h3><span class="muted">' + mods.length + ' 个模块 · ' + tks.length + ' 项任务</span></div>';
       if (mods.length > 0) {
         leftCol += '<div style="margin-bottom:' + (tks.length > 0 ? "10px" : "0") + '">' + mods.map((m) =>
-          '<div class="brief-item"><div class="row between"><strong>' + esc(m.name) + '</strong><span class="badge">' + esc(m.moduleId) + '</span></div>' +
+          '<div class="brief-item"><div class="row between"><div><strong>' + esc(m.name) + '</strong>' +
+          ((m.dependsOn || []).length > 0 ? '<span class="dep-tag">依赖 ' + esc(m.dependsOn.join(", ")) + '</span>' : '') +
+          '</div><span class="badge">' + esc(m.moduleId) + '</span></div>' +
           '<div style="margin-top:4px">' + (m.writeScope || []).map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div></div>'
         ).join("") + '</div>';
       }
@@ -442,6 +501,12 @@ export const MCP_APP_ROOM_JS = `
         ? '<div class="muted" style="margin-top:4px">' + (a.state === "Working" ? '<span class="pulse-dot"></span>' : '') + esc(act.summary) + ' · ' + esc(fmtRelTime(act.updatedAt)) + '</div>'
         : "";
       const equipCount = (insp?.equippedMcps?.length || 0) + (insp?.equippedSkills?.length || 0) + (insp?.enabledPlugins?.length || 0);
+      const agUsage = insp?.usage;
+      const agUsageLine = agUsage && (agUsage.totalTokens > 0 || agUsage.costUsd > 0)
+        ? '<div class="muted" style="margin-top:3px;font-size:11px">用量：' + esc(agUsage.totalTokens.toLocaleString()) + ' tok' +
+          (agUsage.inputTokens > 0 ? ' · 缓存 ' + Math.round(agUsage.cacheHitRate * 100) + '%' : '') +
+          (agUsage.costUsd > 0 ? ' · $' + esc(Number(agUsage.costUsd).toFixed(3)) : '') + '</div>'
+        : "";
 
       let drawerHtml = "";
       if (isSel) {
@@ -472,11 +537,17 @@ export const MCP_APP_ROOM_JS = `
         }).join("");
 
         const trail = insp?.recentActions || [];
+        const wtPath = insp?.worktreePath || a.worktreePath || "";
+        const brName = insp?.branchName || a.branchName || "";
         drawerHtml = '<div class="agent-drawer">' +
           '<div class="row">' + ctrlBtns + '</div>' +
           '<div class="muted">模型：<span class="mono">' + esc(insp?.slotId || a.slotId || "-") + '</span>' +
           (insp?.reasoningEffort ? ' · 推理 ' + esc(insp.reasoningEffort) : '') +
           (insp?.nativeSessionId ? ' · 原生线程 <span class="mono">' + esc(insp.nativeSessionId.slice(0, 14)) + '</span>' : '') + '</div>' +
+          (wtPath
+            ? '<div class="row between"><span class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1" title="' + esc(wtPath) + '">' + (brName ? esc(brName) + ' · ' : '') + esc(wtPath) + '</span>' +
+              '<button type="button" class="ghost" style="padding:2px 7px;font-size:11px" data-copy-text="' + esc(wtPath) + '">复制路径</button></div>'
+            : '') +
           (agTickets.length > 0
             ? '<div><div class="muted" style="font-weight:600;margin-bottom:3px">当前工单</div>' +
               agTickets.map((t) => '<div class="muted">• ' + esc(t.title) + '（' + esc(TICKET_CN[t.state] || t.state) + '）</div>').join("") + '</div>'
@@ -494,7 +565,7 @@ export const MCP_APP_ROOM_JS = `
       rightCol += '<div class="brief-item agent-card ' + (isSel ? "selected" : "") + '" data-select-agent="' + esc(a.agentId) + '">' +
         '<div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong>' +
         (equipCount > 0 ? '<span class="badge">装备 ' + equipCount + '</span>' : '') + '</div>' +
-        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine +
+        '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine + agUsageLine +
         (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">只读分析 / 验收</div>') +
         drawerHtml + '</div>';
     }
@@ -513,6 +584,7 @@ export const MCP_APP_ROOM_JS = `
     else if (t.id === "in-goal") state.startForm.goal = t.value || "";
     else if (t.id === "in-verify") state.startForm.verifyCmd = t.value || "";
     else if (t.id === "in-team-steer") state.teamSteerDraft = t.value || "";
+    else if (t.id === "in-rework-fb") state.reworkDraft = t.value || "";
     else if (t.hasAttribute?.("data-plan-verify")) state.planVerifyCmd = t.value || "";
     else if (t.hasAttribute?.("data-interject-in")) state.interjectDrafts[t.getAttribute("data-interject-in")] = t.value || "";
     else if (t.hasAttribute?.("data-guide")) state.guideDrafts[t.getAttribute("data-guide")] = t.value || "";
@@ -527,6 +599,9 @@ export const MCP_APP_ROOM_JS = `
     if (ev.key === "Enter" && ev.target?.id === "in-team-steer") {
       ev.preventDefault();
       document.getElementById("btn-team-steer")?.click();
+    } else if (ev.key === "Enter" && ev.target?.id === "in-rework-fb") {
+      ev.preventDefault();
+      document.getElementById("btn-send-rework")?.click();
     } else if (ev.key === "Enter" && ev.target?.hasAttribute?.("data-interject-in")) {
       ev.preventDefault();
       const tid = ev.target.getAttribute("data-interject-in");
@@ -547,7 +622,44 @@ export const MCP_APP_ROOM_JS = `
       }
       return;
     }
-    if (btn.hasAttribute("data-chat-filter")) {
+    if (btn.hasAttribute("data-copy-text")) {
+      ev.stopPropagation();
+      const val = btn.getAttribute("data-copy-text") || "";
+      if (val) {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(val);
+          else {
+            const ta = document.createElement("textarea");
+            ta.value = val;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          setToast("已复制工作区路径");
+        } catch {
+          setToast("复制失败，请手动复制");
+        }
+      }
+    } else if (btn.hasAttribute("data-rework-mod")) {
+      state.reworkTarget = btn.getAttribute("data-rework-mod") || "";
+      renderRoom(true);
+    } else if (btn.id === "btn-send-rework") {
+      const feedback = (state.reworkDraft || document.getElementById("in-rework-fb")?.value || "").trim();
+      if (!feedback) return setToast("请先填写返工修改意见");
+      const res = await callTool("ai_team_request_rework", {
+        run_id: runId,
+        feedback,
+        module_id: state.reworkTarget || undefined,
+        background: true,
+      }, { forceRoom: true });
+      if (res?.ok) {
+        state.reworkDraft = "";
+        state.summaryDiff = null;
+        setToast("已打回返工，相关成员正在修改");
+        renderRoom(true);
+      }
+    } else if (btn.hasAttribute("data-chat-filter")) {
       state.chatFilter = btn.getAttribute("data-chat-filter") || "all";
       renderRoom(true);
     } else if (btn.hasAttribute("data-chat-target")) {

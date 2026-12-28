@@ -319,6 +319,34 @@ export function apply(
         };
       },
     },
+    {
+      toolName: "ai_team_request_rework",
+      title: "审阅 Diff 后提意见打回返工",
+      description:
+        "Send PR review rework feedback back to a module/developer, reopen run, and trigger fix + re-verification.",
+      properties: {
+        run_id: { type: "string" },
+        feedback: { type: "string" },
+        module_id: { type: "string" },
+        target_agent: { type: "string" },
+        background: { type: "boolean" },
+      },
+      required: ["feedback"],
+      handler: async (args) => {
+        const { ticketId, assigneeAgentId, snapshot } = await tools.requestRework({
+          ...args,
+          auto_drain: args.background !== true,
+        });
+        return {
+          ok: true,
+          run_id: snapshot.run.runId,
+          ticket_id: ticketId,
+          assignee_agent_id: assigneeAgentId,
+          markdown: `已创建返工单 \`${ticketId}\` 并派发给 \`${assigneeAgentId}\`。\n\n${summarizeRunSnapshot(snapshot)}`,
+          timeline_markdown: snapshot.timelineMarkdown,
+        };
+      },
+    },
   ];
 
   for (const spec of specs) ctx.tools.register(makeTool(spec));

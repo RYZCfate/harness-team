@@ -178,6 +178,23 @@ export const CODEX_PLUGIN_TOOLS: readonly CodexMcpToolDef[] = [
     _meta: ROOM_UI_META,
   },
   {
+    name: "ai_team_request_rework",
+    description:
+      "Send pre-delivery PR review feedback back to a module/agent, reopen the run, create a rework ticket, and wake the owner to fix and re-verify.",
+    inputSchema: {
+      type: "object",
+      required: ["feedback"],
+      properties: {
+        run_id: { type: "string" },
+        feedback: { type: "string", description: "Specific PR review comments or requested changes." },
+        module_id: { type: "string", description: "Optional target module ID." },
+        target_agent: { type: "string", description: "Optional target agent ID." },
+        background: { type: "boolean" },
+      },
+    },
+    _meta: ROOM_UI_META,
+  },
+  {
     name: "ai_team_list_models",
     description:
       "Discover runnable models across Codex (~/.codex/models_cache.json), DeepSeek Harness, configured slots, and OpenAI-compatible APIs.",

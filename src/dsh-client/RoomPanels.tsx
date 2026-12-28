@@ -1,6 +1,6 @@
 /** Presentational panels for `LiveCollabRoom` (stage bar, onboarding, decisions, modules, diffs, threads). */
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import {
   AGENT_STATE_LABELS,
@@ -228,6 +228,11 @@ export function DecisionCardList(props: {
               {props.modules.map((m) => (
                 <div key={m.moduleId}>
                   <strong>{m.name}</strong> ({m.moduleId})：写权限 <code>{m.writeScope.join("、")}</code>
+                  {m.dependsOn && m.dependsOn.length > 0 ? (
+                    <span style={{ marginLeft: "6px", padding: "1px 6px", borderRadius: "999px", background: "rgba(37,99,235,0.12)", color: "#2563eb", fontSize: "11px" }}>
+                      依赖 {m.dependsOn.join(", ")}
+                    </span>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -280,7 +285,14 @@ export function ModuleTicketCard({ modules, tickets }: { modules: ModuleView[]; 
       <strong style={{ fontSize: "14px" }}>模块边界与任务进度 ({modules.length} 模块 · {tickets.length} 任务)</strong>
       {modules.map((m) => (
         <div key={m.moduleId} style={{ ...boxStyle, fontSize: "12px" }}>
-          <strong>{m.name}</strong> <span style={{ opacity: 0.65 }}>({m.moduleId})</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <strong>{m.name}</strong> <span style={{ opacity: 0.65 }}>({m.moduleId})</span>
+            {m.dependsOn && m.dependsOn.length > 0 ? (
+              <span style={{ padding: "1px 6px", borderRadius: "999px", background: "rgba(37,99,235,0.12)", color: "#2563eb", fontSize: "11px" }}>
+                依赖 {m.dependsOn.join(", ")}
+              </span>
+            ) : null}
+          </div>
           <div style={{ opacity: 0.75, marginTop: "2px", wordBreak: "break-all" }}>写权限：{m.writeScope.join("、")}</div>
         </div>
       ))}
@@ -320,8 +332,22 @@ export function AgentSidebar(props: {
   liveFeed: string[];
 }) {
   const { agents, tickets, agentActivity, agentInspect, inventory, selectedAgentId } = props;
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const invMcps = inventory?.mcpServers ?? [];
   const invSkills = inventory?.skills ?? [];
+
+  const copyWorktreePath = (agentId: string, wtPath: string) => {
+    try {
+      const nav = (globalThis as { navigator?: { clipboard?: { writeText(t: string): Promise<void> } } }).navigator;
+      if (nav?.clipboard?.writeText) {
+        void nav.clipboard.writeText(wtPath);
+      }
+      setCopiedId(agentId);
+      setTimeout(() => setCopiedId((prev) => (prev === agentId ? null : prev)), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted views.
+    }
+  };
 
   return (
     <div style={colStyle("10px")}>
@@ -366,6 +392,13 @@ export function AgentSidebar(props: {
             {act?.summary ? (
               <div style={{ fontSize: "11px", color: "#0d9488", marginTop: "3px" }}>
                 ● {act.summary}
+              </div>
+            ) : null}
+            {insp?.usage && (insp.usage.totalTokens > 0 || insp.usage.costUsd > 0) ? (
+              <div style={{ fontSize: "11px", opacity: 0.72, marginTop: "2px" }}>
+                用量：{insp.usage.totalTokens.toLocaleString()} tok
+                {insp.usage.inputTokens > 0 ? ` · 缓存 ${Math.round(insp.usage.cacheHitRate * 100)}%` : ""}
+                {insp.usage.costUsd > 0 ? ` · $${insp.usage.costUsd.toFixed(3)}` : ""}
               </div>
             ) : null}
             {ag.writeScope.length > 0 ? (
@@ -413,6 +446,24 @@ export function AgentSidebar(props: {
                   模型：{insp?.slotId ?? "-"}
                   {insp?.nativeSessionId ? ` · 原生会话 ${insp.nativeSessionId.slice(0, 12)}` : ""}
                 </div>
+
+                {insp?.worktreePath ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px" }}>
+                    <span
+                      style={{ opacity: 0.72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, fontFamily: "ui-monospace, Consolas, monospace" }}
+                      title={insp.worktreePath}
+                    >
+                      {insp.branchName ? `${insp.branchName} · ` : ""}{insp.worktreePath}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyWorktreePath(ag.agentId, insp.worktreePath!)}
+                      style={btnStyle("ghost", { padding: "2px 7px", fontSize: "10.5px", flexShrink: 0 })}
+                    >
+                      {copiedId === ag.agentId ? "已复制" : "复制路径"}
+                    </button>
+                  </div>
+                ) : null}
 
                 {agTickets.length > 0 ? (
                   <div style={{ fontSize: "11px" }}>
@@ -510,18 +561,49 @@ function renderColoredDiffLines(diffText: string) {
   });
 }
 
+function splitDiffByFile(diffText: string): { file: string; adds: number; dels: number; body: string }[] {
+  const chunks = String(diffText || "").split(/(?=^diff --git )/m).filter((s) => s.trim().length > 0);
+  if (chunks.length === 0) return [];
+  return chunks.map((chunk) => {
+    const lines = chunk.split(/\r?\n/);
+    const m = (lines[0] || "").match(/^diff --git a\/(.+?) b\/(.+)$/);
+    const file = m ? m[2]! : "patch";
+    let adds = 0;
+    let dels = 0;
+    for (const ln of lines) {
+      if (ln.startsWith("+") && !ln.startsWith("+++")) adds += 1;
+      else if (ln.startsWith("-") && !ln.startsWith("---")) dels += 1;
+    }
+    return { file, adds, dels, body: chunk };
+  });
+}
+
 export function RevisionDiffList(props: {
   run: SnapshotView["run"];
+  modules: ModuleView[];
   revisions: RevisionView[];
   expandedDiffRev: number | null;
   diffByRev: Record<number, string>;
   summaryDiff: DeliverySummaryView | null;
+  canRework?: boolean;
   onToggleDiff: (revId: number) => void;
   onToggleSummaryDiff: () => void;
+  onRequestRework?: (feedback: string, moduleId?: string) => void;
 }) {
+  const [reworkDraft, setReworkDraft] = useState<string>("");
+  const [reworkTarget, setReworkTarget] = useState<string>("");
   const verified = props.revisions.filter((r) => !isBaselineRevision(r));
   if (verified.length === 0) return null;
   const sd = props.summaryDiff;
+  const fileBlocks = sd ? splitDiffByFile(sd.diff || "") : [];
+
+  const submitRework = () => {
+    const fb = reworkDraft.trim();
+    if (!fb || !props.onRequestRework) return;
+    props.onRequestRework(fb, reworkTarget || undefined);
+    setReworkDraft("");
+  };
+
   return (
     <div style={colStyle("8px")}>
       <div style={{ ...boxStyle, borderColor: "rgba(22,163,74,0.42)", background: "rgba(22,163,74,0.05)", ...colStyle("8px") }}>
@@ -534,24 +616,90 @@ export function RevisionDiffList(props: {
             onClick={props.onToggleSummaryDiff}
             style={btnStyle(props.run.status === "awaiting_delivery" ? "success" : "ghost", { padding: "4px 10px", fontSize: "11px" })}
           >
-            {sd ? "收起总 Diff" : "查看全部净改动"}
+            {sd ? "收起总 Diff" : "按文件审阅全部净改动"}
           </button>
         </div>
         {sd ? (
           <>
             <div style={{ fontSize: "11.5px", opacity: 0.85 }}>
               改动 {sd.filesChanged.length} 个文件 · <span style={{ color: "#15803d" }}>+{sd.insertions}</span> / <span style={{ color: "#dc2626" }}>-{sd.deletions}</span>
-              {sd.filesChanged.length > 0 ? `（${sd.filesChanged.join("、")}）` : ""}
             </div>
-            <div style={{ margin: 0, padding: "6px 0", borderRadius: "8px", background: "rgba(0,0,0,0.05)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11px", overflowX: "auto", maxHeight: "300px" }}>
-              {renderColoredDiffLines(sd.diff || "（无代码文本差异）")}
-            </div>
+            {fileBlocks.length > 0 ? (
+              <div style={colStyle("6px")}>
+                {fileBlocks.map((fb, idx) => (
+                  <details
+                    key={fb.file}
+                    open={idx < 6}
+                    style={{ border: "1px solid rgba(128,128,128,0.22)", borderRadius: "8px", overflow: "hidden" }}
+                  >
+                    <summary style={{ cursor: "pointer", padding: "6px 10px", fontSize: "11.5px", background: "rgba(128,128,128,0.08)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontFamily: "ui-monospace, Consolas, monospace", fontWeight: 600 }}>{fb.file}</span>
+                      <span>
+                        <span style={{ color: "#15803d", marginRight: "6px" }}>+{fb.adds}</span>
+                        <span style={{ color: "#dc2626" }}>-{fb.dels}</span>
+                      </span>
+                    </summary>
+                    <div style={{ margin: 0, padding: "6px 0", background: "rgba(0,0,0,0.04)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11px", overflowX: "auto", maxHeight: "260px" }}>
+                      {renderColoredDiffLines(fb.body)}
+                    </div>
+                  </details>
+                ))}
+              </div>
+            ) : (
+              <div style={{ margin: 0, padding: "6px 0", borderRadius: "8px", background: "rgba(0,0,0,0.05)", fontFamily: "ui-monospace, Consolas, monospace", fontSize: "11px", overflowX: "auto", maxHeight: "300px" }}>
+                {renderColoredDiffLines(sd.diff || "（无代码文本差异）")}
+              </div>
+            )}
           </>
         ) : (
           <div style={{ fontSize: "12px", opacity: 0.72 }}>
-            已完成 {verified.length} 次验收合入，可一键审阅合并主分支前的全部净改动。
+            已完成 {verified.length} 次验收合入，可像 GitHub PR 一样按文件折叠审阅合并主分支前的全部净改动。
           </div>
         )}
+        {props.canRework && props.onRequestRework ? (
+          <div style={{ paddingTop: "6px", borderTop: "1px dashed rgba(128,128,128,0.28)", ...colStyle("6px") }}>
+            {props.modules.length > 0 ? (
+              <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center", fontSize: "11px" }}>
+                <span style={{ opacity: 0.7 }}>打回给：</span>
+                <button
+                  type="button"
+                  onClick={() => setReworkTarget("")}
+                  style={btnStyle(!reworkTarget ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+                >
+                  自动指派
+                </button>
+                {props.modules.map((m) => (
+                  <button
+                    key={m.moduleId}
+                    type="button"
+                    onClick={() => setReworkTarget(m.moduleId)}
+                    style={btnStyle(reworkTarget === m.moduleId ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+                  >
+                    {m.name} ({m.moduleId})
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div style={{ display: "flex", gap: "8px" }}>
+              <input
+                type="text"
+                placeholder="审阅 Diff 发现瑕疵？写下修改意见，一键打回对应开发者返工并重新验收..."
+                value={reworkDraft}
+                onChange={(e: { target: { value: string } }) => setReworkDraft(e.target.value)}
+                onKeyDown={(e: { key: string; preventDefault(): void }) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    submitRework();
+                  }
+                }}
+                style={{ ...inputStyle, flex: 1, height: "auto", padding: "6px 10px" }}
+              />
+              <button type="button" onClick={submitRework} style={btnStyle("warn", { padding: "6px 12px", fontSize: "12px" })}>
+                打回返工修改
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <strong style={{ fontSize: "14px" }}>按版本明细 ({verified.length})</strong>
@@ -590,6 +738,8 @@ export function DiscussionThreadList(props: {
   onTeamSteerChange?: (val: string) => void;
   onTeamSteerSend?: () => void;
 }) {
+  const streamRef = useRef<{ scrollTop: number; scrollHeight: number; clientHeight: number } | null>(null);
+  const stuckToBottomRef = useRef<boolean>(true);
   const allBubbles = buildWorkGroupStream(props.threads);
   const filtered = allBubbles.filter((b) => {
     if (props.chatFilter === "discuss") {
@@ -607,6 +757,14 @@ export function DiscussionThreadList(props: {
     }
     return true;
   });
+
+  const lastMsgId = filtered.length > 0 ? filtered[filtered.length - 1]!.msgId : 0;
+  useEffect(() => {
+    const el = streamRef.current;
+    if (el && stuckToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [lastMsgId, props.chatFilter]);
 
   const toneStyle = (tone: string) => {
     if (tone === "ok") return { borderLeft: "3px solid #16a34a", background: "rgba(22,163,74,0.08)" };
@@ -652,7 +810,14 @@ export function DiscussionThreadList(props: {
           暂无符合筛选的工作群消息；成员提交方案、交付提审、审查点评、提报 Bug 与来回讨论都会按时间顺序完整呈现在这里。
         </div>
       ) : (
-        <div style={{ ...colStyle("8px"), maxHeight: "420px", overflowY: "auto", paddingRight: "4px" }}>
+        <div
+          ref={streamRef}
+          onScroll={(e: { currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number } }) => {
+            const el = e.currentTarget;
+            stuckToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+          style={{ ...colStyle("8px"), maxHeight: "420px", overflowY: "auto", paddingRight: "4px" }}
+        >
           {filtered.slice(-60).map((b) => {
             const toLabel = b.recipientId
               ? b.recipientId === "human"

@@ -163,12 +163,30 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
           <ModuleTicketCard modules={snapshot.modules ?? []} tickets={snapshot.tickets ?? []} />
           <RevisionDiffList
             run={snapshot.run}
+            modules={snapshot.modules ?? []}
             revisions={snapshot.revisions}
             expandedDiffRev={room.expandedDiffRev}
             diffByRev={room.diffByRev}
             summaryDiff={room.summaryDiff}
+            canRework={!isTerminal}
             onToggleDiff={(revId) => void room.toggleDiff(revId)}
             onToggleSummaryDiff={() => void room.toggleSummaryDiff()}
+            onRequestRework={(feedback, moduleId) =>
+              void room
+                .postAction(room.runUrl("/rework"), {
+                  body: {
+                    feedback,
+                    ...(moduleId ? { moduleId } : {}),
+                    background: true,
+                  },
+                  pendingMsg: "正在打回返工...",
+                  okMsg: "已打回对应成员返工修改并重新验收。",
+                  failPrefix: "打回返工失败",
+                })
+                .then((ok) => {
+                  if (ok) room.clearSummaryDiff();
+                })
+            }
           />
         </div>
       </div>

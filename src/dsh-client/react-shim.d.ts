@@ -23,6 +23,7 @@ declare module "react" {
     deps: readonly unknown[],
   ): T;
   export function useMemo<T>(factory: () => T, deps: readonly unknown[]): T;
+  export function useRef<T>(initial: T): { current: T };
   const ReactDefault: {
     createElement: typeof createElement;
     Fragment: typeof Fragment;
@@ -30,6 +31,7 @@ declare module "react" {
     useEffect: typeof useEffect;
     useCallback: typeof useCallback;
     useMemo: typeof useMemo;
+    useRef: typeof useRef;
   };
   export default ReactDefault;
 }

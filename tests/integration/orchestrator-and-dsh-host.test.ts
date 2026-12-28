@@ -214,7 +214,7 @@ describe("TeamOrchestrator end-to-end dynamic plan, reject_plan re-wake, deliver
     handlesToDispose.push(handle);
     const liveUrl = await handle.liveRoom.start();
 
-    // 1. All 9 native DSH host tools registered directly in-process.
+    // 1. All 10 native DSH host tools registered directly in-process.
     expect([...registeredTools.keys()].sort()).toEqual([
       "ai_team_agent_control",
       "ai_team_configure",
@@ -223,6 +223,7 @@ describe("TeamOrchestrator end-to-end dynamic plan, reject_plan re-wake, deliver
       "ai_team_get_config",
       "ai_team_interject",
       "ai_team_list_models",
+      "ai_team_request_rework",
       "ai_team_start",
       "ai_team_status",
     ]);

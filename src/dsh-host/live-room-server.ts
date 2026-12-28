@@ -184,10 +184,26 @@ export class LiveRoomServer {
           sendCorsJson(req, res, 200, { ok: true, recovered: recovered !== null, ...recovered });
           return;
         }
-        const runAction = /^\/api\/runs\/([^/]+)\/(interject|deliver|pause|resume|stop)$/.exec(pathname);
+        const runAction = /^\/api\/runs\/([^/]+)\/(interject|deliver|rework|pause|resume|stop)$/.exec(pathname);
         if (runAction) {
           const runId = decodeURIComponent(runAction[1]!);
           const action = runAction[2]!;
+          if (action === "rework") {
+            const body = await readJsonBody(req);
+            const reworkRes = await this.orchestrator.requestDeliveryRework({
+              runId,
+              feedback: String(body.feedback ?? ""),
+              moduleId: typeof body.moduleId === "string" ? body.moduleId : null,
+              targetAgentId: typeof body.targetAgentId === "string" ? body.targetAgentId : null,
+              autoDrain: false,
+            });
+            const session = this.orchestrator.getSession(runId);
+            if (!session.closed) {
+              void this.orchestrator.drainWithQaGate(session).catch(() => {});
+            }
+            sendCorsJson(req, res, 200, { ok: true, ...reworkRes });
+            return;
+          }
           if (action === "interject") {
             const body = await readJsonBody(req);
             const rawTid = String(body.threadId ?? body.thread_id ?? "").trim();

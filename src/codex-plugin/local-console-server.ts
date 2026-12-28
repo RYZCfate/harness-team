@@ -9,6 +9,7 @@ import {
   isAllowedLoopbackOrigin,
   readJsonBody,
   sendJson,
+  type LiveUpdateEvent,
 } from "../runtime/index.js";
 import { renderCodexLiveRoomHtml } from "./mcp-app-ui.js";
 
@@ -16,6 +17,7 @@ export const DEFAULT_CODEX_CONSOLE_PORT = 47892;
 
 export interface ConsoleToolDispatcher {
   handleJsonRpc(msg: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+  subscribeLive?(listener: (update: LiveUpdateEvent) => void): () => void;
 }
 
 export class LocalConsoleServer {
@@ -23,6 +25,8 @@ export class LocalConsoleServer {
   private readonly preferredPort: number;
   private server: http.Server | null = null;
   private boundPort: number | null = null;
+  private readonly sseClients = new Set<http.ServerResponse>();
+  private unsubscribe: (() => void) | null = null;
 
   constructor(dispatcher: ConsoleToolDispatcher, preferredPort = DEFAULT_CODEX_CONSOLE_PORT) {
     this.dispatcher = dispatcher;
@@ -40,14 +44,39 @@ export class LocalConsoleServer {
     }, this.preferredPort);
     this.server = bound.server;
     this.boundPort = bound.port;
+    if (typeof this.dispatcher.subscribeLive === "function") {
+      this.unsubscribe = this.dispatcher.subscribeLive((ev) => this.broadcast(ev));
+    }
     return `http://127.0.0.1:${bound.port}`;
   }
 
   async stop(): Promise<void> {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    for (const client of this.sseClients) {
+      try {
+        client.end();
+      } catch {
+        // Ignore closed socket.
+      }
+    }
+    this.sseClients.clear();
     const srv = this.server;
     this.server = null;
     this.boundPort = null;
     await closeHttpServer(srv);
+  }
+
+  private broadcast(update: LiveUpdateEvent): void {
+    if (this.sseClients.size === 0) return;
+    const frame = `event: ${update.type}\ndata: ${JSON.stringify(update)}\n\n`;
+    for (const client of this.sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        this.sseClients.delete(client);
+      }
+    }
   }
 
   private async handleRequest(
@@ -71,7 +100,19 @@ export class LocalConsoleServer {
     }
 
     if (req.method === "GET" && reqUrl.pathname === "/api/health") {
-      sendJson(res, 200, { ok: true, url: this.url });
+      sendJson(res, 200, { ok: true, url: this.url, sse: true });
+      return;
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write(": connected\n\n");
+      this.sseClients.add(res);
+      req.on("close", () => this.sseClients.delete(res));
       return;
     }
 

@@ -326,7 +326,10 @@ export class WakeupScheduler {
           enabledHostPlugins: loadout.enabled_plugins,
           disabledHostPlugins: loadout.disabled_plugins,
           requiredToolPrefixes: loadout.required_tool_prefixes,
-          reasoningEffort: this.profile.models.role_reasoning_effort[agent.role] ?? null,
+          reasoningEffort:
+            this.profile.models.role_reasoning_effort[agent.role] ??
+            (agent.role === "developer" ? this.profile.models.role_reasoning_effort["dev"] : undefined) ??
+            null,
         };
 
         const outcome = await streamAdapterTurnWithTimeout({

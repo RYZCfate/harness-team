@@ -62,15 +62,27 @@ export interface AgentActivityEntry {
   readonly updatedAt: string;
 }
 
+export interface AgentUsageSummary {
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheHitRate: number;
+  readonly costUsd: number;
+}
+
 export interface AgentInspectInfo {
   readonly slotId: string;
   readonly reasoningEffort: string | null;
   readonly nativeSessionId: string | null;
+  readonly worktreePath: string | null;
+  readonly branchName: string | null;
   readonly equippedSkills: readonly string[];
   readonly equippedMcps: readonly string[];
   readonly enabledPlugins: readonly string[];
   readonly customInstructions: string;
   readonly recentActions: readonly AgentActivityEntry[];
+  readonly usage: AgentUsageSummary;
 }
 
 export interface RunUsageStats {
@@ -128,6 +140,16 @@ export interface RunSession {
   verificationInfo: VerificationInfo;
   readonly agentActivity: Map<string, AgentActivityEntry>;
   readonly agentLogs: Map<string, AgentActivityEntry[]>;
+  readonly agentUsage: Map<
+    string,
+    {
+      totalTokens: number;
+      inputTokens: number;
+      cachedInputTokens: number;
+      outputTokens: number;
+      costUsd: number;
+    }
+  >;
   readonly usageTotals: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   closed: boolean;
 }
@@ -242,9 +264,25 @@ export class TeamOrchestrator {
       const inTok = Number(event.data.input_tokens ?? 0);
       const cachedTok = Number(event.data.cached_input_tokens ?? 0);
       const outTok = Number(event.data.output_tokens ?? 0);
+      const totTok = Number(event.tokens ?? 0);
+      const cost = Number(event.costUsd ?? 0);
       if (Number.isFinite(inTok) && inTok > 0) session.usageTotals.inputTokens += inTok;
       if (Number.isFinite(cachedTok) && cachedTok > 0) session.usageTotals.cachedInputTokens += cachedTok;
       if (Number.isFinite(outTok) && outTok > 0) session.usageTotals.outputTokens += outTok;
+
+      const cur = session.agentUsage.get(agentId) ?? {
+        totalTokens: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      };
+      if (Number.isFinite(totTok) && totTok > 0) cur.totalTokens += totTok;
+      if (Number.isFinite(inTok) && inTok > 0) cur.inputTokens += inTok;
+      if (Number.isFinite(cachedTok) && cachedTok > 0) cur.cachedInputTokens += cachedTok;
+      if (Number.isFinite(outTok) && outTok > 0) cur.outputTokens += outTok;
+      if (Number.isFinite(cost) && cost > 0) cur.costUsd = Number((cur.costUsd + cost).toFixed(6));
+      session.agentUsage.set(agentId, cur);
     }
     const text = describeLiveActivity(event);
     if (!text) return;
@@ -373,6 +411,15 @@ export class TeamOrchestrator {
     for (const ag of agents) {
       const { loadout } = resolveLoadoutForAgent(session.profile, ag.agentId, ag.role, ag.moduleId);
       const effortKey = ag.role === "developer" ? "dev" : ag.role;
+      const au = session.agentUsage.get(ag.agentId) ?? {
+        totalTokens: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      };
+      const agHitRate =
+        au.inputTokens > 0 ? Math.min(1, Number((au.cachedInputTokens / au.inputTokens).toFixed(4))) : 0;
       agentInspect[ag.agentId] = {
         slotId: ag.slotId,
         reasoningEffort:
@@ -380,11 +427,14 @@ export class TeamOrchestrator {
           session.profile.models.role_reasoning_effort[effortKey] ??
           null,
         nativeSessionId: ag.nativeSessionId,
+        worktreePath: ag.worktreePath,
+        branchName: ag.branchName,
         equippedSkills: [...loadout.skills],
         equippedMcps: [...loadout.mcp_servers],
         enabledPlugins: [...loadout.enabled_plugins],
         customInstructions: loadout.custom_instructions,
         recentActions: [...(session.agentLogs.get(ag.agentId) ?? [])],
+        usage: { ...au, cacheHitRate: agHitRate },
       };
     }
     const { inputTokens, cachedInputTokens, outputTokens } = session.usageTotals;
@@ -665,6 +715,87 @@ export class TeamOrchestrator {
     });
     session.store.updateRunStatus(session.runId, "delivered", "human");
     return { deliveredSha, snapshot: this.emitSnapshot(session.runId) };
+  }
+
+  /**
+   * PR Review -> Rework closure: when inspecting the pre-delivery diff and spotting issues,
+   * send structured rework feedback back to the target module/developer, reopen the run to
+   * `running`, create a rework ticket, and wake the owner to fix & re-verify.
+   */
+  async requestDeliveryRework(input: {
+    runId?: string;
+    feedback: string;
+    moduleId?: string | null;
+    targetAgentId?: string | null;
+    autoDrain?: boolean;
+  }): Promise<{ ticketId: string; assigneeAgentId: string; snapshot: RunSnapshot }> {
+    const feedback = input.feedback.trim();
+    if (!feedback) throw new Error("Rework feedback is required");
+    const session = this.getSession(input.runId);
+    const agents = session.store.listAgents(session.runId);
+    const explicitTarget = input.targetAgentId?.trim();
+    const modTarget = input.moduleId?.trim();
+
+    const owner =
+      (explicitTarget ? agents.find((a) => a.agentId === explicitTarget) : undefined) ??
+      (modTarget
+        ? agents.find((a) => a.role === "developer" && a.moduleId === modTarget)
+        : undefined) ??
+      agents.find((a) => a.role === "developer") ??
+      agents.find((a) => a.role === "architect") ??
+      agents[0];
+    if (!owner) throw new RecordNotFoundError(`No agents available for rework in run ${session.runId}`);
+
+    const run = session.store.getRun(session.runId);
+    if (run.status !== "running") {
+      session.store.updateRunStatus(session.runId, "running", "human");
+    }
+    const { revId, integrationSha, contractEpoch } = await session.bus.currentBaseline();
+    const ticketId = shortId("RW");
+    session.store.createTicket({
+      ticketId,
+      runId: session.runId,
+      kind: "bug",
+      title: `交付审阅返工：${feedback.slice(0, 64)}`,
+      objective: `Human pre-delivery PR review requested changes:\n${feedback}\nPlease fix within your write_scope, run hidden verification, and resubmit.`,
+      moduleId: owner.moduleId ?? modTarget ?? null,
+      creatorAgentId: "human",
+      assigneeAgentId: owner.agentId,
+      basedOnRevId: revId,
+      basedOnSha: integrationSha,
+      contractEpoch,
+      state: "In_Progress",
+      actor: "human",
+    });
+    session.store.updateTicketHumanGuidance(ticketId, feedback, "In_Progress", false, "human");
+    await session.bus.openThreadAndNotify({
+      kind: "review",
+      topic: `交付审阅打回 (${ticketId})`,
+      relatedTicketId: ticketId,
+      senderId: "human",
+      recipientId: owner.agentId,
+      messageKind: "human_interject",
+      stance: "disagree",
+      content: `[交付审阅打回 ${ticketId}] ${feedback}`,
+      basedOnRevId: revId,
+      wakeTargets: [owner.agentId],
+      wakeReason: `delivery_rework:${ticketId}`,
+      actor: "human",
+    });
+    if (owner.state === "Paused" || owner.state === "Error" || owner.state === "Blocked_Human") {
+      session.bus.transitionAgent(owner.agentId, "Idle", { actor: "human" });
+    } else if (owner.state === "Working") {
+      await session.router.steerTurn(session.runId, owner.agentId, feedback).catch(() => false);
+    }
+
+    if (input.autoDrain) {
+      await this.drainWithQaGate(session);
+    }
+    return {
+      ticketId,
+      assigneeAgentId: owner.agentId,
+      snapshot: this.emitSnapshot(session.runId),
+    };
   }
 
   async closeRun(runId?: string): Promise<void> {

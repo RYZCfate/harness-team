@@ -327,6 +327,7 @@ export async function assembleRunSession(input: AssembleSessionInput): Promise<R
     verificationInfo,
     agentActivity: new Map(),
     agentLogs: new Map(),
+    agentUsage: new Map(),
     usageTotals: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
     closed: false,
   };

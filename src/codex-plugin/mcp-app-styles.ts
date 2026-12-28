@@ -309,5 +309,19 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .trail-list { max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .trail-item { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.diff-file {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+  margin-bottom: 8px; overflow: hidden;
+}
+.diff-file summary {
+  cursor: pointer; padding: 7px 10px; font-family: var(--mono); font-size: 12px;
+  font-weight: 600; background: var(--surface-2); display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; list-style: none;
+}
+.diff-file .diff { margin-top: 0; border: none; border-radius: 0; max-height: 260px; }
+.dep-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; margin-left: 4px;
+  background: var(--info-bg); color: var(--info); font-size: 10.5px; font-weight: 600;
+}
 details.fold summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; padding: 4px 0; }
 `;

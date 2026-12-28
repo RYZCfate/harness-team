@@ -21,8 +21,9 @@
 - **先看方案再开工，架构掌控权在你手里**：架构师先梳理模块边界和目录职责并提交方案，你可以直接**批准开工**，也可以写上几句修改意见**打回重画**。
 - **独立 Worktree 隔离 + 事前/事后双重防越界**：每个模块开发者在独立的 `git worktree` 中并行干活，只允许改动自己负责的目录；在 Codex App 模式下通过原生 `item/fileChange/requestApproval` 与 `item/commandExecution/requestApproval` **落盘前直接拦截越界修改与危险 Git 命令**，同时保留底层零信任 `ScopeGuard` 事后 `git diff` 物理回滚双重兜底。
 - **隐藏测试 + 独立 QA 替你把第一道关**：开发阶段物理隐藏 `tests/` 目录防止“面向测试作弊”；合入前自动在隐藏全量环境跑通项目测试（支持 Node/pnpm、Python/pytest、Go、Rust 等），合入后自动唤醒独立 QA 验收并过滤已修复的过期 Bug。
-- **研发简报式进度呈现，拒绝日志轰炸**：自动过滤内部流水工具与高频无意义状态切换，突出**关键技术选型、架构调整、分歧权衡与验收合入**，其余常规同步自动折叠概括；到需要人类拍板或交付 `main` 时主动弹窗 / 桌面提醒。
-- **只动 `team/integration`，绝不私自污染 `main`**：所有通过验证的改动按串行版本（`v1, v2...`）以 `--no-ff` 合入集成分支；随时展开每个版本的完整 Git Diff，**只有你亲手确认交付才会合并到 `main`**。
+- **研发工作进度对话群 + 单个 Agent 自由操控**：像群聊一样按时间顺序呈现“谁完成了什么 → 提交给了谁 → 审查意见 / Bug 讨论 → 验收合入”的全过程，同时点击任意成员即可展开独立操控抽屉——查看实时轨迹、分成员 Token/缓存/费用归因、一键复制独立 Worktree 路径，随时单独暂停/打断/唤醒、`@单独发话`（不污染其他成员上下文）或实时热切换该成员专属的插件 / MCP / Skills。
+- **PR 式按文件 Diff 审阅 + 一键打回返工，只动 `team/integration` 绝不污染 `main`**：所有通过验证的改动按串行版本（`v1, v2...`）以 `--no-ff` 合入集成分支；支持像 GitHub PR 一样按文件折叠审阅合并主分支前的全部净改动，发现瑕疵可直接写意见**一键打回对应开发者返工并重新验收**；**只有你亲手确认交付才会合并到 `main`**。
+- **KV 前缀缓存友好与成本可控**：静态系统提示词前置固定 + 增量上下文去重 + 复用会话 Token 与原生线程句柄 + 自动观测折叠（Observation Masking），实时展示全局与单成员的 KV 缓存命中率及预算上限保护。
 - **双宿主原生体验，零冗余基建**：
   - **OpenAI Codex App 原生插件**：标准本地插件市场包（`.codex-plugin/plugin.json` + `.mcp.json` + `SKILL.md`），常驻 `codex app-server` 多线程调度（支持轮次中 `turn/steer` 实时插话、毫秒级 `turn/interrupt`、按角色配置 Codex 推理强度 `low`–`max`、子线程原生命名进入 Codex 会话体系）；内置现代可视化 **「团队与模块配置页 & 协作简报室」**（自定义分组模型下拉器、按阶段人数步进器、按模块覆盖人数与专属插件/MCP/Skills，支持原生 MCP App 与 `127.0.0.1` 控制台双通道）；
   - **DeepSeek Harness 原生插件**：原生插件设置页 + 左侧边栏 **「AI 团队协作室」**，直接读取宿主已登录模型与 MCP/Skills；
@@ -164,9 +165,11 @@ node dist/cli/ai-team.js console --port 47892
 | `ai_team_configure` | 结构化更新角色人数、模块覆盖、推理强度、装备与护栏配置 |
 | `ai_team_start` | 在目标 Git 仓库启动隔离多智能体编排（默认前台实时简报 + 弹窗拍板） |
 | `ai_team_status` | 查看研发进度简报、关键讨论要点、工单与待拍板项 |
-| `ai_team_decide` | 提交人类拍板裁决（批准/打回方案、分歧裁决等）并继续推进 |
-| `ai_team_interject` | 向协作讨论实时插话（运行中 Codex 成员即时 `turn/steer` 响应） |
-| `ai_team_diff` | 展开查看任意已验证集成版本（`v1, v2...`）的完整 Git Diff |
+| `ai_team_decide` | 提交人类拍板裁决（支持同步调整模块人数 `module_overrides` 与 `verification_command`） |
+| `ai_team_interject` | 向工作群全队或通过 `target_agent` 定向对单个成员实时插话（不污染其他成员上下文） |
+| `ai_team_agent_control` | 单独操控指定 Agent：暂停 / 恢复 / 毫秒级打断本轮 / 唤醒 / 热更新独立插件、MCP 与 Skills |
+| `ai_team_diff` | 展开查看合并主分支前的 PR 净改动（`summary`）或任意已验收版本（`v2...`）的完整 Diff |
+| `ai_team_request_rework` | 交付审阅发现问题时一键打回返工：自动建单、工作群播报、唤醒开发者修改并重新验收 |
 | `ai_team_control` | 暂停、继续或停止当前编排任务 |
 | `ai_team_deliver` | 显式确认将已验收的 `team/integration` 合并交付至目标主分支 |
 
