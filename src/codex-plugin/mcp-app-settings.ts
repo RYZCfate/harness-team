@@ -3,6 +3,7 @@
 export const MCP_APP_SETTINGS_JS = `
   const PLATFORM_LABEL = {
     codex_cli: "Codex",
+    claude_code: "Claude Code",
     deepseek_harness: "DSH",
     openai_compatible: "兼容 API",
     mock: "演示",
@@ -162,7 +163,7 @@ export const MCP_APP_SETTINGS_JS = `
 
   function findBestRealModel() {
     const models = (state.models || []).filter((m) => m.runnable && m.platform !== "mock" && m.slot_id !== "default-mock");
-    return models.find((m) => m.platform === "codex_cli") || models.find((m) => m.platform === "deepseek_harness") || models[0] || null;
+    return models.find((m) => m.platform === "codex_cli") || models.find((m) => m.platform === "claude_code") || models.find((m) => m.platform === "deepseek_harness") || models[0] || null;
   }
 
   function activePresetId(d) {

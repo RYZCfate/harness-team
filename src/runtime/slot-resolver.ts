@@ -34,26 +34,39 @@ export function materializeDynamicSlots(
   referencedSlotIds: ReadonlySet<string>,
 ): Map<string, ExecutorSlot> {
   const byId = new Map<string, ExecutorSlot>(existingSlots.map((s) => [s.slot_id, s]));
-  const findCliBase = (harnessType: "deepseek_harness" | "codex_cli") =>
+  type CliHarness = "deepseek_harness" | "codex_cli" | "claude_code";
+  const findCliBase = (harnessType: CliHarness) =>
     existingSlots.find(
       (s): s is Extract<ExecutorSlot, { kind: "harness_cli" }> =>
         s.kind === "harness_cli" && s.harness_type === harnessType,
     );
   const dshBase = findCliBase("deepseek_harness");
   const codexBase = findCliBase("codex_cli");
+  const claudeBase = findCliBase("claude_code");
 
   const makeCliSlot = (
     slotId: string,
-    harnessType: "deepseek_harness" | "codex_cli",
+    harnessType: CliHarness,
     model: string,
     provider?: string,
   ): ExecutorSlot => {
-    const base = harnessType === "deepseek_harness" ? dshBase : codexBase;
+    const base =
+      harnessType === "deepseek_harness"
+        ? dshBase
+        : harnessType === "claude_code"
+          ? claudeBase
+          : codexBase;
+    const defaultCmd =
+      harnessType === "deepseek_harness"
+        ? "dsh"
+        : harnessType === "claude_code"
+          ? "claude"
+          : "codex";
     return HarnessCliSlotSchema.parse({
       kind: "harness_cli",
       slot_id: slotId,
       harness_type: harnessType,
-      command: base?.command ?? (harnessType === "deepseek_harness" ? "dsh" : "codex"),
+      command: base?.command ?? defaultCmd,
       ...(provider ? { provider } : {}),
       model,
       env_refs: base?.env_refs ?? {},
@@ -70,9 +83,17 @@ export function materializeDynamicSlots(
       byId.set(sid, makeCliSlot(sid, "codex_cli", codexBase?.model ?? "gpt-5.4"));
       continue;
     }
+    if (sid === "claude-code-local") {
+      byId.set(sid, makeCliSlot(sid, "claude_code", claudeBase?.model ?? "sonnet"));
+      continue;
+    }
     const parsed = parseDynamicSlotId(sid);
     if (!parsed) continue;
-    if (parsed.platform === "deepseek_harness" || parsed.platform === "codex_cli") {
+    if (
+      parsed.platform === "deepseek_harness" ||
+      parsed.platform === "codex_cli" ||
+      parsed.platform === "claude_code"
+    ) {
       byId.set(sid, makeCliSlot(sid, parsed.platform, parsed.modelId, parsed.providerId));
     } else if (parsed.platform === "openai_compatible") {
       const baseApi = byId.get(parsed.providerId);

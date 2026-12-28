@@ -1,0 +1,36 @@
+{
+  "name": "harness-team",
+  "owner": {
+    "name": "RYZCfate",
+    "url": "https://github.com/RYZCfate/harness-team"
+  },
+  "metadata": {
+    "description": "Isolated multi-agent engineering team for Claude Code: real Git Worktrees, PreToolUse ScopeGuard hooks, hidden tests, QA sign-off, live group chat, per-agent control, and PR diff/rework.",
+    "version": "2.4.0"
+  },
+  "plugins": [
+    {
+      "name": "harness-team",
+      "source": "./plugins/claude-code",
+      "description": "Isolated multi-agent dev team for Claude Code with Git Worktrees, PreToolUse ScopeGuard, hidden test verification, QA sign-off, work-progress group chat, and PR diff & rework.",
+      "version": "2.4.0",
+      "author": {
+        "name": "RYZCfate",
+        "url": "https://github.com/RYZCfate/harness-team"
+      },
+      "homepage": "https://github.com/RYZCfate/harness-team",
+      "repository": "https://github.com/RYZCfate/harness-team",
+      "license": "MIT",
+      "category": "developer-tools",
+      "keywords": [
+        "multi-agent",
+        "claude-code",
+        "git-worktree",
+        "scope-guard",
+        "qa",
+        "code-review",
+        "mcp"
+      ]
+    }
+  ]
+}

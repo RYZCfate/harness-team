@@ -16,7 +16,12 @@ import { fileURLToPath } from "node:url";
 
 import { resolvePortableSpawn } from "../domain/index.js";
 import { LayeredConfigStore } from "../runtime/index.js";
-import { discoverCodexExecutable, discoverDshExecutable, runDoctor } from "./doctor.js";
+import {
+  discoverClaudeExecutable,
+  discoverCodexExecutable,
+  discoverDshExecutable,
+  runDoctor,
+} from "./doctor.js";
 import { runStdioMcpServer } from "./stdio-mcp.js";
 
 function spawnPassthrough(bin: string, args: readonly string[]): Promise<number> {
@@ -80,6 +85,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  ai-team config apply --json '<json>'           Validate & apply partial config patch",
         "  ai-team install-dsh [--dsh <path>]             Register built TS v2 plugin into DeepSeek Harness",
         "  ai-team install-codex [--codex <path>]         Register built Codex App plugin marketplace & install",
+        "  ai-team install-claude [--claude <path>]       Register built Claude Code plugin marketplace & install",
         "  ai-team console [--port <port>]                Launch standalone 127.0.0.1 visual Config & Live Room UI",
         "  ai-team demo [--port <port>] [--no-open]       Launch $0 interactive multi-agent demo in a temp Git repo",
         "  ai-team mcp                                    Start universal stdio MCP server (Claude/Codex/Linux)",
@@ -194,6 +200,43 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       console.log(`Enabled [features] enable_mcp_apps = true in ${cfgPath}`);
     }
     return 0;
+  }
+
+  if (cmd === "install-claude") {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const bundleDir = path.resolve(here, "..", "claude-marketplace");
+    const serverPath = path.join(bundleDir, "plugins", "claude-code", "server", "claude-mcp.mjs");
+    if (!fs.existsSync(serverPath)) {
+      console.error(
+        `Claude Code plugin bundle not found at ${bundleDir}. Run \`pnpm --dir ts run build:claude-plugin\` first.`,
+      );
+      return 1;
+    }
+    const claudeBin = readFlag(allArgs, "--claude") ?? discoverClaudeExecutable();
+    if (!claudeBin) {
+      console.error("Claude Code CLI (`claude` / `claude.exe`) not found. Pass `--claude <path-to-claude>`.");
+      return 1;
+    }
+    // Pin `.mcp.json` command to verified local Node 24 executable for non-interactive shells.
+    const mcpJsonPath = path.join(bundleDir, "plugins", "claude-code", ".mcp.json");
+    if (fs.existsSync(mcpJsonPath)) {
+      try {
+        const mcpDoc = JSON.parse(fs.readFileSync(mcpJsonPath, "utf8")) as {
+          mcpServers?: Record<string, { command?: string }>;
+        };
+        if (mcpDoc.mcpServers?.["harness-team"]) {
+          mcpDoc.mcpServers["harness-team"].command = process.execPath;
+          fs.writeFileSync(mcpJsonPath, `${JSON.stringify(mcpDoc, null, 2)}\n`, "utf8");
+        }
+      } catch {
+        // Keep existing `.mcp.json` if unreadable.
+      }
+    }
+    await spawnPassthrough(claudeBin, ["plugin", "uninstall", "harness-team@harness-team"]);
+    await spawnPassthrough(claudeBin, ["plugin", "marketplace", "remove", "harness-team"]);
+    const mktCode = await spawnPassthrough(claudeBin, ["plugin", "marketplace", "add", bundleDir]);
+    if (mktCode !== 0) return mktCode;
+    return spawnPassthrough(claudeBin, ["plugin", "install", "harness-team@harness-team"]);
   }
 
   if (cmd === "console") {

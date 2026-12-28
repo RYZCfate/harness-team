@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  discoverClaudeExecutable,
   discoverCodexExecutable,
   discoverDshExecutable,
   resolvePortableSpawn,
@@ -13,7 +14,7 @@ import {
 import { GitRunner } from "../git-plane/index.js";
 import { LayeredConfigStore } from "../runtime/index.js";
 
-export { discoverCodexExecutable, discoverDshExecutable };
+export { discoverClaudeExecutable, discoverCodexExecutable, discoverDshExecutable };
 
 export interface DoctorCheck {
   readonly name: string;
@@ -164,6 +165,28 @@ export async function runDoctor(options?: {
     detail: hasCodexBundle
       ? `Codex App plugin bundle ready at ${codexBundleDir}`
       : "Codex bundle not built yet (run `pnpm --dir ts run build:codex-plugin`)",
+  });
+
+  const claudePath = discoverClaudeExecutable();
+  const claudeVer = claudePath ? await probeCommand(claudePath, ["--version"]) : null;
+  checks.push({
+    name: "claude_cli_optional",
+    ok: true,
+    detail: claudePath
+      ? `Found Claude Code CLI at ${claudePath}${claudeVer ? ` (${claudeVer})` : ""}`
+      : "Claude Code CLI not detected",
+  });
+
+  const claudeBundleDir = path.resolve(here, "..", "claude-marketplace");
+  const hasClaudeBundle = fs.existsSync(
+    path.join(claudeBundleDir, "plugins", "claude-code", "server", "claude-mcp.mjs"),
+  );
+  checks.push({
+    name: "claude_plugin_bundle",
+    ok: true,
+    detail: hasClaudeBundle
+      ? `Claude Code plugin bundle ready at ${claudeBundleDir}`
+      : "Claude Code bundle not built yet (run `pnpm --dir ts run build:claude-plugin`)",
   });
 
   const ok = checks.every((c) => c.ok);

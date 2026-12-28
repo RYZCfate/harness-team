@@ -1,6 +1,16 @@
 /** Public Adapters barrel export (imports ONLY domain/). */
 
 export type { HarnessAdapter, McpToolCaller } from "./base.js";
+export {
+  ClaudeCodeAdapter,
+  buildClaudeExecArgs,
+  buildClaudeMcpConfigJson,
+  buildClaudeSettingsJson,
+  evaluateClaudePreToolUse,
+  normalizeClaudeJsonEvent,
+  renderClaudePreToolUseHookScript,
+} from "./claude-code.js";
+export type { ClaudeExecArgsOptions, ClaudePreToolUseOutput } from "./claude-code.js";
 export { CodexAppServerAdapter } from "./codex-app-server.js";
 export {
   buildCodexAppServerConfigOverlay,

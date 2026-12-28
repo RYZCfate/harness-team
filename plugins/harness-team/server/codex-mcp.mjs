@@ -6,8 +6,8 @@ var __export = (target, all) => {
 };
 
 // ts/src/codex-plugin/server.ts
-import path22 from "node:path";
-import readline4 from "node:readline";
+import path23 from "node:path";
+import readline5 from "node:readline";
 import { fileURLToPath } from "node:url";
 
 // ts/src/mcp/http-bridge.ts
@@ -491,8 +491,8 @@ function getErrorMap() {
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path23, errorMaps, issueData } = params;
-  const fullPath = [...path23, ...issueData.path || []];
+  const { data, path: path24, errorMaps, issueData } = params;
+  const fullPath = [...path24, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -608,11 +608,11 @@ var errorUtil;
 
 // ts/node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path23, key) {
+  constructor(parent, value, path24, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path23;
+    this._path = path24;
     this._key = key;
   }
   get path() {
@@ -4600,9 +4600,9 @@ var MODEL_RATE_RULES = [
   [/(gpt-5.*mini|o4-mini|o3-mini|gpt-4\.1-mini|gpt-4o-mini)/i, { inputUsd: 0.4, cachedInputUsd: 0.1, outputUsd: 1.6 }],
   [/(gpt-5|codex)/i, { inputUsd: 2.5, cachedInputUsd: 0.25, outputUsd: 10 }],
   [/(gpt-4\.1|gpt-4o|o3|o1)/i, { inputUsd: 2, cachedInputUsd: 0.5, outputUsd: 8 }],
-  [/claude.*opus/i, { inputUsd: 15, cachedInputUsd: 1.5, outputUsd: 75 }],
-  [/claude.*haiku/i, { inputUsd: 0.8, cachedInputUsd: 0.08, outputUsd: 4 }],
-  [/claude/i, { inputUsd: 3, cachedInputUsd: 0.3, outputUsd: 15 }],
+  [/^(opus|claude.*opus)/i, { inputUsd: 15, cachedInputUsd: 1.5, outputUsd: 75 }],
+  [/^(haiku|claude.*haiku)/i, { inputUsd: 0.8, cachedInputUsd: 0.08, outputUsd: 4 }],
+  [/^(sonnet|claude)/i, { inputUsd: 3, cachedInputUsd: 0.3, outputUsd: 15 }],
   [/gemini.*flash/i, { inputUsd: 0.15, cachedInputUsd: 0.0375, outputUsd: 0.6 }],
   [/gemini/i, { inputUsd: 1.25, cachedInputUsd: 0.31, outputUsd: 10 }]
 ];
@@ -4639,6 +4639,8 @@ function extractUsageBreakdown(rawUsage, model) {
     return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0 };
   }
   const details = typeof rawUsage.prompt_tokens_details === "object" && rawUsage.prompt_tokens_details !== null ? rawUsage.prompt_tokens_details : typeof rawUsage.input_tokens_details === "object" && rawUsage.input_tokens_details !== null ? rawUsage.input_tokens_details : {};
+  const cacheReadAnthropic = readNum(rawUsage, "cache_read_input_tokens");
+  const cacheCreateAnthropic = readNum(rawUsage, "cache_creation_input_tokens");
   const cacheHit = readNum(
     rawUsage,
     "cachedInputTokens",
@@ -4649,6 +4651,9 @@ function extractUsageBreakdown(rawUsage, model) {
   ) || readNum(details, "cached_tokens", "cachedTokens");
   const cacheMiss = readNum(rawUsage, "prompt_cache_miss_tokens");
   let inputTokens = readNum(rawUsage, "inputTokens", "input_tokens", "prompt_tokens", "promptTokens");
+  if (cacheReadAnthropic > 0 || cacheCreateAnthropic > 0) {
+    inputTokens += cacheReadAnthropic + cacheCreateAnthropic;
+  }
   if (inputTokens === 0 && (cacheHit > 0 || cacheMiss > 0)) {
     inputTokens = cacheHit + cacheMiss;
   }
@@ -4665,7 +4670,7 @@ function extractUsageBreakdown(rawUsage, model) {
     inputTokens = totalTokens;
   }
   const cachedInputTokens = Math.min(inputTokens, cacheHit);
-  const explicitCost = readNum(rawUsage, "costUsd", "cost_usd", "totalCostUsd");
+  const explicitCost = readNum(rawUsage, "costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
   const costUsd = explicitCost > 0 ? explicitCost : estimateTokenCostUsd({ model, inputTokens, cachedInputTokens, outputTokens });
   return { inputTokens, cachedInputTokens, outputTokens, totalTokens, costUsd };
 }
@@ -4826,6 +4831,48 @@ function discoverCodexExecutable(options) {
   }
   return firstExistingCandidate(candidates, exists);
 }
+function discoverClaudeExecutable(options) {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const homeDir = options?.homeDir ?? os.homedir();
+  const exists = options?.existsSync ?? fs.existsSync;
+  const candidates = collectEnvCandidates(env, ["CLAUDE_BIN", "CLAUDE_CLI_PATH"]);
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["claude.exe", "claude.cmd", "claude"] : ["claude"]
+    )
+  );
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA?.trim() ?? "";
+    const appData = env.APPDATA?.trim() ?? "";
+    candidates.push(path.join(homeDir, ".local", "bin", "claude.exe"));
+    if (localAppData) {
+      candidates.push(
+        path.join(localAppData, "Programs", "claude-code", "claude.exe"),
+        path.join(localAppData, "AnthropicClaude", "claude.exe")
+      );
+    }
+    if (appData) {
+      candidates.push(path.join(appData, "npm", "claude.cmd"));
+    }
+  } else if (platform === "darwin") {
+    candidates.push(
+      path.join(homeDir, ".local", "bin", "claude"),
+      "/opt/homebrew/bin/claude",
+      "/usr/local/bin/claude",
+      path.join(homeDir, ".npm-global", "bin", "claude")
+    );
+  } else {
+    candidates.push(
+      path.join(homeDir, ".local", "bin", "claude"),
+      "/usr/local/bin/claude",
+      path.join(homeDir, ".npm-global", "bin", "claude")
+    );
+  }
+  return firstExistingCandidate(candidates, exists);
+}
 function unwrapElectronCmdShim(cmdPath, options) {
   const exists = options?.existsSync ?? fs.existsSync;
   const readFile = options?.readFileSync ?? fs.readFileSync;
@@ -4889,6 +4936,11 @@ function resolvePortableSpawn(command, args, options) {
     }
   } else if (command === "codex" || command === "codex.exe" || command === "codex.cmd") {
     const discovered = discoverCodexExecutable(options);
+    if (discovered) {
+      resolvedCommand = discovered;
+    }
+  } else if (command === "claude" || command === "claude.exe" || command === "claude.cmd") {
+    const discovered = discoverClaudeExecutable(options);
     if (discovered) {
       resolvedCommand = discovered;
     }
@@ -5502,12 +5554,18 @@ var TurnTokenRegistry = class {
 };
 
 // ts/src/runtime/config-store.ts
-import fs10 from "node:fs";
-import os3 from "node:os";
-import path11 from "node:path";
+import fs11 from "node:fs";
+import os4 from "node:os";
+import path12 from "node:path";
 
-// ts/src/adapters/codex-app-rpc.ts
+// ts/src/adapters/claude-code.ts
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path3 from "node:path";
 import readline from "node:readline";
+
+// ts/src/adapters/codex-approval-guard.ts
+import path2 from "node:path";
 
 // ts/src/adapters/shared.ts
 import { spawn } from "node:child_process";
@@ -5605,153 +5663,7 @@ function probeCliHealthcheck(command, timeoutMs = 5e3) {
   });
 }
 
-// ts/src/adapters/codex-app-rpc.ts
-var CodexAppServerClient = class {
-  command;
-  envOverlay;
-  onNotification;
-  onServerRequest;
-  child = null;
-  initPromise = null;
-  nextId = 1;
-  pending = /* @__PURE__ */ new Map();
-  constructor(options) {
-    this.command = options.command;
-    this.envOverlay = options.envOverlay ?? {};
-    this.onNotification = options.onNotification;
-    this.onServerRequest = options.onServerRequest;
-  }
-  get isRunning() {
-    return this.child !== null && !this.child.killed && this.child.exitCode === null;
-  }
-  async ensureStarted() {
-    if (this.isRunning && this.initPromise) {
-      return this.initPromise;
-    }
-    this.initPromise = this.spawnAndInitialize();
-    try {
-      await this.initPromise;
-    } catch (err) {
-      this.initPromise = null;
-      throw err;
-    }
-  }
-  async spawnAndInitialize() {
-    const child = spawnPortable(this.command, ["app-server"], {
-      envOverlay: this.envOverlay
-    });
-    this.child = child;
-    await new Promise((resolve, reject) => {
-      child.once("error", (err) => reject(err));
-      child.once("spawn", () => resolve());
-    });
-    child.once("exit", (code) => {
-      if (this.child === child) {
-        this.child = null;
-        this.initPromise = null;
-      }
-      for (const [id, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new Error(`codex app-server exited (code=${String(code)})`));
-        this.pending.delete(id);
-      }
-    });
-    if (child.stdout) {
-      const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-      rl.on("line", (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        let msg;
-        try {
-          msg = JSON.parse(trimmed);
-        } catch {
-          return;
-        }
-        this.handleIncoming(msg);
-      });
-    }
-    await this.request(
-      "initialize",
-      {
-        clientInfo: { name: "harness-team", title: "AI Team Orchestrator", version: "2.0.0" },
-        capabilities: { experimentalApi: true }
-      },
-      15e3
-    );
-    this.notify("initialized", {});
-  }
-  handleIncoming(msg) {
-    const hasId = msg.id !== void 0 && msg.id !== null;
-    const method = typeof msg.method === "string" ? msg.method : null;
-    if (hasId && !method) {
-      const id = Number(msg.id);
-      const pending = this.pending.get(id);
-      if (!pending) return;
-      this.pending.delete(id);
-      clearTimeout(pending.timer);
-      if (msg.error && typeof msg.error === "object") {
-        const errObj = msg.error;
-        pending.reject(new Error(String(errObj.message ?? "Codex app-server RPC error")));
-      } else {
-        pending.resolve(
-          typeof msg.result === "object" && msg.result !== null ? msg.result : {}
-        );
-      }
-      return;
-    }
-    const params = typeof msg.params === "object" && msg.params !== null ? msg.params : {};
-    if (hasId && method) {
-      Promise.resolve(this.onServerRequest(method, params)).then((result) => {
-        this.writeLine({ jsonrpc: "2.0", id: msg.id, result });
-      }).catch((err) => {
-        this.writeLine({
-          jsonrpc: "2.0",
-          id: msg.id,
-          error: { code: -32603, message: err instanceof Error ? err.message : String(err) }
-        });
-      });
-      return;
-    }
-    if (method) {
-      this.onNotification(method, params);
-    }
-  }
-  writeLine(payload) {
-    if (!this.child?.stdin || this.child.stdin.destroyed) return;
-    this.child.stdin.write(`${JSON.stringify(payload)}
-`);
-  }
-  notify(method, params) {
-    this.writeLine({ jsonrpc: "2.0", method, params });
-  }
-  request(method, params, timeoutMs = 3e4) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Codex app-server RPC timeout: ${method}`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.writeLine({ jsonrpc: "2.0", id, method, params });
-    });
-  }
-  async dispose() {
-    const child = this.child;
-    this.child = null;
-    this.initPromise = null;
-    for (const [id, p] of this.pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error("Codex app-server disposed"));
-      this.pending.delete(id);
-    }
-    if (child && !child.killed) {
-      child.kill();
-    }
-  }
-};
-
 // ts/src/adapters/codex-approval-guard.ts
-import path2 from "node:path";
 var FORBIDDEN_COMMAND_PATTERNS = [
   { pattern: /\bgit\s+(?:-[a-zA-Z0-9]+\s+\S+\s+)*(?:push|checkout|switch|merge|rebase|reset|worktree|update-ref|clean|sparse-checkout|commit)\b/i, reason: "Git write/branch command forbidden for isolated worker" },
   { pattern: /\bgit\s+branch\s+-[dDmM]\b/i, reason: "Git branch mutation forbidden for isolated worker" },
@@ -5863,6 +5775,580 @@ function buildCodexAppServerConfigOverlay(options) {
     ...options.disableNativeSubagents ?? true ? { features: { multi_agent_v2: false } } : {}
   };
 }
+
+// ts/src/adapters/claude-code-args.ts
+function buildClaudeMcpConfigJson(options) {
+  const mcpServers = {};
+  for (const entry of resolveMcpServerEntries(options)) {
+    if (entry.transport === "streamable_http") {
+      mcpServers[entry.serverId] = {
+        type: "http",
+        url: entry.url,
+        ...Object.keys(entry.headers).length > 0 ? { headers: entry.headers } : {}
+      };
+    } else {
+      mcpServers[entry.serverId] = {
+        type: "stdio",
+        command: entry.command,
+        args: [...entry.args],
+        ...Object.keys(entry.env).length > 0 ? { env: entry.env } : {}
+      };
+    }
+  }
+  return { mcpServers };
+}
+function buildClaudeSettingsJson(options) {
+  const quotedNode = JSON.stringify(options.nodeExecPath);
+  const quotedHook = JSON.stringify(options.hookScriptPath);
+  const enabledPlugins = {};
+  for (const pid of options.enabledHostPlugins ?? []) {
+    const clean = pid.trim();
+    if (clean && !clean.startsWith("harness-team")) enabledPlugins[clean] = true;
+  }
+  for (const pid of options.disabledHostPlugins ?? []) {
+    const clean = pid.trim();
+    if (clean) enabledPlugins[clean] = false;
+  }
+  return {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash",
+          hooks: [
+            {
+              type: "command",
+              command: `${quotedNode} ${quotedHook}`
+            }
+          ]
+        }
+      ]
+    },
+    ...Object.keys(enabledPlugins).length > 0 ? { enabledPlugins } : {}
+  };
+}
+function renderClaudePreToolUseHookScript(policy) {
+  const cfg = JSON.stringify({
+    worktreeRoot: policy.worktreeRoot,
+    writeScope: policy.writeScope,
+    frozenPaths: policy.frozenPaths
+  });
+  return `import path from "node:path";
+const POLICY = ${cfg};
+const FORBIDDEN_CMD = [
+  /\\bgit\\s+(?:-[a-zA-Z0-9]+\\s+\\S+\\s+)*(?:push|checkout|switch|merge|rebase|reset|worktree|update-ref|clean|sparse-checkout|commit)\\b/i,
+  /\\bgit\\s+branch\\s+-[dDmM]\\b/i,
+  /\\brm\\s+-[a-z]*r[a-z]*f[a-z]*\\s+(?:\\/|~|\\.\\.)/i,
+];
+function globToRegex(pat) {
+  const norm = String(pat).replace(/\\\\/g, "/").replace(/^\\.?\\//, "");
+  let re = "^";
+  for (let i = 0; i < norm.length; i += 1) {
+    if (norm.slice(i, i + 3) === "**/") { re += "(?:.+/)?"; i += 2; }
+    else if (norm.slice(i, i + 2) === "**") { re += ".*"; i += 1; }
+    else if (norm[i] === "*") { re += "[^/]*"; }
+    else if (norm[i] === "?") { re += "[^/]"; }
+    else { re += norm[i].replace(/[.+^$()|[\\]\\\\]/g, "\\\\$&"); }
+  }
+  return new RegExp(re + "$");
+}
+function toRel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (path.isAbsolute(s)) {
+    const rel = path.relative(path.resolve(POLICY.worktreeRoot), path.resolve(s));
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    return rel.replace(/\\\\/g, "/");
+  }
+  const norm = path.posix.normalize(s.replace(/\\\\/g, "/")).replace(/^\\.?\\//, "");
+  return norm.startsWith("..") ? null : norm;
+}
+function deny(reason) {
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+  }));
+}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { buf += c; });
+process.stdin.on("end", () => {
+  try {
+    const data = JSON.parse(buf || "{}");
+    const name = String(data.tool_name || "");
+    const inp = (data.tool_input && typeof data.tool_input === "object") ? data.tool_input : {};
+    if (name === "Bash") {
+      const cmd = String(inp.command || "");
+      for (const re of FORBIDDEN_CMD) {
+        if (re.test(cmd)) { deny("PreToolUse ScopeGuard blocked forbidden command: " + cmd.slice(0, 120)); return; }
+      }
+      return;
+    }
+    if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit") {
+      const targets = [inp.file_path, inp.path, inp.notebook_path].filter((v) => typeof v === "string" && v.trim());
+      if (POLICY.writeScope.length === 0) { deny("Role is read-only (empty write_scope)"); return; }
+      const frozenRes = POLICY.frozenPaths.map(globToRegex);
+      const allowRes = POLICY.writeScope.map(globToRegex);
+      for (const t of targets) {
+        const rel = toRel(t);
+        if (!rel || rel.startsWith(".ai_team/") || rel.startsWith(".git/") || frozenRes.some((r) => r.test(rel)) || !allowRes.some((r) => r.test(rel))) {
+          deny("PreToolUse ScopeGuard blocked out-of-scope file edit: " + t);
+          return;
+        }
+      }
+    }
+  } catch { /* Non-JSON stdin: fail open for read-only metadata hooks */ }
+});
+`;
+}
+function buildClaudeExecArgs(options) {
+  const args = [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--model",
+    options.model,
+    "--permission-mode",
+    options.permissionMode,
+    "--mcp-config",
+    options.mcpConfigPath,
+    "--strict-mcp-config"
+  ];
+  if (options.settingsPath) {
+    args.push("--settings", options.settingsPath);
+  }
+  if (options.resumeSessionId) {
+    args.push("--resume", options.resumeSessionId);
+  } else if (options.appendSystemPrompt?.trim()) {
+    args.push("--append-system-prompt", options.appendSystemPrompt.trim());
+  }
+  if (options.reasoningEffort) {
+    args.push("--effort", options.reasoningEffort);
+  }
+  if (options.disableNativeSubagents ?? true) {
+    args.push("--disallowedTools", "Agent,Task");
+  }
+  for (const extra of options.extraArgs ?? []) {
+    args.push(extra);
+  }
+  return args;
+}
+function normalizeClaudeJsonEvent(parsed, fallbackSessionId, model = "") {
+  const type = String(parsed.type ?? "");
+  const rawSid = typeof parsed.session_id === "string" && parsed.session_id.trim() ? parsed.session_id.trim() : void 0;
+  const sessionId = rawSid ?? fallbackSessionId;
+  if (type === "system") {
+    const subtype = String(parsed.subtype ?? "init");
+    return {
+      sessionId: rawSid,
+      events: [
+        {
+          kind: "thought",
+          summary: `claude ${subtype}: ${sessionId}`,
+          data: { sessionId, subtype },
+          tokens: 0,
+          costUsd: 0
+        }
+      ]
+    };
+  }
+  if (type === "assistant") {
+    const msg = typeof parsed.message === "object" && parsed.message !== null ? parsed.message : {};
+    const content = Array.isArray(msg.content) ? msg.content : [];
+    const events = [];
+    for (const rawBlock of content) {
+      if (typeof rawBlock !== "object" || rawBlock === null) continue;
+      const block = rawBlock;
+      const bType = String(block.type ?? "");
+      if (bType === "tool_use") {
+        const name = String(block.name ?? "tool");
+        events.push({
+          kind: "tool_call",
+          summary: `tool_call: ${name}`,
+          data: { sessionId, tool: name, id: block.id ?? null },
+          tokens: 0,
+          costUsd: 0
+        });
+      } else if (bType === "text" && typeof block.text === "string" && block.text.trim()) {
+        events.push({
+          kind: "thought",
+          summary: redactText(block.text).slice(0, 4e3),
+          data: { sessionId },
+          tokens: 0,
+          costUsd: 0
+        });
+      } else if (bType === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+        events.push({
+          kind: "thought",
+          summary: redactText(block.thinking).slice(0, 1200),
+          data: { sessionId, thinking: true },
+          tokens: 0,
+          costUsd: 0
+        });
+      }
+    }
+    return { sessionId: rawSid, events };
+  }
+  if (type === "result") {
+    const rawUsage = typeof parsed.usage === "object" && parsed.usage !== null ? { ...parsed.usage } : {};
+    if (typeof parsed.total_cost_usd === "number" && Number.isFinite(parsed.total_cost_usd)) {
+      rawUsage.total_cost_usd = parsed.total_cost_usd;
+    }
+    const usage = extractUsageBreakdown(rawUsage, model);
+    const isError = parsed.is_error === true || String(parsed.subtype ?? "").includes("error");
+    const events = [];
+    if (usage.totalTokens > 0 || usage.costUsd > 0) {
+      events.push({
+        kind: "usage",
+        summary: `usage: ${usage.totalTokens} tokens${usage.cachedInputTokens > 0 ? ` (${usage.cachedInputTokens} cached)` : ""}`,
+        data: {
+          sessionId,
+          input_tokens: usage.inputTokens,
+          cached_input_tokens: usage.cachedInputTokens,
+          output_tokens: usage.outputTokens,
+          cost_usd: usage.costUsd
+        },
+        tokens: usage.totalTokens,
+        costUsd: usage.costUsd
+      });
+    }
+    if (isError) {
+      const errText = redactText(String(parsed.result ?? parsed.error ?? "Claude Code turn error"));
+      events.push({
+        kind: "error",
+        summary: errText.slice(0, 1e3),
+        data: { sessionId, errorCode: "CLAUDE_RESULT_ERROR" },
+        tokens: 0,
+        costUsd: 0
+      });
+    } else {
+      events.push({
+        kind: "done",
+        summary: redactText(String(parsed.result ?? "Claude Code turn completed")).slice(0, 1200),
+        data: { sessionId },
+        tokens: 0,
+        costUsd: 0
+      });
+    }
+    return { sessionId: rawSid, events };
+  }
+  return { sessionId: rawSid, events: [] };
+}
+
+// ts/src/adapters/claude-code.ts
+var ClaudeCodeAdapter = class {
+  capabilities = {
+    supportsResume: true,
+    supportsMcpInjection: true,
+    supportsPermissionHook: true,
+    reportsUsage: true,
+    supportsSandbox: true
+  };
+  slot;
+  turnTimeoutMs;
+  sessionIds = /* @__PURE__ */ new Map();
+  activeProcesses = /* @__PURE__ */ new Map();
+  constructor(slot, options) {
+    this.slot = slot;
+    this.turnTimeoutMs = options?.turnTimeoutMs ?? 3e5;
+  }
+  getSessionId(runId, agentId) {
+    return this.sessionIds.get(`${runId}:${agentId}`);
+  }
+  async *startTurn(ctx, worktree, mcpEndpoint, policy) {
+    const key = `${ctx.runId}:${ctx.agentId}`;
+    const existingSessionId = this.sessionIds.get(key) ?? ctx.nativeSessionId ?? null;
+    const isResume = existingSessionId !== null;
+    const staticSystemPrompt = isResume ? null : renderStaticSystemPrompt(ctx);
+    const prompt = renderDynamicTurnPrompt(ctx, isResume);
+    const turnTempDir = fs2.mkdtempSync(path3.join(os2.tmpdir(), "ai-team-claude-"));
+    const mcpConfigPath = path3.join(turnTempDir, "mcp-config.json");
+    const hookScriptPath = path3.join(turnTempDir, "pre-tool-guard.mjs");
+    const settingsPath = path3.join(turnTempDir, "settings.json");
+    fs2.writeFileSync(
+      mcpConfigPath,
+      JSON.stringify(
+        buildClaudeMcpConfigJson({
+          mcpEndpoint,
+          turnToken: ctx.turnToken,
+          extraMcpServers: policy.extraMcpServers
+        }),
+        null,
+        2
+      ),
+      "utf8"
+    );
+    fs2.writeFileSync(hookScriptPath, renderClaudePreToolUseHookScript(policy), "utf8");
+    fs2.writeFileSync(
+      settingsPath,
+      JSON.stringify(
+        buildClaudeSettingsJson({
+          nodeExecPath: process.execPath,
+          hookScriptPath,
+          enabledHostPlugins: policy.enabledHostPlugins,
+          disabledHostPlugins: policy.disabledHostPlugins
+        }),
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const permissionMode = policy.writeScope.length === 0 ? "plan" : "dontAsk";
+    const claudeArgs = buildClaudeExecArgs({
+      model: this.slot.model,
+      mcpConfigPath,
+      settingsPath,
+      permissionMode,
+      resumeSessionId: existingSessionId,
+      appendSystemPrompt: staticSystemPrompt,
+      reasoningEffort: policy.reasoningEffort ?? null,
+      disableNativeSubagents: policy.disableNativeSubagents,
+      extraArgs: this.slot.extra_args
+    });
+    const child = spawnPortable(this.slot.command, claudeArgs, {
+      cwd: worktree,
+      envOverlay: resolveSecretEnvRefs(this.slot.env_refs)
+    });
+    this.activeProcesses.set(ctx.turnToken, child);
+    const stderrChunks = [];
+    child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, this.turnTimeoutMs);
+    const spawnErrPromise = new Promise((resolve) => {
+      child.once("error", (err) => resolve(err));
+      child.once("spawn", () => resolve(null));
+    });
+    const closePromise = new Promise((resolve) => {
+      child.once("close", (code) => resolve(code));
+    });
+    try {
+      const spawnErr = await spawnErrPromise;
+      if (spawnErr) {
+        yield {
+          kind: "error",
+          summary: redactText(`Failed to start Claude Code CLI (${this.slot.command}): ${spawnErr.message}`),
+          data: { errorCode: "CLAUDE_SPAWN_ERROR", sessionId: existingSessionId },
+          tokens: 0,
+          costUsd: 0
+        };
+        return;
+      }
+      if (child.stdin) {
+        child.stdin.end(prompt, "utf8");
+      }
+      let currentSessionId = existingSessionId ?? `${ctx.runId}:${ctx.agentId}`;
+      if (child.stdout) {
+        const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+        for await (const line of rl) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const parsed = JSON.parse(trimmed);
+            const { events, sessionId } = normalizeClaudeJsonEvent(
+              parsed,
+              currentSessionId,
+              this.slot.model
+            );
+            if (sessionId) {
+              currentSessionId = sessionId;
+              this.sessionIds.set(key, sessionId);
+            }
+            for (const ev of events) yield ev;
+          } catch {
+            yield {
+              kind: "thought",
+              summary: redactText(trimmed).slice(0, 4e3),
+              data: { sessionId: currentSessionId },
+              tokens: 0,
+              costUsd: 0
+            };
+          }
+        }
+      }
+      const exitCode = await closePromise;
+      if (timedOut) {
+        yield {
+          kind: "error",
+          summary: `Claude Code turn timed out after ${Math.round(this.turnTimeoutMs / 1e3)}s`,
+          data: { errorCode: "CLAUDE_TIMEOUT", sessionId: currentSessionId },
+          tokens: 0,
+          costUsd: 0
+        };
+      } else if (exitCode !== 0) {
+        const stderrText = redactText(Buffer.concat(stderrChunks).toString("utf8").trim());
+        yield {
+          kind: "error",
+          summary: `Claude Code CLI exited with code ${exitCode}${stderrText ? `: ${stderrText.slice(0, 600)}` : ""}`,
+          data: { errorCode: "CLAUDE_EXIT_NONZERO", sessionId: currentSessionId },
+          tokens: 0,
+          costUsd: 0
+        };
+      }
+    } finally {
+      clearTimeout(timer);
+      this.activeProcesses.delete(ctx.turnToken);
+      fs2.rmSync(turnTempDir, { recursive: true, force: true });
+    }
+  }
+  async cancel(runToken) {
+    const child = this.activeProcesses.get(runToken);
+    if (child && !child.killed) {
+      child.kill();
+    }
+    this.activeProcesses.delete(runToken);
+  }
+  async healthcheck() {
+    return probeCliHealthcheck(this.slot.command, 5e3);
+  }
+};
+
+// ts/src/adapters/codex-app-rpc.ts
+import readline2 from "node:readline";
+var CodexAppServerClient = class {
+  command;
+  envOverlay;
+  onNotification;
+  onServerRequest;
+  child = null;
+  initPromise = null;
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  constructor(options) {
+    this.command = options.command;
+    this.envOverlay = options.envOverlay ?? {};
+    this.onNotification = options.onNotification;
+    this.onServerRequest = options.onServerRequest;
+  }
+  get isRunning() {
+    return this.child !== null && !this.child.killed && this.child.exitCode === null;
+  }
+  async ensureStarted() {
+    if (this.isRunning && this.initPromise) {
+      return this.initPromise;
+    }
+    this.initPromise = this.spawnAndInitialize();
+    try {
+      await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      throw err;
+    }
+  }
+  async spawnAndInitialize() {
+    const child = spawnPortable(this.command, ["app-server"], {
+      envOverlay: this.envOverlay
+    });
+    this.child = child;
+    await new Promise((resolve, reject) => {
+      child.once("error", (err) => reject(err));
+      child.once("spawn", () => resolve());
+    });
+    child.once("exit", (code) => {
+      if (this.child === child) {
+        this.child = null;
+        this.initPromise = null;
+      }
+      for (const [id, p] of this.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error(`codex app-server exited (code=${String(code)})`));
+        this.pending.delete(id);
+      }
+    });
+    if (child.stdout) {
+      const rl = readline2.createInterface({ input: child.stdout, crlfDelay: Infinity });
+      rl.on("line", (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        this.handleIncoming(msg);
+      });
+    }
+    await this.request(
+      "initialize",
+      {
+        clientInfo: { name: "harness-team", title: "AI Team Orchestrator", version: "2.0.0" },
+        capabilities: { experimentalApi: true }
+      },
+      15e3
+    );
+    this.notify("initialized", {});
+  }
+  handleIncoming(msg) {
+    const hasId = msg.id !== void 0 && msg.id !== null;
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (hasId && !method) {
+      const id = Number(msg.id);
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      clearTimeout(pending.timer);
+      if (msg.error && typeof msg.error === "object") {
+        const errObj = msg.error;
+        pending.reject(new Error(String(errObj.message ?? "Codex app-server RPC error")));
+      } else {
+        pending.resolve(
+          typeof msg.result === "object" && msg.result !== null ? msg.result : {}
+        );
+      }
+      return;
+    }
+    const params = typeof msg.params === "object" && msg.params !== null ? msg.params : {};
+    if (hasId && method) {
+      Promise.resolve(this.onServerRequest(method, params)).then((result) => {
+        this.writeLine({ jsonrpc: "2.0", id: msg.id, result });
+      }).catch((err) => {
+        this.writeLine({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) }
+        });
+      });
+      return;
+    }
+    if (method) {
+      this.onNotification(method, params);
+    }
+  }
+  writeLine(payload) {
+    if (!this.child?.stdin || this.child.stdin.destroyed) return;
+    this.child.stdin.write(`${JSON.stringify(payload)}
+`);
+  }
+  notify(method, params) {
+    this.writeLine({ jsonrpc: "2.0", method, params });
+  }
+  request(method, params, timeoutMs = 3e4) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex app-server RPC timeout: ${method}`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.writeLine({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+  async dispose() {
+    const child = this.child;
+    this.child = null;
+    this.initPromise = null;
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error("Codex app-server disposed"));
+      this.pending.delete(id);
+    }
+    if (child && !child.killed) {
+      child.kill();
+    }
+  }
+};
 
 // ts/src/adapters/codex-app-server.ts
 function pushEvent(state, ev) {
@@ -6227,7 +6713,7 @@ var CodexAppServerAdapter = class {
 };
 
 // ts/src/adapters/codex-cli.ts
-import readline2 from "node:readline";
+import readline3 from "node:readline";
 
 // ts/src/adapters/codex-cli-args.ts
 function tomlStr(value) {
@@ -6438,7 +6924,7 @@ var CodexCliAdapter = class {
       }
       let currentSessionId = existingSessionId ?? `${ctx.runId}:${ctx.agentId}`;
       if (child.stdout) {
-        const rl = readline2.createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const rl = readline3.createInterface({ input: child.stdout, crlfDelay: Infinity });
         for await (const line of rl) {
           const trimmed = line.trim();
           if (!trimmed) continue;
@@ -6503,9 +6989,9 @@ var CodexCliAdapter = class {
 
 // ts/src/adapters/deepseek-harness.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import fs2 from "node:fs";
-import path3 from "node:path";
-import readline3 from "node:readline";
+import fs3 from "node:fs";
+import path4 from "node:path";
+import readline4 from "node:readline";
 var DISABLED_NATIVE_SUBAGENT_IDS = [
   "subagent",
   "subagent-spawn-in-process",
@@ -6715,12 +7201,12 @@ var DeepSeekHarnessAdapter = class {
       disabledHostPlugins: policy.disabledHostPlugins,
       sourceEnv: env
     });
-    const patchPath = path3.resolve(
-      path3.dirname(worktree),
+    const patchPath = path4.resolve(
+      path4.dirname(worktree),
       `.dsh_patch_${randomUUID2().replace(/-/g, "").slice(0, 10)}.yml`
     );
-    fs2.mkdirSync(path3.dirname(patchPath), { recursive: true });
-    fs2.writeFileSync(patchPath, patchYaml, "utf8");
+    fs3.mkdirSync(path4.dirname(patchPath), { recursive: true });
+    fs3.writeFileSync(patchPath, patchYaml, "utf8");
     const args = this.buildCliArgs(ctx, patchPath);
     const child = spawnPortable(this.slot.command, args, {
       cwd: worktree,
@@ -6733,7 +7219,7 @@ var DeepSeekHarnessAdapter = class {
     let sawTerminal = false;
     try {
       if (child.stdout) {
-        const rl = readline3.createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const rl = readline4.createInterface({ input: child.stdout, crlfDelay: Infinity });
         for await (const rawLine of rl) {
           const trimmed = rawLine.trim();
           if (!trimmed) continue;
@@ -6782,7 +7268,7 @@ var DeepSeekHarnessAdapter = class {
         child.kill();
       }
       try {
-        fs2.unlinkSync(patchPath);
+        fs3.unlinkSync(patchPath);
       } catch {
       }
     }
@@ -6799,8 +7285,8 @@ var DeepSeekHarnessAdapter = class {
 };
 
 // ts/src/adapters/mock-adapter.ts
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 var MockTurnContext = class {
   ctx;
   worktree;
@@ -6832,9 +7318,9 @@ var MockTurnContext = class {
     return resp;
   }
   writeFile(relPath, content) {
-    const target = path4.join(this.worktree, relPath);
-    fs3.mkdirSync(path4.dirname(target), { recursive: true });
-    fs3.writeFileSync(target, content, "utf8");
+    const target = path5.join(this.worktree, relPath);
+    fs4.mkdirSync(path5.dirname(target), { recursive: true });
+    fs4.writeFileSync(target, content, "utf8");
     this.eventsOut.push({
       kind: "file_edit",
       summary: `write ${relPath}`,
@@ -6845,7 +7331,7 @@ var MockTurnContext = class {
     return target;
   }
   readFile(relPath) {
-    return fs3.readFileSync(path4.join(this.worktree, relPath), "utf8");
+    return fs4.readFileSync(path5.join(this.worktree, relPath), "utf8");
   }
 };
 var MockAdapter = class {
@@ -6947,14 +7433,14 @@ var MockAdapter = class {
 };
 
 // ts/src/adapters/model-catalog.ts
-import fs4 from "node:fs";
-import os2 from "node:os";
-import path5 from "node:path";
+import fs5 from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
 function scanDshDefaultModel(homeDir) {
-  const patch = path5.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
-  if (!fs4.existsSync(patch)) return [];
+  const patch = path6.join(homeDir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+  if (!fs5.existsSync(patch)) return [];
   try {
-    const text = fs4.readFileSync(patch, "utf8");
+    const text = fs5.readFileSync(patch, "utf8");
     const blockMatch = /id:\s*agent-default-model\b[\s\S]*?(?=\r?\n-\s+id:|$)/.exec(text);
     const segment = blockMatch ? blockMatch[0] : text;
     const provMatch = /provider:\s*([^\s#]+)/.exec(segment);
@@ -6978,55 +7464,75 @@ function scanDshDefaultModel(homeDir) {
     return [];
   }
 }
-function scanClaudeSettings(homeDir) {
-  const settingsPath = path5.join(homeDir, ".claude", "settings.json");
-  if (!fs4.existsSync(settingsPath)) return [];
-  try {
-    const raw = JSON.parse(fs4.readFileSync(settingsPath, "utf8"));
-    const envMap = typeof raw.env === "object" && raw.env !== null ? raw.env : {};
-    let providerId = "anthropic";
-    if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
-      try {
-        providerId = new URL(envMap.ANTHROPIC_BASE_URL).hostname || "anthropic";
-      } catch {
+function scanClaudeSettings(homeDir, sourceEnv = process.env) {
+  const settingsPath = path6.join(homeDir, ".claude", "settings.json");
+  const claudeJsonPath = path6.join(homeDir, ".claude.json");
+  const hasSettings = fs5.existsSync(settingsPath);
+  const hasClaudeHome = hasSettings || fs5.existsSync(claudeJsonPath);
+  const hasClaudeCli = Boolean(discoverClaudeExecutable({ homeDir, env: sourceEnv }));
+  if (!hasClaudeHome && !hasClaudeCli) return [];
+  let providerId = "anthropic";
+  const candidates = [];
+  if (hasSettings) {
+    try {
+      const raw = JSON.parse(fs5.readFileSync(settingsPath, "utf8"));
+      const envMap = typeof raw.env === "object" && raw.env !== null ? raw.env : {};
+      if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
+        try {
+          providerId = new URL(envMap.ANTHROPIC_BASE_URL).hostname || "anthropic";
+        } catch {
+        }
       }
+      if (typeof raw.model === "string" && raw.model.trim()) {
+        candidates.push([raw.model.trim(), "Claude Code \u5F53\u524D\u9ED8\u8BA4"]);
+      }
+      for (const [k, label] of [
+        ["ANTHROPIC_MODEL", "Claude Code env \u9ED8\u8BA4"],
+        ["ANTHROPIC_DEFAULT_OPUS_MODEL", "Claude Code Opus"],
+        ["ANTHROPIC_DEFAULT_SONNET_MODEL", "Claude Code Sonnet"],
+        ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "Claude Code Haiku"]
+      ]) {
+        const v = envMap[k];
+        if (typeof v === "string" && v.trim()) candidates.push([v.trim(), label]);
+      }
+    } catch {
     }
-    const candidates = [];
-    if (typeof raw.model === "string" && raw.model.trim()) {
-      candidates.push([raw.model.trim(), "Claude Code \u5F53\u524D\u9ED8\u8BA4"]);
-    }
-    for (const [k, label] of [
-      ["ANTHROPIC_MODEL", "Claude Code env \u9ED8\u8BA4"],
-      ["ANTHROPIC_DEFAULT_OPUS_MODEL", "Claude Code Opus"],
-      ["ANTHROPIC_DEFAULT_SONNET_MODEL", "Claude Code Sonnet"],
-      ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "Claude Code Haiku"]
-    ]) {
-      const v = envMap[k];
-      if (typeof v === "string" && v.trim()) candidates.push([v.trim(), label]);
-    }
-    return candidates.map(([mid, label]) => ({
+  }
+  for (const [alias, label] of [
+    ["sonnet", "Claude Code Sonnet \u522B\u540D"],
+    ["opus", "Claude Code Opus \u522B\u540D"],
+    ["haiku", "Claude Code Haiku \u522B\u540D"]
+  ]) {
+    candidates.push([alias, label]);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const [mid, label] of candidates) {
+    const slotId = formatDynamicSlotId("claude_code", providerId, mid);
+    if (seen.has(slotId)) continue;
+    seen.add(slotId);
+    out.push({
       platform: "claude_code",
       provider_id: providerId,
       provider_name: `Claude Code (${providerId})`,
       model_id: mid,
       model_name: `${mid} (${label})`,
-      slot_id: formatDynamicSlotId("claude_code", providerId, mid),
+      slot_id: slotId,
       source: "cli_config",
-      runnable: false
-    }));
-  } catch {
-    return [];
+      runnable: true
+    });
   }
+  return out;
 }
 function scanCodexConfig(homeDir, sourceEnv = process.env) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const codexDir = sourceEnv.CODEX_HOME?.trim() || path5.join(homeDir, ".codex");
-  const cfgPath = path5.join(codexDir, "config.toml");
+  const codexDir = sourceEnv.CODEX_HOME?.trim() || path6.join(homeDir, ".codex");
+  const cfgPath = path6.join(codexDir, "config.toml");
   let prov = "openai";
-  if (fs4.existsSync(cfgPath)) {
+  if (fs5.existsSync(cfgPath)) {
     try {
-      const text = fs4.readFileSync(cfgPath, "utf8");
+      const text = fs5.readFileSync(cfgPath, "utf8");
       const provMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(text);
       const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
       if (provMatch?.[1]) prov = provMatch[1];
@@ -7048,10 +7554,10 @@ function scanCodexConfig(homeDir, sourceEnv = process.env) {
     } catch {
     }
   }
-  const cachePath = path5.join(codexDir, "models_cache.json");
-  if (fs4.existsSync(cachePath)) {
+  const cachePath = path6.join(codexDir, "models_cache.json");
+  if (fs5.existsSync(cachePath)) {
     try {
-      const parsed = JSON.parse(fs4.readFileSync(cachePath, "utf8"));
+      const parsed = JSON.parse(fs5.readFileSync(cachePath, "utf8"));
       for (const item of parsed.models ?? []) {
         if (item.visibility === "hide") continue;
         const slug = String(item.slug ?? "").trim();
@@ -7108,7 +7614,7 @@ async function collectModelCatalog(options) {
         model_name: `${slot.model} [${slot.slot_id}]`,
         slot_id: slot.slot_id,
         source: "configured_slot",
-        runnable: slot.harness_type === "deepseek_harness" || slot.harness_type === "codex_cli"
+        runnable: slot.harness_type === "deepseek_harness" || slot.harness_type === "codex_cli" || slot.harness_type === "claude_code"
       });
     } else if (slot.kind === "openai_compatible") {
       add({
@@ -7123,11 +7629,11 @@ async function collectModelCatalog(options) {
       });
     }
   }
-  const homeDir = options.homeDir ?? os2.homedir();
+  const homeDir = options.homeDir ?? os3.homedir();
   const env = options.sourceEnv ?? process.env;
   for (const e of [
     ...scanDshDefaultModel(homeDir),
-    ...scanClaudeSettings(homeDir),
+    ...scanClaudeSettings(homeDir, env),
     ...scanCodexConfig(homeDir, env)
   ]) {
     add(e);
@@ -7176,17 +7682,18 @@ async function collectModelCatalog(options) {
   return { entries, warnings };
 }
 function discoverPreferredHostSlot(preferredPlatform = "codex_cli", options) {
-  const homeDir = options?.homeDir ?? os2.homedir();
+  const homeDir = options?.homeDir ?? os3.homedir();
   const env = options?.sourceEnv ?? process.env;
   const codex = scanCodexConfig(homeDir, env).filter((e) => e.runnable);
   const dsh = scanDshDefaultModel(homeDir).filter((e) => e.runnable);
-  const ordered = preferredPlatform === "deepseek_harness" ? [...dsh, ...codex] : [...codex, ...dsh];
+  const claude = scanClaudeSettings(homeDir, env).filter((e) => e.runnable);
+  const ordered = preferredPlatform === "deepseek_harness" ? [...dsh, ...codex, ...claude] : preferredPlatform === "claude_code" ? [...claude, ...codex, ...dsh] : [...codex, ...claude, ...dsh];
   return ordered[0] ?? null;
 }
 
 // ts/src/adapters/openai-compatible.ts
-import fs5 from "node:fs";
-import path6 from "node:path";
+import fs6 from "node:fs";
+import path7 from "node:path";
 var MCP_TOOL_NAMES2 = new Set(COLLABORATION_MCP_TOOL_NAMES);
 var MAX_READ_FILE_CHARS = 16e3;
 var OBSERVATION_MASK_KEEP_TAIL = 6;
@@ -7281,13 +7788,13 @@ var OpenAICompatibleAdapter = class {
   }
   execWorkspaceTool(name, args, worktree, policy) {
     const rel = normalizePosixRelpath(String(args.path ?? ""));
-    const wtResolved = path6.resolve(worktree);
-    const target = path6.resolve(wtResolved, rel);
-    if (!target.startsWith(wtResolved + path6.sep) && target !== wtResolved) {
+    const wtResolved = path7.resolve(worktree);
+    const target = path7.resolve(wtResolved, rel);
+    if (!target.startsWith(wtResolved + path7.sep) && target !== wtResolved) {
       throw new Error(`Path escapes worktree: ${rel}`);
     }
     if (name === "read_workspace_file") {
-      const raw = fs5.readFileSync(target, "utf8");
+      const raw = fs6.readFileSync(target, "utf8");
       const startLine = Number(args.start_line);
       const endLine = Number(args.end_line);
       let slice = raw;
@@ -7309,8 +7816,8 @@ var OpenAICompatibleAdapter = class {
     if (verdict.decision === "decline") {
       throw new Error(`Write denied outside write_scope or frozen path: ${rel}`);
     }
-    fs5.mkdirSync(path6.dirname(target), { recursive: true });
-    fs5.writeFileSync(target, String(args.content ?? ""), "utf8");
+    fs6.mkdirSync(path7.dirname(target), { recursive: true });
+    fs6.writeFileSync(target, String(args.content ?? ""), "utf8");
     return {
       resultText: JSON.stringify({ ok: true, path: rel }),
       event: { kind: "file_edit", summary: `write ${rel}`, data: { path: rel }, tokens: 0, costUsd: 0 }
@@ -7475,6 +7982,9 @@ function buildAdapterForSlot(slot, mcpCaller) {
       }
       return new CodexAppServerAdapter(slot);
     }
+    if (slot.harness_type === "claude_code") {
+      return new ClaudeCodeAdapter(slot);
+    }
     throw new Error(`Unsupported harness_type: ${slot.harness_type}`);
   }
   if (slot.kind === "openai_compatible") {
@@ -7557,12 +8067,12 @@ var AdapterRouter = class {
 };
 
 // ts/src/git-plane/recovery.ts
-import fs9 from "node:fs";
-import path10 from "node:path";
+import fs10 from "node:fs";
+import path11 from "node:path";
 
 // ts/src/git-plane/repo-hygiene.ts
-import fs6 from "node:fs";
-import path7 from "node:path";
+import fs7 from "node:fs";
+import path8 from "node:path";
 
 // ts/src/git-plane/runner.ts
 import { spawn as spawn2 } from "node:child_process";
@@ -7698,14 +8208,14 @@ var EXCLUDE_ENTRY = ".ai_team/";
 async function ensureRuntimeExcluded(repoRoot, runner = new GitRunner()) {
   const res = await runner.run(["rev-parse", "--git-common-dir"], { cwd: repoRoot });
   const rawGitDir = res.stdout.trim();
-  const gitDir = path7.isAbsolute(rawGitDir) ? rawGitDir : path7.resolve(repoRoot, rawGitDir);
-  const excludePath = path7.join(gitDir, "info", "exclude");
-  fs6.mkdirSync(path7.dirname(excludePath), { recursive: true });
-  const existing = fs6.existsSync(excludePath) ? fs6.readFileSync(excludePath, "utf8") : "";
+  const gitDir = path8.isAbsolute(rawGitDir) ? rawGitDir : path8.resolve(repoRoot, rawGitDir);
+  const excludePath = path8.join(gitDir, "info", "exclude");
+  fs7.mkdirSync(path8.dirname(excludePath), { recursive: true });
+  const existing = fs7.existsSync(excludePath) ? fs7.readFileSync(excludePath, "utf8") : "";
   const lines = existing.split(/\r?\n/).map((line) => line.trim());
   if (!lines.includes(EXCLUDE_ENTRY) && !lines.includes(RUNTIME_DIR_NAME)) {
     const prefix = !existing || existing.endsWith("\n") ? "" : "\n";
-    fs6.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
+    fs7.appendFileSync(excludePath, `${prefix}${EXCLUDE_ENTRY}
 `, "utf8");
   }
   return excludePath;
@@ -7729,8 +8239,8 @@ async function ensureIntegrationBranch(repoRoot, integrationBranch = "team/integ
 }
 
 // ts/src/git-plane/scope-guard.ts
-import fs7 from "node:fs";
-import path8 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 var ScopeGuard = class {
   runner;
   constructor(runner = new GitRunner()) {
@@ -7751,8 +8261,8 @@ var ScopeGuard = class {
       this.runner.listUntrackedFiles(input.wtPath, false)
     ]);
     const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:.]/g, "");
-    const snapDir = path8.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
-    const snapPath = path8.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
+    const snapDir = path9.join(input.repoRoot, RUNTIME_DIR_NAME, "recovery_snapshots");
+    const snapPath = path9.resolve(snapDir, `${ts}_${input.agentId}_${input.reason}.patch`);
     const headerLines = [
       `# Recovery Snapshot (${input.reason})`,
       `# agent_id: ${input.agentId}`,
@@ -7762,8 +8272,8 @@ var ScopeGuard = class {
       ""
     ];
     const body = redactText(`${headerLines.join("\n")}${diffRes.stdout}`);
-    fs7.mkdirSync(snapDir, { recursive: true });
-    fs7.writeFileSync(snapPath, body, "utf8");
+    fs8.mkdirSync(snapDir, { recursive: true });
+    fs8.writeFileSync(snapPath, body, "utf8");
     return snapPath;
   }
   /** Hard-reset and clean an agent worktree back to `targetSha`. */
@@ -7832,8 +8342,8 @@ var ScopeGuard = class {
 };
 
 // ts/src/git-plane/worktree.ts
-import fs8 from "node:fs";
-import path9 from "node:path";
+import fs9 from "node:fs";
+import path10 from "node:path";
 var DEFAULT_SHARED_READONLY = [
   "AGENTS.md",
   "pyproject.toml",
@@ -7843,14 +8353,14 @@ var DEFAULT_SHARED_READONLY = [
 ];
 var DEFAULT_HIDDEN_TEST_DIRS = ["tests", "__tests__"];
 function normalizeFsPath(p) {
-  const resolved = path9.resolve(p);
+  const resolved = path10.resolve(p);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 function removeDirRecursive(targetDir) {
-  if (!fs8.existsSync(targetDir)) {
+  if (!fs9.existsSync(targetDir)) {
     return;
   }
-  fs8.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  fs9.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 }
 var WorktreeManager = class {
   runner;
@@ -7889,9 +8399,9 @@ var WorktreeManager = class {
    * - `strict_sparse`: mandatory 4-step sparse-checkout exposing only writeScope + contracts + sharedReadonly.
    */
   async createAgentWorktree(repoRoot, options) {
-    const wtPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
+    const wtPath = path10.resolve(repoRoot, RUNTIME_DIR_NAME, "worktrees", options.agentId);
     const branchName = `team/agent-${options.agentId}`;
-    fs8.mkdirSync(path9.dirname(wtPath), { recursive: true });
+    fs9.mkdirSync(path10.dirname(wtPath), { recursive: true });
     const mode = options.isolationMode ?? "write_guard";
     if (mode === "strict_sparse") {
       const patterns = this.buildSparsePatterns(
@@ -7929,8 +8439,8 @@ var WorktreeManager = class {
   }
   /** Create a detached FULL-tree shadow worktree under `.ai_team/shadow/<shadowId>`. */
   async createShadowWorktree(repoRoot, shadowId, targetSha) {
-    const shadowPath = path9.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
-    fs8.mkdirSync(path9.dirname(shadowPath), { recursive: true });
+    const shadowPath = path10.resolve(repoRoot, RUNTIME_DIR_NAME, "shadow", shadowId);
+    fs9.mkdirSync(path10.dirname(shadowPath), { recursive: true });
     await this.runner.run(["worktree", "add", "--detach", shadowPath, targetSha], {
       cwd: repoRoot
     });
@@ -7950,7 +8460,7 @@ var WorktreeManager = class {
       cwd: repoRoot,
       check: false
     });
-    if (res.exitCode !== 0 && fs8.existsSync(wtPath)) {
+    if (res.exitCode !== 0 && fs9.existsSync(wtPath)) {
       removeDirRecursive(wtPath);
     }
     await this.runner.run(["worktree", "prune"], { cwd: repoRoot, check: false });
@@ -8026,14 +8536,14 @@ var WorktreeManager = class {
       }
     }
     for (const rel of await this.runner.listUntrackedFiles(agentWtPath)) {
-      const src = path9.join(agentWtPath, rel);
-      const dst = path9.join(shadowWtPath, rel);
-      if (fs8.existsSync(dst)) {
+      const src = path10.join(agentWtPath, rel);
+      const dst = path10.join(shadowWtPath, rel);
+      if (fs9.existsSync(dst)) {
         conflicts.push(rel);
         continue;
       }
-      fs8.mkdirSync(path9.dirname(dst), { recursive: true });
-      fs8.copyFileSync(src, dst);
+      fs9.mkdirSync(path10.dirname(dst), { recursive: true });
+      fs9.copyFileSync(src, dst);
     }
     if (conflicts.length > 0) {
       return { applied: false, conflictFiles: [...new Set(conflicts)].sort() };
@@ -8051,7 +8561,7 @@ var CrashRecovery = class {
   worktrees;
   scopeGuard;
   constructor(options) {
-    this.repoRoot = path10.resolve(options.repoRoot);
+    this.repoRoot = path11.resolve(options.repoRoot);
     this.store = options.store;
     this.lock = options.lock;
     this.runner = options.runner ?? options.worktrees?.runner ?? new GitRunner();
@@ -8063,14 +8573,14 @@ var CrashRecovery = class {
     const knownAgentPaths = new Set(
       agents.filter((a) => a.worktreePath !== null).map((a) => normalizeFsPath(a.worktreePath))
     );
-    const shadowRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
-    const worktreesRoot = path10.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
-    const shadowPrefix = `${normalizeFsPath(shadowRoot)}${path10.sep}`;
-    const wtPrefix = `${normalizeFsPath(worktreesRoot)}${path10.sep}`;
+    const shadowRoot = path11.resolve(this.repoRoot, RUNTIME_DIR_NAME, "shadow");
+    const worktreesRoot = path11.resolve(this.repoRoot, RUNTIME_DIR_NAME, "worktrees");
+    const shadowPrefix = `${normalizeFsPath(shadowRoot)}${path11.sep}`;
+    const wtPrefix = `${normalizeFsPath(worktreesRoot)}${path11.sep}`;
     const cleanedShadows = [];
     const cleanedOrphans = [];
     for (const wt of registeredWts) {
-      const wtPath = path10.resolve(wt.path);
+      const wtPath = path11.resolve(wt.path);
       const wtNorm = normalizeFsPath(wtPath);
       if (wtNorm.startsWith(shadowPrefix)) {
         await this.worktrees.removeWorktree(this.repoRoot, wtPath);
@@ -8081,10 +8591,10 @@ var CrashRecovery = class {
       }
     }
     const sweepDir = (dir, keep, out) => {
-      if (!fs9.existsSync(dir)) return;
-      for (const entry of fs9.readdirSync(dir, { withFileTypes: true })) {
+      if (!fs10.existsSync(dir)) return;
+      for (const entry of fs10.readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const child = path10.resolve(dir, entry.name);
+        const child = path11.resolve(dir, entry.name);
         if (!keep || !keep.has(normalizeFsPath(child))) {
           removeDirRecursive(child);
           out.push(child);
@@ -8143,7 +8653,7 @@ var CrashRecovery = class {
     for (const agent of this.store.listAgentsWithActiveTurn(runId)) {
       let snapStr = null;
       let resetSha = agent.lastGreenSha;
-      if (agent.worktreePath !== null && fs9.existsSync(agent.worktreePath)) {
+      if (agent.worktreePath !== null && fs10.existsSync(agent.worktreePath)) {
         const headNow = await this.runner.revParse(agent.worktreePath, "HEAD");
         const targetSha = resetSha ?? headNow;
         resetSha = targetSha;
@@ -8410,13 +8920,13 @@ function deepMergeProfile(base, override) {
 var LayeredConfigStore = class {
   userConfigDir;
   constructor(userConfigDir) {
-    this.userConfigDir = userConfigDir ? path11.resolve(userConfigDir) : path11.resolve(os3.homedir(), RUNTIME_DIR_NAME);
+    this.userConfigDir = userConfigDir ? path12.resolve(userConfigDir) : path12.resolve(os4.homedir(), RUNTIME_DIR_NAME);
   }
   get globalConfigPath() {
-    return path11.join(this.userConfigDir, "config.json");
+    return path12.join(this.userConfigDir, "config.json");
   }
   profilePath(repoRoot) {
-    return path11.join(path11.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
+    return path12.join(path12.resolve(repoRoot), RUNTIME_DIR_NAME, "profile.json");
   }
   ensureMockSlot(slots) {
     const validated = slots.map((s) => ExecutorSlotSchema.parse(s));
@@ -8426,8 +8936,8 @@ var LayeredConfigStore = class {
     return validated;
   }
   loadGlobalConfig() {
-    if (fs10.existsSync(this.globalConfigPath)) {
-      const raw = JSON.parse(fs10.readFileSync(this.globalConfigPath, "utf8"));
+    if (fs11.existsSync(this.globalConfigPath)) {
+      const raw = JSON.parse(fs11.readFileSync(this.globalConfigPath, "utf8"));
       const parsed = GlobalConfigFileSchema.parse(raw);
       return { ...parsed, slots: this.ensureMockSlot(parsed.slots) };
     }
@@ -8438,7 +8948,7 @@ var LayeredConfigStore = class {
    * `default_slot_id` to the host's signed-in runnable model so users never run Mock by surprise.
    */
   ensureHostDefaultModel(preferredPlatform, options) {
-    if (fs10.existsSync(this.globalConfigPath)) return null;
+    if (fs11.existsSync(this.globalConfigPath)) return null;
     const picked = discoverPreferredHostSlot(preferredPlatform, options);
     if (!picked) return null;
     this.applyPatch({ models: { default_slot_id: picked.slot_id } }, { scope: "global" });
@@ -8450,16 +8960,16 @@ var LayeredConfigStore = class {
       ...validated,
       slots: this.ensureMockSlot(validated.slots)
     };
-    fs10.mkdirSync(this.userConfigDir, { recursive: true });
-    fs10.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
+    fs11.mkdirSync(this.userConfigDir, { recursive: true });
+    fs11.writeFileSync(this.globalConfigPath, `${JSON.stringify(normalized, null, 2)}
 `, "utf8");
     return normalized;
   }
   mergeProjectProfile(globalProfile, repoRoot) {
     if (!repoRoot) return globalProfile;
     const projPath = this.profilePath(repoRoot);
-    if (!fs10.existsSync(projPath)) return globalProfile;
-    const raw = JSON.parse(fs10.readFileSync(projPath, "utf8"));
+    if (!fs11.existsSync(projPath)) return globalProfile;
+    const raw = JSON.parse(fs11.readFileSync(projPath, "utf8"));
     if (!isPlainObject(raw)) throw new Error(`Expected JSON object in ${projPath}`);
     return TeamProfileSchema.parse(
       deepMergeProfile(globalProfile, raw)
@@ -8471,8 +8981,8 @@ var LayeredConfigStore = class {
   saveProfile(repoRoot, profile) {
     const validated = TeamProfileSchema.parse(profile);
     const projPath = this.profilePath(repoRoot);
-    fs10.mkdirSync(path11.dirname(projPath), { recursive: true });
-    fs10.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
+    fs11.mkdirSync(path12.dirname(projPath), { recursive: true });
+    fs11.writeFileSync(projPath, `${JSON.stringify(validated, null, 2)}
 `, "utf8");
     return validated;
   }
@@ -8522,12 +9032,12 @@ var LayeredConfigStore = class {
 };
 
 // ts/src/runtime/control-tools.ts
-import path13 from "node:path";
+import path14 from "node:path";
 
 // ts/src/runtime/host-inventory.ts
-import fs11 from "node:fs";
-import os4 from "node:os";
-import path12 from "node:path";
+import fs12 from "node:fs";
+import os5 from "node:os";
+import path13 from "node:path";
 function parseSkillFrontmatter(raw) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
   if (!match?.[1]) return {};
@@ -8540,30 +9050,30 @@ function parseSkillFrontmatter(raw) {
   };
 }
 function scanSkillsDir(dir, source, out) {
-  if (!fs11.existsSync(dir)) return;
+  if (!fs12.existsSync(dir)) return;
   let entries;
   try {
-    entries = fs11.readdirSync(dir, { withFileTypes: true });
+    entries = fs12.readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
-    const full = path12.join(dir, entry.name);
+    const full = path13.join(dir, entry.name);
     let skillFile = null;
     let fallbackId = entry.name;
     if (entry.isDirectory()) {
-      const candidate = path12.join(full, "SKILL.md");
-      if (fs11.existsSync(candidate)) {
+      const candidate = path13.join(full, "SKILL.md");
+      if (fs12.existsSync(candidate)) {
         skillFile = candidate;
       }
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       skillFile = full;
-      fallbackId = path12.parse(entry.name).name;
+      fallbackId = path13.parse(entry.name).name;
     }
     if (!skillFile) continue;
     try {
-      const raw = fs11.readFileSync(skillFile, "utf8");
+      const raw = fs12.readFileSync(skillFile, "utf8");
       const meta = parseSkillFrontmatter(raw);
       const id = (meta.name || fallbackId).trim();
       if (!id || out.has(id)) continue;
@@ -8604,10 +9114,10 @@ function parseDshYamlMcpBlock(sid, seg) {
   };
 }
 function scanDshCordisPatchMcps(patchPath, out) {
-  if (!fs11.existsSync(patchPath)) return;
+  if (!fs12.existsSync(patchPath)) return;
   let text;
   try {
-    text = fs11.readFileSync(patchPath, "utf8");
+    text = fs12.readFileSync(patchPath, "utf8");
   } catch {
     return;
   }
@@ -8643,9 +9153,9 @@ function scanDshCordisPatchMcps(patchPath, out) {
   }
 }
 function scanClaudeJsonMcps(jsonPath, out) {
-  if (!fs11.existsSync(jsonPath)) return;
+  if (!fs12.existsSync(jsonPath)) return;
   try {
-    const raw = JSON.parse(fs11.readFileSync(jsonPath, "utf8"));
+    const raw = JSON.parse(fs12.readFileSync(jsonPath, "utf8"));
     const servers = raw.mcpServers;
     if (!servers || typeof servers !== "object") return;
     for (const [sid, cfg] of Object.entries(servers)) {
@@ -8668,9 +9178,9 @@ function scanClaudeJsonMcps(jsonPath, out) {
   }
 }
 function scanCodexTomlMcps(tomlPath, out) {
-  if (!fs11.existsSync(tomlPath)) return;
+  if (!fs12.existsSync(tomlPath)) return;
   try {
-    const text = fs11.readFileSync(tomlPath, "utf8");
+    const text = fs12.readFileSync(tomlPath, "utf8");
     const sectionRe = /^\[mcp_servers\.([a-zA-Z0-9_-]+)\]\s*$/gm;
     const matches = [...text.matchAll(sectionRe)];
     const skipIds = /* @__PURE__ */ new Set(["ai_team", "ai-team", "harness-team", "node_repl", "cua_repl"]);
@@ -8701,12 +9211,12 @@ function scanCodexTomlMcps(tomlPath, out) {
   }
 }
 function scanCodexPlugins(homeDir, out) {
-  const codexDir = path12.join(homeDir, ".codex");
-  const cfgPath = path12.join(codexDir, "config.toml");
+  const codexDir = path13.join(homeDir, ".codex");
+  const cfgPath = path13.join(codexDir, "config.toml");
   const enabledMap = /* @__PURE__ */ new Map();
-  if (fs11.existsSync(cfgPath)) {
+  if (fs12.existsSync(cfgPath)) {
     try {
-      const text = fs11.readFileSync(cfgPath, "utf8");
+      const text = fs12.readFileSync(cfgPath, "utf8");
       const re = /^\[plugins\."([^"]+)"\]\s*\r?\n(?:[^[]*?)enabled\s*=\s*(true|false)/gm;
       for (const m of text.matchAll(re)) {
         if (m[1]) enabledMap.set(m[1], m[2] === "true");
@@ -8714,24 +9224,24 @@ function scanCodexPlugins(homeDir, out) {
     } catch {
     }
   }
-  const cacheRoot = path12.join(codexDir, "plugins", "cache");
-  if (fs11.existsSync(cacheRoot)) {
+  const cacheRoot = path13.join(codexDir, "plugins", "cache");
+  if (fs12.existsSync(cacheRoot)) {
     try {
-      for (const mkt of fs11.readdirSync(cacheRoot, { withFileTypes: true })) {
+      for (const mkt of fs12.readdirSync(cacheRoot, { withFileTypes: true })) {
         if (!mkt.isDirectory()) continue;
-        const mktDir = path12.join(cacheRoot, mkt.name);
-        for (const plug of fs11.readdirSync(mktDir, { withFileTypes: true })) {
+        const mktDir = path13.join(cacheRoot, mkt.name);
+        for (const plug of fs12.readdirSync(mktDir, { withFileTypes: true })) {
           if (!plug.isDirectory() || plug.name === "harness-team") continue;
-          const plugDir = path12.join(mktDir, plug.name);
+          const plugDir = path13.join(mktDir, plug.name);
           const pluginId = `${plug.name}@${mkt.name}`;
           let displayName = plug.name;
           let description = "";
           try {
-            const versions = fs11.readdirSync(plugDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
+            const versions = fs12.readdirSync(plugDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
             for (const ver of versions) {
-              const manifestPath = path12.join(plugDir, ver, ".codex-plugin", "plugin.json");
-              if (fs11.existsSync(manifestPath)) {
-                const mf = JSON.parse(fs11.readFileSync(manifestPath, "utf8"));
+              const manifestPath = path13.join(plugDir, ver, ".codex-plugin", "plugin.json");
+              if (fs12.existsSync(manifestPath)) {
+                const mf = JSON.parse(fs12.readFileSync(manifestPath, "utf8"));
                 displayName = mf.interface?.displayName?.trim() || plug.name;
                 description = (mf.interface?.shortDescription || mf.description || "").slice(0, 140);
                 break;
@@ -8765,23 +9275,74 @@ function scanCodexPlugins(homeDir, out) {
     });
   }
 }
+function scanClaudePlugins(homeDir, out) {
+  const settingsPath = path13.join(homeDir, ".claude", "settings.json");
+  const enabledMap = /* @__PURE__ */ new Map();
+  if (fs12.existsSync(settingsPath)) {
+    try {
+      const raw = JSON.parse(fs12.readFileSync(settingsPath, "utf8"));
+      const ep = raw.enabledPlugins;
+      if (ep && typeof ep === "object") {
+        for (const [pid, val] of Object.entries(ep)) {
+          if (pid && !pid.startsWith("harness-team@")) {
+            enabledMap.set(pid, val !== false);
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  const installedPath = path13.join(homeDir, ".claude", "plugins", "installed_plugins.json");
+  if (fs12.existsSync(installedPath)) {
+    try {
+      const raw = JSON.parse(fs12.readFileSync(installedPath, "utf8"));
+      const pluginsMap = raw.plugins && typeof raw.plugins === "object" ? raw.plugins : raw;
+      for (const pid of Object.keys(pluginsMap)) {
+        if (!pid || pid === "version" || pid.startsWith("harness-team@") || out.has(pid)) continue;
+        const name = pid.split("@")[0] || pid;
+        out.set(pid, {
+          pluginId: pid,
+          name,
+          displayName: name,
+          description: "Claude Code \u5DF2\u5B89\u88C5\u63D2\u4EF6",
+          enabled: enabledMap.get(pid) ?? true,
+          source: "claude"
+        });
+      }
+    } catch {
+    }
+  }
+  for (const [pid, en] of enabledMap.entries()) {
+    if (out.has(pid)) continue;
+    const name = pid.split("@")[0] || pid;
+    out.set(pid, {
+      pluginId: pid,
+      name,
+      displayName: name,
+      description: "Claude Code \u63D2\u4EF6",
+      enabled: en,
+      source: "claude"
+    });
+  }
+}
 function discoverHostInventory(options) {
-  const homeDir = options?.homeDir ?? os4.homedir();
+  const homeDir = options?.homeDir ?? os5.homedir();
   const skills = /* @__PURE__ */ new Map();
   const mcpServers = /* @__PURE__ */ new Map();
   const plugins = /* @__PURE__ */ new Map();
-  scanSkillsDir(path12.join(homeDir, ".dsh", "skills"), "dsh", skills);
+  scanSkillsDir(path13.join(homeDir, ".dsh", "skills"), "dsh", skills);
   if (options?.repoRoot) {
-    scanSkillsDir(path12.join(options.repoRoot, ".dsh", "skills"), "project", skills);
-    scanSkillsDir(path12.join(options.repoRoot, ".agents", "skills"), "project", skills);
-    scanSkillsDir(path12.join(options.repoRoot, "skills"), "project", skills);
+    scanSkillsDir(path13.join(options.repoRoot, ".dsh", "skills"), "project", skills);
+    scanSkillsDir(path13.join(options.repoRoot, ".claude", "skills"), "project", skills);
+    scanSkillsDir(path13.join(options.repoRoot, ".agents", "skills"), "project", skills);
+    scanSkillsDir(path13.join(options.repoRoot, "skills"), "project", skills);
   }
-  scanSkillsDir(path12.join(homeDir, ".agents", "skills"), "agents", skills);
-  scanSkillsDir(path12.join(homeDir, ".claude", "skills"), "claude", skills);
-  scanSkillsDir(path12.join(homeDir, ".codex", "skills"), "codex", skills);
+  scanSkillsDir(path13.join(homeDir, ".agents", "skills"), "agents", skills);
+  scanSkillsDir(path13.join(homeDir, ".claude", "skills"), "claude", skills);
+  scanSkillsDir(path13.join(homeDir, ".codex", "skills"), "codex", skills);
   for (const prof of ["desktop", "headless", "web"]) {
     scanDshCordisPatchMcps(
-      path12.join(homeDir, ".dsh", "profiles", prof, "cordis.patch.yml"),
+      path13.join(homeDir, ".dsh", "profiles", prof, "cordis.patch.yml"),
       mcpServers
     );
   }
@@ -8797,10 +9358,11 @@ function discoverHostInventory(options) {
       source: "ai_team_registry"
     });
   }
-  scanClaudeJsonMcps(path12.join(homeDir, ".claude.json"), mcpServers);
-  scanClaudeJsonMcps(path12.join(homeDir, ".claude", "settings.json"), mcpServers);
-  scanCodexTomlMcps(path12.join(homeDir, ".codex", "config.toml"), mcpServers);
+  scanClaudeJsonMcps(path13.join(homeDir, ".claude.json"), mcpServers);
+  scanClaudeJsonMcps(path13.join(homeDir, ".claude", "settings.json"), mcpServers);
+  scanCodexTomlMcps(path13.join(homeDir, ".codex", "config.toml"), mcpServers);
   scanCodexPlugins(homeDir, plugins);
+  scanClaudePlugins(homeDir, plugins);
   return {
     skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)),
     mcpServers: [...mcpServers.values()].sort((a, b) => a.serverId.localeCompare(b.serverId)),
@@ -8913,7 +9475,7 @@ var ControlToolService = class {
   async startRun(args, options) {
     const goal = String(args.goal ?? "").trim();
     if (!goal) throw new Error("goal is required");
-    const repoRoot = path13.resolve(String(args.repo_root ?? process.cwd()));
+    const repoRoot = path14.resolve(String(args.repo_root ?? process.cwd()));
     return this.orchestrator.startRun({
       goal,
       repoRoot,
@@ -9129,21 +9691,21 @@ function closeHttpServer(server) {
 }
 
 // ts/src/runtime/orchestrator.ts
-import fs17 from "node:fs";
-import path21 from "node:path";
+import fs18 from "node:fs";
+import path22 from "node:path";
 
 // ts/src/scheduler/context-pack.ts
-import fs13 from "node:fs";
-import os5 from "node:os";
-import path16 from "node:path";
+import fs14 from "node:fs";
+import os6 from "node:os";
+import path17 from "node:path";
 
 // ts/src/bus/bus-base.ts
-import fs12 from "node:fs";
-import path15 from "node:path";
+import fs13 from "node:fs";
+import path16 from "node:path";
 
 // ts/src/verifier/shadow-verifier.ts
 import { spawn as spawn3 } from "node:child_process";
-import path14 from "node:path";
+import path15 from "node:path";
 var MAX_LOG_TAIL_LINES = 40;
 function parseCommand(command) {
   if (Array.isArray(command)) {
@@ -9205,7 +9767,7 @@ function parseCommand(command) {
   return tokens;
 }
 function sanitizeLog(rawOutput, shadowPath, maxLines = MAX_LOG_TAIL_LINES) {
-  const resolved = path14.resolve(shadowPath);
+  const resolved = path15.resolve(shadowPath);
   const posixResolved = resolved.replace(/\\/g, "/");
   let sanitized = rawOutput.split(resolved).join("<shadow>");
   sanitized = sanitized.split(posixResolved).join("<shadow>");
@@ -9357,14 +9919,14 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
     adj.set(edge.waiterAgentId, list);
   }
   const visited = /* @__PURE__ */ new Set();
-  const path23 = [waiterAgentId];
+  const path24 = [waiterAgentId];
   function dfs(node) {
-    path23.push(node);
+    path24.push(node);
     if (node === waiterAgentId) {
-      return [...path23];
+      return [...path24];
     }
     if (visited.has(node)) {
-      path23.pop();
+      path24.pop();
       return null;
     }
     visited.add(node);
@@ -9374,7 +9936,7 @@ function detectWaitCycle(activeEdges, waiterAgentId, targetAgentId) {
         return found;
       }
     }
-    path23.pop();
+    path24.pop();
     return null;
   }
   return dfs(targetAgentId);
@@ -9488,7 +10050,7 @@ var BusBase = class {
   onMergeEnqueued;
   onPlanApproved;
   constructor(options) {
-    this.repoRoot = path15.resolve(options.repoRoot);
+    this.repoRoot = path16.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.profile = options.profile;
@@ -9673,7 +10235,7 @@ var BusBase = class {
   }
   async writeHandoff(input) {
     const relPath = `${RUNTIME_DIR_NAME}/handoffs/${input.callerId}.md`;
-    const fullPath = path15.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${input.callerId}.md`);
+    const fullPath = path16.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${input.callerId}.md`);
     const lines = [
       `# Handoff: ${input.callerId}`,
       "",
@@ -9687,8 +10249,8 @@ var BusBase = class {
       ...(input.openQuestions ?? []).map((q) => `- ${redactText(q)}`),
       ""
     ];
-    fs12.mkdirSync(path15.dirname(fullPath), { recursive: true });
-    fs12.writeFileSync(fullPath, lines.join("\n"), "utf8");
+    fs13.mkdirSync(path16.dirname(fullPath), { recursive: true });
+    fs13.writeFileSync(fullPath, lines.join("\n"), "utf8");
     this.store.recordEvent(this.runId, "HandoffSaved", input.callerId, {
       agentId: input.callerId,
       payload: { path: relPath }
@@ -10876,9 +11438,9 @@ var CollaborationBus = class extends BusBase {
 var MAX_FAILURE_TAIL_LINES = 40;
 var MAX_SKILL_CHARS = 3500;
 function expandTilde(rawPath) {
-  if (rawPath === "~") return os5.homedir();
+  if (rawPath === "~") return os6.homedir();
   if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
-    return path16.join(os5.homedir(), rawPath.slice(2));
+    return path17.join(os6.homedir(), rawPath.slice(2));
   }
   return rawPath;
 }
@@ -10888,23 +11450,23 @@ function loadEquippedSkills(skillRefs, repoRoot) {
     const cleaned = rawRef.trim();
     if (!cleaned) continue;
     const expanded = expandTilde(cleaned);
-    const candidate = path16.isAbsolute(expanded) ? expanded : path16.resolve(repoRoot, expanded);
+    const candidate = path17.isAbsolute(expanded) ? expanded : path17.resolve(repoRoot, expanded);
     let target = candidate;
-    if (fs13.existsSync(candidate) && fs13.statSync(candidate).isDirectory()) {
-      target = path16.join(candidate, "SKILL.md");
+    if (fs14.existsSync(candidate) && fs14.statSync(candidate).isDirectory()) {
+      target = path17.join(candidate, "SKILL.md");
     }
-    if (!fs13.existsSync(target) || !fs13.statSync(target).isFile()) {
+    if (!fs14.existsSync(target) || !fs14.statSync(target).isFile()) {
       loaded.push([cleaned, `(Skill file not found at ${target})`]);
       continue;
     }
     try {
-      let body = redactText(fs13.readFileSync(target, "utf8").trim());
+      let body = redactText(fs14.readFileSync(target, "utf8").trim());
       if (body.length > MAX_SKILL_CHARS) {
         body = `${body.slice(0, MAX_SKILL_CHARS)}
 ...[truncated]`;
       }
-      const base = path16.basename(target).toLowerCase();
-      const skillName = base === "skill.md" ? path16.basename(path16.dirname(target)) : path16.parse(target).name;
+      const base = path17.basename(target).toLowerCase();
+      const skillName = base === "skill.md" ? path17.basename(path17.dirname(target)) : path17.parse(target).name;
       loaded.push([skillName, body]);
     } catch (err) {
       loaded.push([cleaned, `(Failed to read skill: ${String(err)})`]);
@@ -10927,7 +11489,7 @@ var ContextPackAssembler = class {
   customRoles;
   lastSeenEpoch = /* @__PURE__ */ new Map();
   constructor(options) {
-    this.repoRoot = path16.resolve(options.repoRoot);
+    this.repoRoot = path17.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.runner = options.runner ?? new GitRunner();
@@ -10950,9 +11512,9 @@ var ContextPackAssembler = class {
     return { title: "", instructions: "" };
   }
   readHandoff(agentId) {
-    const filePath = path16.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${agentId}.md`);
-    if (!fs13.existsSync(filePath)) return "";
-    return fs13.readFileSync(filePath, "utf8");
+    const filePath = path17.join(this.repoRoot, RUNTIME_DIR_NAME, "handoffs", `${agentId}.md`);
+    if (!fs14.existsSync(filePath)) return "";
+    return fs14.readFileSync(filePath, "utf8");
   }
   async assemble(agentId, turnToken, precomputed) {
     const run = this.store.getRun(this.runId);
@@ -11114,7 +11676,7 @@ function renderWhiteboxTimelineMarkdown(store, runId) {
 }
 
 // ts/src/scheduler/wakeup-scheduler.ts
-import path17 from "node:path";
+import path18 from "node:path";
 
 // ts/src/scheduler/turn-executor.ts
 var AsyncSemaphore = class {
@@ -11212,7 +11774,7 @@ var WakeupScheduler = class {
   stallAlertedTickets = /* @__PURE__ */ new Set();
   missingToolStrikes = /* @__PURE__ */ new Map();
   constructor(options) {
-    this.repoRoot = path17.resolve(options.repoRoot);
+    this.repoRoot = path18.resolve(options.repoRoot);
     this.runId = options.runId;
     this.store = options.store;
     this.profile = options.profile;
@@ -11591,8 +12153,8 @@ var WakeupScheduler = class {
 };
 
 // ts/src/storage/database.ts
-import fs14 from "node:fs";
-import path18 from "node:path";
+import fs15 from "node:fs";
+import path19 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ts/src/storage/schema.ts
@@ -11801,7 +12363,7 @@ var Database = class {
       return;
     }
     if (this.dbPath !== ":memory:") {
-      fs14.mkdirSync(path18.dirname(this.dbPath), { recursive: true });
+      fs15.mkdirSync(path19.dirname(this.dbPath), { recursive: true });
     }
     let conn = null;
     try {
@@ -11873,8 +12435,8 @@ var Database = class {
 
 // ts/src/storage/lock.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import fs15 from "node:fs";
-import path19 from "node:path";
+import fs16 from "node:fs";
+import path20 from "node:path";
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
@@ -11901,7 +12463,7 @@ var RuntimeLock = class {
     if (this.fd !== null) {
       return;
     }
-    fs15.mkdirSync(path19.dirname(this.lockPath), { recursive: true });
+    fs16.mkdirSync(path20.dirname(this.lockPath), { recursive: true });
     const token = randomUUID3();
     const payload = {
       pid: process.pid,
@@ -11910,12 +12472,12 @@ var RuntimeLock = class {
     };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const fd = fs15.openSync(this.lockPath, "wx", 384);
+        const fd = fs16.openSync(this.lockPath, "wx", 384);
         try {
-          fs15.writeFileSync(fd, JSON.stringify(payload), { encoding: "utf8" });
-          fs15.fsyncSync(fd);
+          fs16.writeFileSync(fd, JSON.stringify(payload), { encoding: "utf8" });
+          fs16.fsyncSync(fd);
         } catch (writeErr) {
-          fs15.closeSync(fd);
+          fs16.closeSync(fd);
           this.safeUnlink();
           throw writeErr;
         }
@@ -11945,7 +12507,7 @@ var RuntimeLock = class {
     this.fd = null;
     this.token = null;
     try {
-      fs15.closeSync(fd);
+      fs16.closeSync(fd);
     } finally {
       if (expectedToken === null || this.readLockPayload()?.token === expectedToken) {
         this.safeUnlink();
@@ -11954,7 +12516,7 @@ var RuntimeLock = class {
   }
   readLockPayload() {
     try {
-      const raw = fs15.readFileSync(this.lockPath, "utf8");
+      const raw = fs16.readFileSync(this.lockPath, "utf8");
       const parsed = JSON.parse(raw);
       if (typeof parsed.pid === "number" && typeof parsed.token === "string") {
         return {
@@ -11981,7 +12543,7 @@ var RuntimeLock = class {
   }
   safeUnlink() {
     try {
-      fs15.unlinkSync(this.lockPath);
+      fs16.unlinkSync(this.lockPath);
     } catch {
     }
   }
@@ -13471,13 +14033,15 @@ function materializeDynamicSlots(existingSlots, referencedSlotIds) {
   );
   const dshBase = findCliBase("deepseek_harness");
   const codexBase = findCliBase("codex_cli");
+  const claudeBase = findCliBase("claude_code");
   const makeCliSlot = (slotId, harnessType, model, provider) => {
-    const base = harnessType === "deepseek_harness" ? dshBase : codexBase;
+    const base = harnessType === "deepseek_harness" ? dshBase : harnessType === "claude_code" ? claudeBase : codexBase;
+    const defaultCmd = harnessType === "deepseek_harness" ? "dsh" : harnessType === "claude_code" ? "claude" : "codex";
     return HarnessCliSlotSchema.parse({
       kind: "harness_cli",
       slot_id: slotId,
       harness_type: harnessType,
-      command: base?.command ?? (harnessType === "deepseek_harness" ? "dsh" : "codex"),
+      command: base?.command ?? defaultCmd,
       ...provider ? { provider } : {},
       model,
       env_refs: base?.env_refs ?? {}
@@ -13493,9 +14057,13 @@ function materializeDynamicSlots(existingSlots, referencedSlotIds) {
       byId.set(sid, makeCliSlot(sid, "codex_cli", codexBase?.model ?? "gpt-5.4"));
       continue;
     }
+    if (sid === "claude-code-local") {
+      byId.set(sid, makeCliSlot(sid, "claude_code", claudeBase?.model ?? "sonnet"));
+      continue;
+    }
     const parsed = parseDynamicSlotId(sid);
     if (!parsed) continue;
-    if (parsed.platform === "deepseek_harness" || parsed.platform === "codex_cli") {
+    if (parsed.platform === "deepseek_harness" || parsed.platform === "codex_cli" || parsed.platform === "claude_code") {
       byId.set(sid, makeCliSlot(sid, parsed.platform, parsed.modelId, parsed.providerId));
     } else if (parsed.platform === "openai_compatible") {
       const baseApi = byId.get(parsed.providerId);
@@ -13509,8 +14077,8 @@ function materializeDynamicSlots(existingSlots, referencedSlotIds) {
 }
 
 // ts/src/runtime/verify-detector.ts
-import fs16 from "node:fs";
-import path20 from "node:path";
+import fs17 from "node:fs";
+import path21 from "node:path";
 var WORKSPACE_SUBDIRS = [
   "ts",
   "frontend",
@@ -13523,12 +14091,12 @@ var WORKSPACE_SUBDIRS = [
 ];
 function detectInDirectory(dir, relPrefix) {
   const labelPrefix = relPrefix ? `${relPrefix}/` : "";
-  const pkgPath = path20.join(dir, "package.json");
-  if (fs16.existsSync(pkgPath)) {
+  const pkgPath = path21.join(dir, "package.json");
+  if (fs17.existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(fs16.readFileSync(pkgPath, "utf8"));
+      const pkg = JSON.parse(fs17.readFileSync(pkgPath, "utf8"));
       const scripts = pkg.scripts ?? {};
-      const usePnpm = fs16.existsSync(path20.join(dir, "pnpm-lock.yaml"));
+      const usePnpm = fs17.existsSync(path21.join(dir, "pnpm-lock.yaml"));
       const pm = process.platform === "win32" ? usePnpm ? "pnpm.cmd" : "npm.cmd" : usePnpm ? "pnpm" : "npm";
       const dirArgs = relPrefix ? usePnpm ? ["--dir", relPrefix] : ["--prefix", relPrefix] : [];
       if (typeof scripts.test === "string" && scripts.test.trim() && !scripts.test.includes("no test specified")) {
@@ -13552,16 +14120,16 @@ function detectInDirectory(dir, relPrefix) {
     } catch {
     }
   }
-  const hasPyproject = fs16.existsSync(path20.join(dir, "pyproject.toml"));
-  const hasPytestIni = fs16.existsSync(path20.join(dir, "pytest.ini"));
+  const hasPyproject = fs17.existsSync(path21.join(dir, "pyproject.toml"));
+  const hasPytestIni = fs17.existsSync(path21.join(dir, "pytest.ini"));
   if (hasPyproject || hasPytestIni) {
-    const winVenvPytest = path20.join(dir, ".venv", "Scripts", "pytest.exe");
-    const posixVenvPytest = path20.join(dir, ".venv", "bin", "pytest");
+    const winVenvPytest = path21.join(dir, ".venv", "Scripts", "pytest.exe");
+    const posixVenvPytest = path21.join(dir, ".venv", "bin", "pytest");
     const extra = relPrefix ? [relPrefix] : [];
-    if (fs16.existsSync(winVenvPytest)) {
+    if (fs17.existsSync(winVenvPytest)) {
       return { command: [winVenvPytest, "-q", ...extra], detectedFrom: `${labelPrefix}.venv pytest` };
     }
-    if (fs16.existsSync(posixVenvPytest)) {
+    if (fs17.existsSync(posixVenvPytest)) {
       return { command: [posixVenvPytest, "-q", ...extra], detectedFrom: `${labelPrefix}.venv pytest` };
     }
     return {
@@ -13569,20 +14137,20 @@ function detectInDirectory(dir, relPrefix) {
       detectedFrom: `${labelPrefix}${hasPyproject ? "pyproject.toml" : "pytest.ini"}`
     };
   }
-  if (!relPrefix && fs16.existsSync(path20.join(dir, "go.mod"))) {
+  if (!relPrefix && fs17.existsSync(path21.join(dir, "go.mod"))) {
     return { command: ["go", "test", "./..."], detectedFrom: "go.mod" };
   }
-  if (fs16.existsSync(path20.join(dir, "Cargo.toml"))) {
+  if (fs17.existsSync(path21.join(dir, "Cargo.toml"))) {
     return relPrefix ? {
-      command: ["cargo", "test", "--manifest-path", path20.posix.join(relPrefix, "Cargo.toml")],
+      command: ["cargo", "test", "--manifest-path", path21.posix.join(relPrefix, "Cargo.toml")],
       detectedFrom: `${labelPrefix}Cargo.toml`
     } : { command: ["cargo", "test"], detectedFrom: "Cargo.toml" };
   }
   if (!relPrefix) {
-    const mkPath = path20.join(dir, "Makefile");
-    if (fs16.existsSync(mkPath)) {
+    const mkPath = path21.join(dir, "Makefile");
+    if (fs17.existsSync(mkPath)) {
       try {
-        const mk = fs16.readFileSync(mkPath, "utf8");
+        const mk = fs17.readFileSync(mkPath, "utf8");
         if (/^test\s*:/m.test(mk)) {
           return { command: ["make", "test"], detectedFrom: "Makefile#test" };
         }
@@ -13590,11 +14158,11 @@ function detectInDirectory(dir, relPrefix) {
       }
     }
   }
-  const testsDir = path20.join(dir, "tests");
-  if (fs16.existsSync(testsDir) && fs16.statSync(testsDir).isDirectory()) {
-    const testFiles = fs16.readdirSync(testsDir).filter((f) => f.endsWith(".test.mjs") || f.endsWith(".test.js")).sort();
+  const testsDir = path21.join(dir, "tests");
+  if (fs17.existsSync(testsDir) && fs17.statSync(testsDir).isDirectory()) {
+    const testFiles = fs17.readdirSync(testsDir).filter((f) => f.endsWith(".test.mjs") || f.endsWith(".test.js")).sort();
     if (testFiles.length > 0) {
-      const relFile = relPrefix ? path20.posix.join(relPrefix, "tests", testFiles[0]) : path20.posix.join("tests", testFiles[0]);
+      const relFile = relPrefix ? path21.posix.join(relPrefix, "tests", testFiles[0]) : path21.posix.join("tests", testFiles[0]);
       return {
         command: [process.execPath, relFile],
         detectedFrom: relFile
@@ -13604,12 +14172,12 @@ function detectInDirectory(dir, relPrefix) {
   return null;
 }
 function detectProjectVerificationCommand(repoRoot) {
-  const root = path20.resolve(repoRoot);
+  const root = path21.resolve(repoRoot);
   const rootDetected = detectInDirectory(root, null);
   if (rootDetected) return rootDetected;
   for (const sub of WORKSPACE_SUBDIRS) {
-    const subDir = path20.join(root, sub);
-    if (fs16.existsSync(subDir) && fs16.statSync(subDir).isDirectory()) {
+    const subDir = path21.join(root, sub);
+    if (fs17.existsSync(subDir) && fs17.statSync(subDir).isDirectory()) {
       const detected = detectInDirectory(subDir, sub);
       if (detected) return detected;
     }
@@ -13970,7 +14538,7 @@ var TeamOrchestrator = class {
     session.agentLogs.set(agentId, trail);
   }
   async startRun(options) {
-    const repoRoot = path21.resolve(options.repoRoot);
+    const repoRoot = path22.resolve(options.repoRoot);
     const runner = new GitRunner();
     await ensureRuntimeExcluded(repoRoot, runner);
     const { sourceBranch, sourceHeadSha, integrationSha } = await ensureIntegrationBranch(
@@ -13978,9 +14546,9 @@ var TeamOrchestrator = class {
       "team/integration",
       runner
     );
-    const lock = new RuntimeLock(path21.join(repoRoot, RUNTIME_DIR_NAME, "runtime.lock"));
+    const lock = new RuntimeLock(path22.join(repoRoot, RUNTIME_DIR_NAME, "runtime.lock"));
     lock.acquire();
-    const db = new Database(path21.join(repoRoot, RUNTIME_DIR_NAME, "state.db"));
+    const db = new Database(path22.join(repoRoot, RUNTIME_DIR_NAME, "state.db"));
     try {
       db.connect();
       const store = new StateRepository(db);
@@ -14254,10 +14822,10 @@ var TeamOrchestrator = class {
   }
   /** Detect and recover an unfinished run in `<repo>/.ai_team/state.db` via 6-step CrashRecovery. */
   async resumeExistingRun(repoRoot, options) {
-    const resolvedRoot = path21.resolve(repoRoot);
-    const dbPath = path21.join(resolvedRoot, RUNTIME_DIR_NAME, "state.db");
-    if (!fs17.existsSync(dbPath)) return null;
-    const lock = new RuntimeLock(path21.join(resolvedRoot, RUNTIME_DIR_NAME, "runtime.lock"));
+    const resolvedRoot = path22.resolve(repoRoot);
+    const dbPath = path22.join(resolvedRoot, RUNTIME_DIR_NAME, "state.db");
+    if (!fs18.existsSync(dbPath)) return null;
+    const lock = new RuntimeLock(path22.join(resolvedRoot, RUNTIME_DIR_NAME, "runtime.lock"));
     lock.acquire();
     const db = new Database(dbPath);
     try {
@@ -15699,6 +16267,7 @@ var MCP_APP_ROOM_JS = `
 var MCP_APP_SETTINGS_JS = `
   const PLATFORM_LABEL = {
     codex_cli: "Codex",
+    claude_code: "Claude Code",
     deepseek_harness: "DSH",
     openai_compatible: "\u517C\u5BB9 API",
     mock: "\u6F14\u793A",
@@ -15858,7 +16427,7 @@ var MCP_APP_SETTINGS_JS = `
 
   function findBestRealModel() {
     const models = (state.models || []).filter((m) => m.runnable && m.platform !== "mock" && m.slot_id !== "default-mock");
-    return models.find((m) => m.platform === "codex_cli") || models.find((m) => m.platform === "deepseek_harness") || models[0] || null;
+    return models.find((m) => m.platform === "codex_cli") || models.find((m) => m.platform === "claude_code") || models.find((m) => m.platform === "deepseek_harness") || models[0] || null;
   }
 
   function activePresetId(d) {
@@ -16447,7 +17016,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.3.2" },
+          appInfo: { name: "harness-team-room", version: "2.4.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -17421,7 +17990,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.3.2" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.0" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {
@@ -17603,7 +18172,7 @@ ${summarizeConfigProfile(effectiveProfile)}`,
           emitNarrated(`\u{1F3D7}\uFE0F \u6B63\u5728\u521D\u59CB\u5316\u9694\u79BB\u5DE5\u4F5C\u533A\u4E0E AI \u56E2\u961F: ${goal}`);
           const initialSnap = await this.orchestrator.startRun({
             goal,
-            repoRoot: path22.resolve(String(args.repo_root ?? process.cwd())),
+            repoRoot: path23.resolve(String(args.repo_root ?? process.cwd())),
             verificationCommand: typeof args.verification_command === "string" && args.verification_command.trim() ? args.verification_command.trim() : void 0,
             autoDrain: !background,
             runInBackground: background,
@@ -17768,9 +18337,9 @@ ${summarizeRunSnapshot(flow.snapshot)}`,
     }
   }
 };
-async function runCodexPluginMcpServer(configDir) {
+async function runCodexPluginMcpServer(configDir, options) {
   const store = new LayeredConfigStore(configDir);
-  store.ensureHostDefaultModel("codex_cli");
+  store.ensureHostDefaultModel(options?.preferredPlatform ?? "codex_cli");
   let nextClientReqId = 1;
   const pendingClientReqs = /* @__PURE__ */ new Map();
   const requestClient = (method, params, timeoutMs = 3e5) => {
@@ -17795,7 +18364,7 @@ async function runCodexPluginMcpServer(configDir) {
   });
   await server.startLocalConsole().catch(() => {
   });
-  const rl = readline4.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const rl = readline5.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const inflight = /* @__PURE__ */ new Set();
   await new Promise((resolve) => {
     rl.on("line", (line) => {
@@ -17853,7 +18422,7 @@ async function runCodexPluginMcpServer(configDir) {
   }
   await server.close();
 }
-var isMain = process.argv[1] !== void 0 && path22.resolve(process.argv[1]) === path22.resolve(fileURLToPath(import.meta.url));
+var isMain = process.argv[1] !== void 0 && path23.resolve(process.argv[1]) === path23.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   runCodexPluginMcpServer(process.env.AI_TEAM_CONFIG_DIR).catch((err) => {
     process.stderr.write(`Codex plugin MCP fatal error: ${String(err)}

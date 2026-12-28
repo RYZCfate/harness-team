@@ -30,7 +30,7 @@ export interface DiscoveredPlugin {
   readonly displayName: string;
   readonly description: string;
   readonly enabled: boolean;
-  readonly source: "codex" | "dsh";
+  readonly source: "codex" | "dsh" | "claude";
 }
 
 export interface HostInventory {
@@ -320,6 +320,62 @@ function scanCodexPlugins(homeDir: string, out: Map<string, DiscoveredPlugin>): 
   }
 }
 
+function scanClaudePlugins(homeDir: string, out: Map<string, DiscoveredPlugin>): void {
+  const settingsPath = path.join(homeDir, ".claude", "settings.json");
+  const enabledMap = new Map<string, boolean>();
+  if (fs.existsSync(settingsPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+      const ep = raw.enabledPlugins;
+      if (ep && typeof ep === "object") {
+        for (const [pid, val] of Object.entries(ep as Record<string, unknown>)) {
+          if (pid && !pid.startsWith("harness-team@")) {
+            enabledMap.set(pid, val !== false);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed settings.json.
+    }
+  }
+  const installedPath = path.join(homeDir, ".claude", "plugins", "installed_plugins.json");
+  if (fs.existsSync(installedPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(installedPath, "utf8")) as Record<string, unknown>;
+      const pluginsMap =
+        raw.plugins && typeof raw.plugins === "object"
+          ? (raw.plugins as Record<string, unknown>)
+          : raw;
+      for (const pid of Object.keys(pluginsMap)) {
+        if (!pid || pid === "version" || pid.startsWith("harness-team@") || out.has(pid)) continue;
+        const name = pid.split("@")[0] || pid;
+        out.set(pid, {
+          pluginId: pid,
+          name,
+          displayName: name,
+          description: "Claude Code 已安装插件",
+          enabled: enabledMap.get(pid) ?? true,
+          source: "claude",
+        });
+      }
+    } catch {
+      // Ignore malformed installed_plugins.json.
+    }
+  }
+  for (const [pid, en] of enabledMap.entries()) {
+    if (out.has(pid)) continue;
+    const name = pid.split("@")[0] || pid;
+    out.set(pid, {
+      pluginId: pid,
+      name,
+      displayName: name,
+      description: "Claude Code 插件",
+      enabled: en,
+      source: "claude",
+    });
+  }
+}
+
 /** Discover all installed Skills, MCP servers, and Plugins across DSH, Codex, and local host. */
 export function discoverHostInventory(options?: {
   homeDir?: string;
@@ -335,6 +391,7 @@ export function discoverHostInventory(options?: {
   scanSkillsDir(path.join(homeDir, ".dsh", "skills"), "dsh", skills);
   if (options?.repoRoot) {
     scanSkillsDir(path.join(options.repoRoot, ".dsh", "skills"), "project", skills);
+    scanSkillsDir(path.join(options.repoRoot, ".claude", "skills"), "project", skills);
     scanSkillsDir(path.join(options.repoRoot, ".agents", "skills"), "project", skills);
     scanSkillsDir(path.join(options.repoRoot, "skills"), "project", skills);
   }
@@ -365,6 +422,7 @@ export function discoverHostInventory(options?: {
   scanClaudeJsonMcps(path.join(homeDir, ".claude", "settings.json"), mcpServers);
   scanCodexTomlMcps(path.join(homeDir, ".codex", "config.toml"), mcpServers);
   scanCodexPlugins(homeDir, plugins);
+  scanClaudePlugins(homeDir, plugins);
 
   return {
     skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)),

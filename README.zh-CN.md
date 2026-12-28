@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-**有编程基础开发者的 AI Coding 得力助手 · OpenAI Codex App / DeepSeek Harness / 通用 MCP 多智能体工程编排插件**
+**有编程基础开发者的 AI Coding 得力助手 · Claude Code / OpenAI Codex App / DeepSeek Harness / 通用 MCP 多智能体工程编排插件**
 
 > 真实 `git worktree` 物理隔离 · 隐藏测试防作弊 · 工作进度对话群 · 单个 Agent 自由操控与独立装备 · KV 缓存与费用预算可控 · PR 级按文件 Diff 审阅与一键打回返工，绝不私自污染 `main`。
 
@@ -52,7 +52,23 @@ node dist/cli/ai-team.js demo
 
 ## 快速安装
 
-### 方式一：安装到 OpenAI Codex App（推荐）
+### 方式一：安装到 Claude Code（官方插件市场 + PreToolUse 钩子）
+
+**从 GitHub 插件市场直接安装（终端或 Claude Code 内执行）：**
+
+```bash
+claude plugin marketplace add RYZCfate/harness-team
+claude plugin install harness-team@harness-team
+```
+
+- 完全基于 Claude Code 官方能力：`.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json` + `${CLAUDE_PLUGIN_ROOT}` `.mcp.json` + `/harness-team` 原生技能；子智能体通过官方 `claude -p --output-format stream-json`、`--resume`（完整命中 Anthropic Prompt Cache）、`--effort`、`--strict-mcp-config` 独立加载 MCP，并通过官方 **`PreToolUse` Hook**（`permissionDecision: "deny"`）在落盘前实时拦截越界编辑与危险 Git 命令。
+- **从源码本地安装**：
+```bash
+pnpm install && pnpm run build && pnpm run build:claude-plugin
+node dist/cli/ai-team.js install-claude
+```
+
+### 方式二：安装到 OpenAI Codex App
 
 > 安装或升级前，请先完全退出 Codex / ChatGPT 桌面端，避免插件缓存目录被占用。
 
@@ -77,7 +93,7 @@ node dist/cli/ai-team.js install-codex --enable-mcp-apps
 
 - Windows 也可直接运行 [`安装到_Codex_App.bat`](./安装到_Codex_App.bat)，macOS / Linux 可运行 `bash scripts/install-codex.sh`。
 
-### 方式二：安装到 DeepSeek Harness Desktop
+### 方式三：安装到 DeepSeek Harness Desktop
 
 #### 方法 A：从插件商店 / npm 安装（推荐）
 
@@ -94,7 +110,7 @@ pnpm run build && pnpm run build:dsh-plugin
 node dist/cli/ai-team.js install-dsh
 ```
 
-### 方式三：通用 `stdio` MCP 与命令行
+### 方式四：通用 `stdio` MCP 与命令行
 
 ```json
 {

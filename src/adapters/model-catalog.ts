@@ -4,7 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isLoopbackUrl, resolveSecretEnvRef, type ExecutorSlot } from "../domain/index.js";
+import {
+  discoverClaudeExecutable,
+  isLoopbackUrl,
+  resolveSecretEnvRef,
+  type ExecutorSlot,
+} from "../domain/index.js";
 import { formatDynamicSlotId } from "./shared.js";
 
 export { formatDynamicSlotId };
@@ -54,47 +59,73 @@ function scanDshDefaultModel(homeDir: string): ModelCatalogEntry[] {
   }
 }
 
-function scanClaudeSettings(homeDir: string): ModelCatalogEntry[] {
+function scanClaudeSettings(
+  homeDir: string,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): ModelCatalogEntry[] {
   const settingsPath = path.join(homeDir, ".claude", "settings.json");
-  if (!fs.existsSync(settingsPath)) return [];
-  try {
-    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
-    const envMap =
-      typeof raw.env === "object" && raw.env !== null ? (raw.env as Record<string, unknown>) : {};
-    let providerId = "anthropic";
-    if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
-      try {
-        providerId = new URL(envMap.ANTHROPIC_BASE_URL).hostname || "anthropic";
-      } catch {
-        // Keep default providerId.
+  const claudeJsonPath = path.join(homeDir, ".claude.json");
+  const hasSettings = fs.existsSync(settingsPath);
+  const hasClaudeHome = hasSettings || fs.existsSync(claudeJsonPath);
+  const hasClaudeCli = Boolean(discoverClaudeExecutable({ homeDir, env: sourceEnv }));
+  if (!hasClaudeHome && !hasClaudeCli) return [];
+
+  let providerId = "anthropic";
+  const candidates: [string, string][] = [];
+  if (hasSettings) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+      const envMap =
+        typeof raw.env === "object" && raw.env !== null ? (raw.env as Record<string, unknown>) : {};
+      if (typeof envMap.ANTHROPIC_BASE_URL === "string") {
+        try {
+          providerId = new URL(envMap.ANTHROPIC_BASE_URL).hostname || "anthropic";
+        } catch {
+          // Keep default providerId.
+        }
       }
+      if (typeof raw.model === "string" && raw.model.trim()) {
+        candidates.push([raw.model.trim(), "Claude Code 当前默认"]);
+      }
+      for (const [k, label] of [
+        ["ANTHROPIC_MODEL", "Claude Code env 默认"],
+        ["ANTHROPIC_DEFAULT_OPUS_MODEL", "Claude Code Opus"],
+        ["ANTHROPIC_DEFAULT_SONNET_MODEL", "Claude Code Sonnet"],
+        ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "Claude Code Haiku"],
+      ] as const) {
+        const v = envMap[k];
+        if (typeof v === "string" && v.trim()) candidates.push([v.trim(), label]);
+      }
+    } catch {
+      // Fall back to standard Claude Code aliases below.
     }
-    const candidates: [string, string][] = [];
-    if (typeof raw.model === "string" && raw.model.trim()) {
-      candidates.push([raw.model.trim(), "Claude Code 当前默认"]);
-    }
-    for (const [k, label] of [
-      ["ANTHROPIC_MODEL", "Claude Code env 默认"],
-      ["ANTHROPIC_DEFAULT_OPUS_MODEL", "Claude Code Opus"],
-      ["ANTHROPIC_DEFAULT_SONNET_MODEL", "Claude Code Sonnet"],
-      ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "Claude Code Haiku"],
-    ] as const) {
-      const v = envMap[k];
-      if (typeof v === "string" && v.trim()) candidates.push([v.trim(), label]);
-    }
-    return candidates.map(([mid, label]) => ({
+  }
+  // Always expose Claude Code's official built-in aliases when Claude Code is installed/configured.
+  for (const [alias, label] of [
+    ["sonnet", "Claude Code Sonnet 别名"],
+    ["opus", "Claude Code Opus 别名"],
+    ["haiku", "Claude Code Haiku 别名"],
+  ] as const) {
+    candidates.push([alias, label]);
+  }
+  const seen = new Set<string>();
+  const out: ModelCatalogEntry[] = [];
+  for (const [mid, label] of candidates) {
+    const slotId = formatDynamicSlotId("claude_code", providerId, mid);
+    if (seen.has(slotId)) continue;
+    seen.add(slotId);
+    out.push({
       platform: "claude_code",
       provider_id: providerId,
       provider_name: `Claude Code (${providerId})`,
       model_id: mid,
       model_name: `${mid} (${label})`,
-      slot_id: formatDynamicSlotId("claude_code", providerId, mid),
+      slot_id: slotId,
       source: "cli_config" as const,
-      runnable: false,
-    }));
-  } catch {
-    return [];
+      runnable: true,
+    });
   }
+  return out;
 }
 
 function scanCodexConfig(homeDir: string, sourceEnv: NodeJS.ProcessEnv = process.env): ModelCatalogEntry[] {
@@ -202,7 +233,10 @@ export async function collectModelCatalog(options: {
         model_name: `${slot.model} [${slot.slot_id}]`,
         slot_id: slot.slot_id,
         source: "configured_slot",
-        runnable: slot.harness_type === "deepseek_harness" || slot.harness_type === "codex_cli",
+        runnable:
+          slot.harness_type === "deepseek_harness" ||
+          slot.harness_type === "codex_cli" ||
+          slot.harness_type === "claude_code",
       });
     } else if (slot.kind === "openai_compatible") {
       add({
@@ -222,7 +256,7 @@ export async function collectModelCatalog(options: {
   const env = options.sourceEnv ?? process.env;
   for (const e of [
     ...scanDshDefaultModel(homeDir),
-    ...scanClaudeSettings(homeDir),
+    ...scanClaudeSettings(homeDir, env),
     ...scanCodexConfig(homeDir, env),
   ]) {
     add(e);
@@ -278,13 +312,19 @@ export async function collectModelCatalog(options: {
  * so first-time users never accidentally run `default-mock` when a real host model is signed in.
  */
 export function discoverPreferredHostSlot(
-  preferredPlatform: "codex_cli" | "deepseek_harness" = "codex_cli",
+  preferredPlatform: "codex_cli" | "deepseek_harness" | "claude_code" = "codex_cli",
   options?: { readonly homeDir?: string; readonly sourceEnv?: NodeJS.ProcessEnv },
 ): ModelCatalogEntry | null {
   const homeDir = options?.homeDir ?? os.homedir();
   const env = options?.sourceEnv ?? process.env;
   const codex = scanCodexConfig(homeDir, env).filter((e) => e.runnable);
   const dsh = scanDshDefaultModel(homeDir).filter((e) => e.runnable);
-  const ordered = preferredPlatform === "deepseek_harness" ? [...dsh, ...codex] : [...codex, ...dsh];
+  const claude = scanClaudeSettings(homeDir, env).filter((e) => e.runnable);
+  const ordered =
+    preferredPlatform === "deepseek_harness"
+      ? [...dsh, ...codex, ...claude]
+      : preferredPlatform === "claude_code"
+        ? [...claude, ...codex, ...dsh]
+        : [...codex, ...claude, ...dsh];
   return ordered[0] ?? null;
 }

@@ -221,6 +221,64 @@ export function discoverCodexExecutable(options?: DiscoverCodexOptions): string 
   return firstExistingCandidate(candidates, exists);
 }
 
+export interface DiscoverClaudeOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+  readonly existsSync?: (target: string) => boolean;
+}
+
+/**
+ * Discover the official Claude Code CLI (`claude` / `claude.exe` / `claude.cmd`)
+ * across Windows, macOS, and Linux without machine-specific hardcoded paths.
+ */
+export function discoverClaudeExecutable(options?: DiscoverClaudeOptions): string | null {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const homeDir = options?.homeDir ?? os.homedir();
+  const exists = options?.existsSync ?? fs.existsSync;
+
+  const candidates: string[] = collectEnvCandidates(env, ["CLAUDE_BIN", "CLAUDE_CLI_PATH"]);
+
+  candidates.push(
+    ...collectPathCandidates(
+      env,
+      platform,
+      platform === "win32" ? ["claude.exe", "claude.cmd", "claude"] : ["claude"],
+    ),
+  );
+
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA?.trim() ?? "";
+    const appData = env.APPDATA?.trim() ?? "";
+    candidates.push(path.join(homeDir, ".local", "bin", "claude.exe"));
+    if (localAppData) {
+      candidates.push(
+        path.join(localAppData, "Programs", "claude-code", "claude.exe"),
+        path.join(localAppData, "AnthropicClaude", "claude.exe"),
+      );
+    }
+    if (appData) {
+      candidates.push(path.join(appData, "npm", "claude.cmd"));
+    }
+  } else if (platform === "darwin") {
+    candidates.push(
+      path.join(homeDir, ".local", "bin", "claude"),
+      "/opt/homebrew/bin/claude",
+      "/usr/local/bin/claude",
+      path.join(homeDir, ".npm-global", "bin", "claude"),
+    );
+  } else {
+    candidates.push(
+      path.join(homeDir, ".local", "bin", "claude"),
+      "/usr/local/bin/claude",
+      path.join(homeDir, ".npm-global", "bin", "claude"),
+    );
+  }
+
+  return firstExistingCandidate(candidates, exists);
+}
+
 /**
  * Unwrap a Windows `dsh.cmd` Electron shim directly into its native `.exe` + JS entrypoint
  * so Node 24 can spawn it with `shell: false` (no `EINVAL`, full multi-line prompt fidelity).
@@ -321,6 +379,11 @@ export function resolvePortableSpawn(
     }
   } else if (command === "codex" || command === "codex.exe" || command === "codex.cmd") {
     const discovered = discoverCodexExecutable(options);
+    if (discovered) {
+      resolvedCommand = discovered;
+    }
+  } else if (command === "claude" || command === "claude.exe" || command === "claude.cmd") {
+    const discovered = discoverClaudeExecutable(options);
     if (discovered) {
       resolvedCommand = discovered;
     }

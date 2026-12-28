@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**An isolated, disciplined multi-agent dev team for OpenAI Codex App, DeepSeek Harness, and any MCP client.**
+**An isolated, disciplined multi-agent dev team for Claude Code, OpenAI Codex App, DeepSeek Harness, and any MCP client.**
 
 > Real `git worktree` boundaries · Hidden tests (zero test-cheating) · Chronological Work-Progress Group Chat · Per-agent live control & isolated Skills/MCP · KV-cache & budget telemetry · PR-style file diff & 1-click rework before touching `main`.
 
@@ -54,9 +54,25 @@ If you already code with AI daily, you have probably hit these walls:
 ### Requirements
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite` — zero native compilation or external DB)
 - **Git `>= 2.38`**
-- **OpenAI Codex App**, **DeepSeek Harness Desktop**, or any **MCP / OpenAI-compatible** client
+- **Claude Code**, **OpenAI Codex App**, **DeepSeek Harness Desktop**, or any **MCP / OpenAI-compatible** client
 
-### Option 1: OpenAI Codex App Plugin (Recommended)
+### Option 1: Claude Code Official Plugin (Marketplace & PreToolUse Hooks)
+
+**Direct from GitHub Marketplace (inside Claude Code or terminal):**
+
+```bash
+claude plugin marketplace add RYZCfate/harness-team
+claude plugin install harness-team@harness-team
+```
+
+- Uses Claude Code's official plugin manifest (`.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json`), `${CLAUDE_PLUGIN_ROOT}` `.mcp.json`, native `/harness-team` Skill, headless `stream-json` + `--resume` (Anthropic prompt-cache friendly), `--effort`, `--strict-mcp-config`, and **official `PreToolUse` ScopeGuard hooks** (`permissionDecision: "deny"`) that block out-of-scope writes and forbidden Git commands before disk execution.
+- **From source**:
+```bash
+pnpm install && pnpm run build && pnpm run build:claude-plugin
+node dist/cli/ai-team.js install-claude
+```
+
+### Option 2: OpenAI Codex App Plugin
 
 > Close Codex / ChatGPT Desktop before installing or upgrading so plugin cache files are not locked.
 
@@ -79,7 +95,7 @@ pnpm install && pnpm run build && pnpm run build:codex-plugin
 node dist/cli/ai-team.js install-codex --enable-mcp-apps
 ```
 
-### Option 2: DeepSeek Harness Desktop Plugin
+### Option 3: DeepSeek Harness Desktop Plugin
 
 **From Plugin Store / npm:**
 
@@ -94,7 +110,7 @@ pnpm run build && pnpm run build:dsh-plugin
 node dist/cli/ai-team.js install-dsh
 ```
 
-### Option 3: Universal `stdio` MCP Server & CLI
+### Option 4: Universal `stdio` MCP Server & CLI
 
 Works with any MCP-compatible coding host:
 
@@ -151,7 +167,8 @@ src/
   git-plane/    # Sole Git write boundary: Worktrees, ScopeGuard, MergeGate CAS, 6-step CrashRecovery
   verifier/     # Hidden full-repo Shadow Verification sandbox + bug freshness gate
   bus/          # Pure state machine, deadlock/debate/budget guards, QA sign-off gate
-  adapters/     # Codex App Server / Codex CLI / DeepSeek Harness / OpenAI-compatible / Mock
+  adapters/     # Claude Code CLI / Codex App Server / Codex CLI / DeepSeek Harness / OpenAI-compatible / Mock
+  claude-plugin/# Official Claude Code MCP server entrypoint (auto-binds Claude Code default model)
   mcp/          # 13 internal collaboration tools + 127.0.0.1 Streamable HTTP server
   scheduler/    # Zero-cost wakeup scheduler, static-first prompts, reasoning effort & loadout routing
   runtime/      # Layered config store, host inventory discovery, single-process orchestrator

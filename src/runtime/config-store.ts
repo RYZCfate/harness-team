@@ -75,7 +75,7 @@ export class LayeredConfigStore {
    * `default_slot_id` to the host's signed-in runnable model so users never run Mock by surprise.
    */
   ensureHostDefaultModel(
-    preferredPlatform: "codex_cli" | "deepseek_harness",
+    preferredPlatform: "codex_cli" | "deepseek_harness" | "claude_code",
     options?: { readonly homeDir?: string; readonly sourceEnv?: NodeJS.ProcessEnv },
   ): string | null {
     if (fs.existsSync(this.globalConfigPath)) return null;

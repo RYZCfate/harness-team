@@ -20,9 +20,9 @@ const MODEL_RATE_RULES: readonly (readonly [RegExp, ModelRatesPerMillion])[] = [
   [/(gpt-5.*mini|o4-mini|o3-mini|gpt-4\.1-mini|gpt-4o-mini)/i, { inputUsd: 0.4, cachedInputUsd: 0.1, outputUsd: 1.6 }],
   [/(gpt-5|codex)/i, { inputUsd: 2.5, cachedInputUsd: 0.25, outputUsd: 10.0 }],
   [/(gpt-4\.1|gpt-4o|o3|o1)/i, { inputUsd: 2.0, cachedInputUsd: 0.5, outputUsd: 8.0 }],
-  [/claude.*opus/i, { inputUsd: 15.0, cachedInputUsd: 1.5, outputUsd: 75.0 }],
-  [/claude.*haiku/i, { inputUsd: 0.8, cachedInputUsd: 0.08, outputUsd: 4.0 }],
-  [/claude/i, { inputUsd: 3.0, cachedInputUsd: 0.3, outputUsd: 15.0 }],
+  [/^(opus|claude.*opus)/i, { inputUsd: 15.0, cachedInputUsd: 1.5, outputUsd: 75.0 }],
+  [/^(haiku|claude.*haiku)/i, { inputUsd: 0.8, cachedInputUsd: 0.08, outputUsd: 4.0 }],
+  [/^(sonnet|claude)/i, { inputUsd: 3.0, cachedInputUsd: 0.3, outputUsd: 15.0 }],
   [/gemini.*flash/i, { inputUsd: 0.15, cachedInputUsd: 0.0375, outputUsd: 0.6 }],
   [/gemini/i, { inputUsd: 1.25, cachedInputUsd: 0.31, outputUsd: 10.0 }],
 ];
@@ -86,6 +86,8 @@ export function extractUsageBreakdown(
         ? (rawUsage.input_tokens_details as Record<string, unknown>)
         : {};
 
+  const cacheReadAnthropic = readNum(rawUsage, "cache_read_input_tokens");
+  const cacheCreateAnthropic = readNum(rawUsage, "cache_creation_input_tokens");
   const cacheHit = readNum(
     rawUsage,
     "cachedInputTokens",
@@ -97,6 +99,10 @@ export function extractUsageBreakdown(
 
   const cacheMiss = readNum(rawUsage, "prompt_cache_miss_tokens");
   let inputTokens = readNum(rawUsage, "inputTokens", "input_tokens", "prompt_tokens", "promptTokens");
+  // Anthropic APIs report `input_tokens` as uncached-only; add cache read/creation for total input.
+  if (cacheReadAnthropic > 0 || cacheCreateAnthropic > 0) {
+    inputTokens += cacheReadAnthropic + cacheCreateAnthropic;
+  }
   if (inputTokens === 0 && (cacheHit > 0 || cacheMiss > 0)) {
     inputTokens = cacheHit + cacheMiss;
   }
@@ -113,7 +119,7 @@ export function extractUsageBreakdown(
     inputTokens = totalTokens;
   }
   const cachedInputTokens = Math.min(inputTokens, cacheHit);
-  const explicitCost = readNum(rawUsage, "costUsd", "cost_usd", "totalCostUsd");
+  const explicitCost = readNum(rawUsage, "costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
   const costUsd =
     explicitCost > 0
       ? explicitCost

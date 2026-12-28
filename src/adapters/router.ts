@@ -8,6 +8,7 @@ import type {
   WakeupContextPack,
 } from "../domain/index.js";
 import type { HarnessAdapter, McpToolCaller } from "./base.js";
+import { ClaudeCodeAdapter } from "./claude-code.js";
 import { CodexAppServerAdapter } from "./codex-app-server.js";
 import { CodexCliAdapter } from "./codex-cli.js";
 import { DeepSeekHarnessAdapter } from "./deepseek-harness.js";
@@ -30,6 +31,9 @@ export function buildAdapterForSlot(slot: ExecutorSlot, mcpCaller: McpToolCaller
         return new CodexCliAdapter(slot);
       }
       return new CodexAppServerAdapter(slot);
+    }
+    if (slot.harness_type === "claude_code") {
+      return new ClaudeCodeAdapter(slot);
     }
     throw new Error(`Unsupported harness_type: ${slot.harness_type}`);
   }

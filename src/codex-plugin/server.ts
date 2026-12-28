@@ -118,7 +118,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.3.2" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.4.0" },
       }) as unknown as Record<string, unknown>;
     }
 
@@ -492,9 +492,12 @@ export class CodexPluginMcpServer {
   }
 }
 
-export async function runCodexPluginMcpServer(configDir?: string): Promise<void> {
+export async function runCodexPluginMcpServer(
+  configDir?: string,
+  options?: { readonly preferredPlatform?: "codex_cli" | "claude_code" | "deepseek_harness" },
+): Promise<void> {
   const store = new LayeredConfigStore(configDir);
-  store.ensureHostDefaultModel("codex_cli");
+  store.ensureHostDefaultModel(options?.preferredPlatform ?? "codex_cli");
   let nextClientReqId = 1;
   const pendingClientReqs = new Map<
     string,
