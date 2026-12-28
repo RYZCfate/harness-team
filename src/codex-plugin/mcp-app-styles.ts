@@ -287,5 +287,27 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
   background: color-mix(in srgb, var(--ok-bg) 35%, var(--surface));
 }
+.chat-stream {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 460px; overflow-y: auto; padding-right: 4px;
+}
+.chat-bubble {
+  padding: 10px 12px; border-radius: 11px; border: 1px solid var(--border);
+  background: var(--bg);
+}
+.chat-bubble.ok { border-left: 3px solid var(--ok); background: color-mix(in srgb, var(--ok-bg) 42%, var(--bg)); }
+.chat-bubble.warn { border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn-bg) 48%, var(--bg)); }
+.chat-bubble.info { border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg)); }
+.chat-bubble.human { border-left: 3px solid var(--info); background: color-mix(in srgb, var(--info-bg) 52%, var(--bg)); }
+.chat-body { white-space: pre-wrap; word-break: break-word; font-size: 13px; margin-top: 3px; }
+.agent-card { cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease; }
+.agent-card:hover { border-color: var(--accent); }
+.agent-card.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg)); }
+.agent-drawer {
+  margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--border-strong);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.trail-list { max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.trail-item { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
 details.fold summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; padding: 4px 0; }
 `;

@@ -33,6 +33,8 @@ export {
   RUN_STATUS_LABELS,
   THREAD_STATE_LABELS,
   TICKET_STATE_LABELS,
+  buildWorkGroupStream,
+  classifyMessageBadge,
   cleanDiscussionContent,
   computeStageIndex,
   countVerifiedRevisions,
@@ -45,14 +47,17 @@ export {
   summarizeInventory,
   summarizeRunSnapshot,
 } from "./presentation.js";
+export type { GroupChatBubble } from "./presentation.js";
 export { detectProjectVerificationCommand } from "./verify-detector.js";
 export type { DetectedVerification } from "./verify-detector.js";
 export type {
   AgentActivityEntry,
+  AgentInspectInfo,
   LiveSubscriber,
   LiveUpdateEvent,
   RunSession,
   RunSnapshot,
+  RunUsageStats,
   StartRunOptions,
   ThreadWithMessages,
   VerificationInfo,

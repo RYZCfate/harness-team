@@ -10,6 +10,7 @@
  */
 
 import {
+  extractUsageBreakdown,
   redactText,
   renderWakeupPrompt,
   resolveSecretEnvRefs,
@@ -136,6 +137,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
   private readonly slot: HarnessCliSlot;
   private readonly client: CodexAppServerClient;
   private readonly threadIds = new Map<string, string>();
+  private readonly threadConfigHash = new Map<string, string>();
   private readonly activeByThread = new Map<string, ActiveTurnState>();
   private readonly activeByToken = new Map<string, ActiveTurnState>();
   private readonly activeByAgent = new Map<string, ActiveTurnState>();
@@ -195,14 +197,19 @@ export class CodexAppServerAdapter implements HarnessAdapter {
         });
       } else {
         const usage = (turn.usage ?? params.usage ?? {}) as Record<string, unknown>;
-        const tokens = Number(usage.inputTokens ?? usage.input_tokens ?? 0) +
-          Number(usage.outputTokens ?? usage.output_tokens ?? 0);
+        const breakdown = extractUsageBreakdown(usage, this.slot.model);
         pushEvent(state, {
           kind: "usage",
           summary: `Codex turn ${status}`,
-          data: { native_session_id: threadId, status },
-          tokens,
-          costUsd: 0,
+          data: {
+            native_session_id: threadId,
+            status,
+            input_tokens: breakdown.inputTokens,
+            cached_input_tokens: breakdown.cachedInputTokens,
+            output_tokens: breakdown.outputTokens,
+          },
+          tokens: breakdown.totalTokens,
+          costUsd: breakdown.costUsd,
         });
       }
       finishTurn(state);
@@ -304,15 +311,25 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       config: configOverlay,
     };
 
+    const configHash = JSON.stringify(configOverlay);
+    const threadAlreadyLive =
+      this.threadIds.get(key) === existingThreadId &&
+      existingThreadId !== null &&
+      this.threadConfigHash.get(key) === configHash;
+
     let threadId = existingThreadId;
     try {
-      if (isResume && existingThreadId) {
+      if (threadAlreadyLive && existingThreadId) {
+        // Warm live thread with identical MCP/plugin config: go straight to `turn/start` to preserve KV cache!
+        threadId = existingThreadId;
+      } else if (isResume && existingThreadId) {
         const res = await this.client.request("thread/resume", {
           ...baseThreadParams,
           threadId: existingThreadId,
         });
         const t = res.thread as Record<string, unknown> | undefined;
         threadId = typeof t?.id === "string" ? t.id : existingThreadId;
+        this.threadConfigHash.set(key, configHash);
       } else {
         const res = await this.client.request("thread/start", baseThreadParams);
         const t = res.thread as Record<string, unknown> | undefined;
@@ -320,6 +337,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
           throw new Error("thread/start returned no thread.id");
         }
         threadId = t.id;
+        this.threadConfigHash.set(key, configHash);
         await this.client
           .request("thread/name/set", { threadId, name: formatCodexThreadTitle(ctx) }, 5_000)
           .catch(() => {

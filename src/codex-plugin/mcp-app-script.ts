@@ -28,6 +28,9 @@ export const MCP_APP_CLIENT_JS = `
     inventory: null,
     diffs: {},
     summaryDiff: null,
+    selectedAgentId: null,
+    chatFilter: "all",
+    chatTarget: "",
     interjectDrafts: {},
     teamSteerDraft: "",
     guideDrafts: {},
@@ -230,7 +233,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.1.0" },
+          appInfo: { name: "harness-team-room", version: "2.2.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });

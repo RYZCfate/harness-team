@@ -271,9 +271,9 @@ export const MCP_APP_SETTINGS_JS = `
 
       '<div class="card"><div class="card-head"><h3><span class="stage-tag">快速开始</span> 3 秒选择编队预设</h3><span class="muted">开箱即用，选完即可开工；需要时再展开精细调整</span></div>' +
       '<div class="preset-grid">' +
-      '<button type="button" class="preset-card ' + (preset === "lite" ? "on" : "") + '" data-preset="lite"><strong>⚡ 轻量快跑小队</strong><small>架构 ×1 · 每模块开发 ×1 · 审查 ×1（跳过独立 QA，适合中小需求最快交付）</small></button>' +
-      '<button type="button" class="preset-card ' + (preset === "standard" ? "on" : "") + '" data-preset="standard"><strong>🛡️ 标准研发小队（推荐）</strong><small>架构 ×1 · 每模块开发 ×1 · QA ×1 · 审查 ×1（隐藏全量测试 + 独立 QA 闭环）</small></button>' +
-      '<button type="button" class="preset-card ' + (preset === "strict" ? "on" : "") + '" data-preset="strict"><strong>🔒 高保真严格护航</strong><small>高推理架构/审查 · 严格目录隔离 · 独立 QA 验收（适合核心模块重构）</small></button>' +
+      '<button type="button" class="preset-card ' + (preset === "lite" ? "on" : "") + '" data-preset="lite"><strong>💰 轻量省钱小队（低消耗）</strong><small>架构 ×1 · 开发 ×1/模块 · 审查 ×1 · 跳过独立 QA · 中低推理强度（适合中小需求最省 Token）</small></button>' +
+      '<button type="button" class="preset-card ' + (preset === "standard" ? "on" : "") + '" data-preset="standard"><strong>🛡️ 标准研发小队（推荐）</strong><small>架构 ×1 · 每模块开发 ×1 · QA ×1 · 审查 ×1（隐藏全量测试 + 独立 QA 闭环，成本与质量均衡）</small></button>' +
+      '<button type="button" class="preset-card ' + (preset === "strict" ? "on" : "") + '" data-preset="strict"><strong>🔒 高保真严格护航</strong><small>高推理架构/审查 · 严格目录隔离（最小化无关源码读取）· 独立 QA 验收（适合核心重构）</small></button>' +
       '</div></div>' +
 
       '<div class="card"><div class="card-head"><h3>核心模型与安全护栏</h3><span class="muted">全局默认生效</span></div>' +
@@ -345,8 +345,10 @@ export const MCP_APP_SETTINGS_JS = `
       const p = btn.getAttribute("data-preset");
       if (p === "lite") {
         d.roles.architect = 1; d.roles.dev_per_module = 1; d.roles.qa = 0; d.roles.reviewer = 1;
-        d.policy.isolation_mode = "write_guard"; d.policy.max_concurrent_agents = 3;
-        delete d.models.role_reasoning_effort.architect; delete d.models.role_reasoning_effort.reviewer;
+        d.policy.isolation_mode = "write_guard"; d.policy.max_concurrent_agents = 2;
+        d.models.role_reasoning_effort.architect = "medium";
+        d.models.role_reasoning_effort.dev = "low";
+        d.models.role_reasoning_effort.reviewer = "low";
       } else if (p === "standard") {
         d.roles.architect = 1; d.roles.dev_per_module = 1; d.roles.qa = 1; d.roles.reviewer = 1;
         d.policy.isolation_mode = "write_guard"; d.policy.hide_tests_from_devs = true;

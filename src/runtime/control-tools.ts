@@ -129,14 +129,69 @@ export class ControlToolService {
 
   async interject(args: Readonly<Record<string, unknown>>): Promise<RunSnapshot> {
     const threadId = typeof args.thread_id === "string" ? args.thread_id.trim() : "";
+    const targetAgentId = typeof args.target_agent === "string" ? args.target_agent.trim() : "";
     const content = String(args.content ?? "").trim();
     if (!content) throw new Error("content is required");
     return this.orchestrator.interjectHuman({
       runId: typeof args.run_id === "string" ? args.run_id : undefined,
       threadId: threadId || null,
+      targetAgentId: targetAgentId || null,
       content,
       autoDrain: args.auto_drain === true,
     });
+  }
+
+  async controlAgent(args: Readonly<Record<string, unknown>>): Promise<{
+    agent_id: string;
+    action: "pause" | "resume" | "interrupt" | "wake";
+    snapshot: RunSnapshot;
+  }> {
+    const agentId = String(args.agent_id ?? "").trim();
+    const action = String(args.action ?? "").trim();
+    const runId = typeof args.run_id === "string" ? args.run_id : undefined;
+    if (!agentId) throw new Error("agent_id is required");
+    if (action === "pause") {
+      return { agent_id: agentId, action, snapshot: await this.orchestrator.pauseAgent(agentId, runId) };
+    }
+    if (action === "resume") {
+      return {
+        agent_id: agentId,
+        action,
+        snapshot: await this.orchestrator.resumeAgent(agentId, runId, args.auto_drain === true),
+      };
+    }
+    if (action === "interrupt") {
+      return {
+        agent_id: agentId,
+        action,
+        snapshot: await this.orchestrator.interruptAgent(agentId, runId),
+      };
+    }
+    if (action === "wake") {
+      return {
+        agent_id: agentId,
+        action,
+        snapshot: await this.orchestrator.wakeAgent(agentId, runId, args.auto_drain === true),
+      };
+    }
+    throw new Error(`Unsupported agent action: ${action} (expected pause | resume | interrupt | wake)`);
+  }
+
+  updateAgentLoadout(args: Readonly<Record<string, unknown>>): {
+    agent_id: string;
+    snapshot: RunSnapshot;
+  } {
+    const agentId = String(args.agent_id ?? "").trim();
+    if (!agentId) throw new Error("agent_id is required");
+    const runId = typeof args.run_id === "string" ? args.run_id : undefined;
+    const loadout =
+      typeof args.loadout === "object" && args.loadout !== null
+        ? (args.loadout as Record<string, unknown>)
+        : {};
+    return {
+      agent_id: agentId,
+      snapshot: this.orchestrator.updateAgentLoadout(agentId, loadout, runId),
+    };
   }
 
   async deliver(args: Readonly<Record<string, unknown>> = {}): Promise<{

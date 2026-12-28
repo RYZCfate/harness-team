@@ -88,10 +88,44 @@ export const MCP_APP_ROOM_JS = `
     return Math.floor(diff / 60) + "m 前";
   }
 
+  function classifyBubble(m) {
+    const c = String(m.content || "");
+    if (m.senderId === "human" || m.kind === "human_interject") return ["我的指令", "human"];
+    if (c.startsWith("[已合入")) return ["已验收合入", "ok"];
+    if (c.startsWith("[QA 验收通过")) return ["QA 通过", "ok"];
+    if (c.startsWith("[QA 验收未通过")) return ["QA 发现问题", "warn"];
+    if (c.startsWith("[审查通过")) return ["审查通过", "ok"];
+    if (c.startsWith("[方案提交")) return ["架构方案", "info"];
+    if (c.startsWith("[提交合入")) return ["提交合入", "info"];
+    if (m.kind === "bug") return ["提报 Bug", "warn"];
+    if (m.kind === "review" && m.stance === "disagree") return ["审查打回", "warn"];
+    if (m.kind === "review") return ["交付提审", "info"];
+    if (m.kind === "delegate") return ["任务派发", "info"];
+    if (m.kind === "contract") return ["接口变更", "warn"];
+    if (m.kind === "ask") return ["发起提问", "info"];
+    if (m.stance === "disagree") return ["提出异议", "warn"];
+    if (m.stance === "agree") return ["表示赞同", "ok"];
+    if (m.stance === "proposal") return ["方案建议", "info"];
+    return ["讨论回复", "normal"];
+  }
+
+  function buildGroupBubbles(threads) {
+    const out = [];
+    for (const t of threads || []) {
+      for (const m of t.messages || []) {
+        const [tag, tone] = classifyBubble(m);
+        out.push({ ...m, threadId: t.threadId, topic: t.topic || "协作讨论", tag, tone });
+      }
+    }
+    out.sort((a, b) => Number(a.msgId || 0) - Number(b.msgId || 0));
+    return out;
+  }
+
   function computeRoomSig(snap) {
     const run = snap?.run;
     const msgCount = (snap?.threads || []).reduce((n, t) => n + (t.messages?.length || 0), 0);
     const actEntries = Object.entries(snap?.agentActivity || {}).map(([k, v]) => k + ":" + (v?.summary || "") + ":" + (v?.updatedAt || ""));
+    const inspectEntries = Object.entries(snap?.agentInspect || {}).map(([k, v]) => k + ":" + (v?.equippedMcps?.length || 0) + ":" + (v?.equippedSkills?.length || 0) + ":" + (v?.enabledPlugins?.length || 0) + ":" + (v?.recentActions?.length || 0));
     return JSON.stringify([
       run?.runId || "", run?.status || "", run?.totalTokens || 0,
       snap?.verification?.configured ? snap?.verification?.command : "none",
@@ -99,11 +133,15 @@ export const MCP_APP_ROOM_JS = `
       (snap?.tickets || []).map((t) => t.ticketId + ":" + t.state),
       (snap?.agents || []).map((a) => a.agentId + ":" + a.state),
       actEntries,
+      inspectEntries,
       (snap?.openDecisions || []).map((d) => d.decisionId),
       (snap?.revisions || []).length,
       msgCount,
       Object.keys(state.diffs).sort(),
       state.summaryDiff ? (state.summaryDiff.files_changed?.length || 1) : 0,
+      state.selectedAgentId || "",
+      state.chatFilter || "all",
+      state.chatTarget || "",
       JSON.stringify(state.planModCounts),
       state.confirmAction || "",
       state.showNewRunForm ? 1 : 0,
@@ -205,7 +243,17 @@ export const MCP_APP_ROOM_JS = `
     const isTerminal = run.status === "delivered" || run.status === "stopped" || run.status === "failed";
     const runStatusCls = run.status === "delivered" || run.status === "awaiting_delivery" ? "ok" : run.status === "paused" || run.status === "awaiting_plan" ? "warn" : run.status === "failed" ? "danger" : "info";
     const runStatusText = RUN_CN[run.status] || run.status;
-    const tokenNote = run.totalTokens > 0 ? ' · 已消耗 ' + esc(run.totalTokens.toLocaleString()) + ' tokens' + (run.totalCostUsd > 0 ? ' ($' + esc(Number(run.totalCostUsd).toFixed(3)) + ')' : '') : '';
+    const uStats = snap.usageStats;
+    const hitPct = uStats && uStats.inputTokens > 0 ? Math.round(uStats.cacheHitRate * 100) : null;
+    const cacheBadge = hitPct !== null
+      ? '<span class="badge ' + (hitPct >= 50 ? "ok" : "warn") + '" title="KV 前缀缓存命中率（越高越省 API 费用）">KV 缓存 ' + hitPct + '%</span>'
+      : "";
+    const budgetLim = uStats?.budgetLimitUsd || cfg?.policy?.budget_limit_usd || 10;
+    const costRatio = budgetLim > 0 ? Number(run.totalCostUsd || 0) / budgetLim : 0;
+    const costBadge = run.totalTokens > 0 || run.totalCostUsd > 0
+      ? '<span class="badge ' + (costRatio >= 0.75 ? "warn" : "") + '" title="估算消耗与单次预算上限">' +
+        esc(run.totalTokens.toLocaleString()) + ' tok · $' + esc(Number(run.totalCostUsd || 0).toFixed(3)) + ' / $' + esc(Number(budgetLim).toFixed(0)) + '</span>'
+      : "";
     const verInfo = snap.verification;
     const verBadge = verInfo
       ? (verInfo.configured && verInfo.command
@@ -230,8 +278,8 @@ export const MCP_APP_ROOM_JS = `
     }
 
     html += '<div class="card"><div class="row between">' +
-      '<div class="row"><strong>当前任务</strong><span class="badge ' + runStatusCls + '">' + esc(runStatusText) + '</span>' + verBadge +
-      '<span class="muted">集成分支 <span class="mono">' + esc(run.integrationBranch) + '</span> · 已验收 ' + verifiedRevs.length + ' 版' + (latestVer ? ' (最新 v' + esc(latestVer.revId) + ')' : '') + tokenNote + '</span></div>' +
+      '<div class="row"><strong>当前任务</strong><span class="badge ' + runStatusCls + '">' + esc(runStatusText) + '</span>' + verBadge + cacheBadge + costBadge +
+      '<span class="muted">集成分支 <span class="mono">' + esc(run.integrationBranch) + '</span> · 已验收 ' + verifiedRevs.length + ' 版' + (latestVer ? ' (最新 v' + esc(latestVer.revId) + ')' : '') + '</span></div>' +
       '<div class="row">' + actionBtns + '</div></div>' +
       '<div style="margin-top:8px;font-size:13.5px;font-weight:500">' + esc(run.goal) + '</div>' + confirmHtml + '</div>';
 
@@ -323,54 +371,132 @@ export const MCP_APP_ROOM_JS = `
     }
 
     const threads = snap.threads || [];
-    leftCol += '<div class="card"><div class="card-head"><h3>团队讨论与实时插话</h3><span class="muted">随时可向全队发话（运行中成员即时收到）</span></div>' +
-      (!isTerminal
-        ? '<div class="row" style="margin-bottom:10px"><input id="in-team-steer" value="' + esc(state.teamSteerDraft || "") + '" placeholder="向正在工作的团队随时发送临时要求或纠正方向（按 Enter 发送）..." style="flex:1" />' +
-          '<button type="button" class="primary" id="btn-team-steer">发送给全队</button></div>'
-        : "");
-    if (threads.length === 0) {
-      leftCol += '<div class="muted">成员正在各自工作区独立推进，暂无内部讨论记录。你可以在上方直接给全队发话。</div>';
+    const allBubbles = buildGroupBubbles(threads);
+    const filteredBubbles = allBubbles.filter((b) => {
+      if (state.chatFilter === "discuss") {
+        return b.kind === "bug" || b.kind === "ask" || b.kind === "reply" || b.kind === "contract" || b.kind === "human_interject" || b.stance === "disagree";
+      }
+      if (state.chatFilter === "agent" && state.selectedAgentId) {
+        return b.senderId === state.selectedAgentId || b.recipientId === state.selectedAgentId;
+      }
+      return true;
+    });
+    const chatAgents = snap.agents || [];
+    const filterBar =
+      '<div class="pills">' +
+      '<button type="button" class="pill ' + (state.chatFilter === "all" ? "on" : "") + '" data-chat-filter="all">全部动态 (' + allBubbles.length + ')</button>' +
+      '<button type="button" class="pill ' + (state.chatFilter === "discuss" ? "on" : "") + '" data-chat-filter="discuss">讨论与 Bug</button>' +
+      (state.selectedAgentId ? '<button type="button" class="pill ' + (state.chatFilter === "agent" ? "on" : "") + '" data-chat-filter="agent">仅看 ' + esc(fmtActor(state.selectedAgentId)) + '</button>' : '') +
+      '</div>';
+
+    leftCol += '<div class="card"><div class="card-head"><h3>💬 团队工作进度对话群</h3>' + filterBar + '</div>';
+    if (filteredBubbles.length === 0) {
+      leftCol += '<div class="muted" style="padding:12px 0">暂无符合筛选的工作群消息。成员提交方案、交付提审、审查点评、提报 Bug 与互相讨论都会按时间顺序实时呈现在这里。</div>';
+    } else {
+      leftCol += '<div class="chat-stream" data-diff-box="chat-stream">';
+      for (const b of filteredBubbles.slice(-60)) {
+        const fromLabel = fmtActor(b.senderId);
+        const toLabel = b.recipientId ? (b.recipientId === "human" ? "工作群" : fmtActor(b.recipientId)) : "全队";
+        const badgeCls = b.tone === "ok" ? "ok" : b.tone === "warn" ? "warn" : b.tone === "human" || b.tone === "info" ? "info" : "";
+        leftCol += '<div class="chat-bubble ' + b.tone + '">' +
+          '<div class="brief-meta"><span class="avatar">' + esc(fromLabel.slice(0, 1)) + '</span><strong>' + esc(fromLabel) + '</strong>' +
+          '<span class="muted">→ ' + esc(toLabel) + '</span>' +
+          '<span class="badge ' + badgeCls + '">' + esc(b.tag) + '</span>' +
+          (b.topic && b.topic !== "团队工作进度群" ? '<span class="muted" style="margin-left:auto;font-size:11px">' + esc(b.topic.slice(0, 36)) + '</span>' : '') +
+          '</div><div class="chat-body">' + esc(cleanMsg(b.content)) + '</div></div>';
+      }
+      leftCol += '</div>';
     }
-    for (const t of threads.slice(-6)) {
-      const msgs = t.messages || [];
-      const keyMsgs = msgs.filter(isKeyMsg);
-      const routineMsgs = msgs.filter((m) => !isKeyMsg(m));
-      const foldOpen = Boolean(state.openFolds[t.threadId]);
-      leftCol += '<div class="brief-item"><div class="row between" style="margin-bottom:6px"><strong>' + esc(t.topic || "协作讨论") + '</strong><span class="badge">' + esc(THREAD_CN[t.state] || t.state) + '</span></div>';
-      if (keyMsgs.length > 0) {
-        for (const m of keyMsgs.slice(-5)) {
-          const isWarn = m.stance === "disagree" || m.kind === "bug";
-          leftCol += '<div class="brief-item ' + (isWarn ? "warn" : "key") + '">' +
-            '<div class="brief-meta"><strong>' + esc(fmtActor(m.senderId)) + '</strong>' + (m.recipientId ? '<span class="muted">→ ' + esc(fmtActor(m.recipientId)) + '</span>' : '') +
-            '<span class="badge ' + (isWarn ? "warn" : "info") + '">' + (m.senderId === "human" ? "我的指导" : isWarn ? "分歧 / 风险" : "关键抉择") + '</span></div>' +
-            '<div>' + esc(cleanMsg(m.content)) + '</div></div>';
-        }
-      } else if (routineMsgs.length > 0) {
-        const latest = routineMsgs[routineMsgs.length - 1];
-        leftCol += '<div class="muted">最近同步（' + esc(fmtActor(latest.senderId)) + '）：' + esc(cleanMsg(latest.content).slice(0, 110)) + '</div>';
-      }
-      if (routineMsgs.length > 0) {
-        leftCol += '<details class="fold" data-fold-id="' + esc(t.threadId) + '"' + (foldOpen ? " open" : "") + '><summary>展开其余 ' + routineMsgs.length + ' 条常规同步记录</summary>' +
-          routineMsgs.slice(-8).map((m) => '<div class="muted" style="padding:3px 0"><strong>' + esc(fmtActor(m.senderId)) + '</strong>：' + esc(cleanMsg(m.content)) + '</div>').join("") + '</details>';
-      }
-      leftCol += '<div class="row" style="margin-top:8px"><input data-interject-in="' + esc(t.threadId) + '" value="' + esc(state.interjectDrafts[t.threadId] || "") + '" placeholder="回复该讨论串..." style="flex:1" />' +
-        '<button type="button" data-interject-btn="' + esc(t.threadId) + '">回复</button></div></div>';
+
+    if (!isTerminal) {
+      const targetPills =
+        '<div class="row" style="margin-top:10px;margin-bottom:6px"><span class="muted">发给：</span>' +
+        '<button type="button" class="chip ' + (!state.chatTarget ? "on" : "") + '" data-chat-target="">@全队</button>' +
+        chatAgents.map((ag) =>
+          '<button type="button" class="chip ' + (state.chatTarget === ag.agentId ? "on" : "") + '" data-chat-target="' + esc(ag.agentId) + '">@' + esc(fmtActor(ag.agentId, ag.role, ag.moduleId)) + '</button>'
+        ).join("") + '</div>';
+      const targetHint = state.chatTarget
+        ? '单独给 @' + fmtActor(state.chatTarget) + ' 发送指令（仅注入该成员上下文并实时 steer，不打扰其他成员）...'
+        : '在工作群向全队发送指导或要求（按 Enter 发送）...';
+      leftCol += targetPills +
+        '<div class="row"><input id="in-team-steer" value="' + esc(state.teamSteerDraft || "") + '" placeholder="' + esc(targetHint) + '" style="flex:1" />' +
+        '<button type="button" class="primary" id="btn-team-steer">' + (state.chatTarget ? '发给 @' + esc(fmtActor(state.chatTarget)) : '发给全队') + '</button></div>';
     }
     leftCol += '</div>';
 
     const activityMap = snap.agentActivity || {};
-    let rightCol = '<div class="card"><div class="card-head"><h3>团队成员与实时动态</h3><span class="muted">共 ' + (snap.agents?.length || 0) + ' 位</span></div>';
-    for (const a of snap.agents || []) {
+    const inspectMap = snap.agentInspect || {};
+    const invPlugins = state.inventory?.plugins || [];
+    const invMcps = state.inventory?.mcpServers || [];
+    const invSkills = state.inventory?.skills || [];
+
+    let rightCol = '<div class="card"><div class="card-head"><h3>团队成员 · 点击独立操控</h3><span class="muted">共 ' + chatAgents.length + ' 位</span></div>';
+    for (const a of chatAgents) {
       const stText = STATE_CN[a.state] || a.state;
       const stCls = STATE_CLS[a.state] || "";
       const actor = fmtActor(a.agentId, a.role, a.moduleId);
       const act = activityMap[a.agentId];
+      const insp = inspectMap[a.agentId];
+      const isSel = state.selectedAgentId === a.agentId;
       const actLine = act?.summary
         ? '<div class="muted" style="margin-top:4px">' + (a.state === "Working" ? '<span class="pulse-dot"></span>' : '') + esc(act.summary) + ' · ' + esc(fmtRelTime(act.updatedAt)) + '</div>'
         : "";
-      rightCol += '<div class="brief-item"><div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong></div>' +
+      const equipCount = (insp?.equippedMcps?.length || 0) + (insp?.equippedSkills?.length || 0) + (insp?.enabledPlugins?.length || 0);
+
+      let drawerHtml = "";
+      if (isSel) {
+        const agTickets = tks.filter((t) => t.assigneeAgentId === a.agentId);
+        const ctrlBtns =
+          (a.state === "Paused" || a.state === "Error" || a.state === "Blocked_Human"
+            ? '<button type="button" class="primary" data-ag-act="resume" data-ag-id="' + esc(a.agentId) + '">恢复工作</button>'
+            : '<button type="button" data-ag-act="pause" data-ag-id="' + esc(a.agentId) + '">暂停</button>') +
+          (a.state === "Working"
+            ? '<button type="button" class="danger" data-ag-act="interrupt" data-ag-id="' + esc(a.agentId) + '">打断本轮</button>'
+            : '') +
+          (a.state === "Idle"
+            ? '<button type="button" data-ag-act="wake" data-ag-id="' + esc(a.agentId) + '">唤醒</button>'
+            : '') +
+          '<button type="button" data-ag-dm="' + esc(a.agentId) + '">@单独发话</button>';
+
+        const mcpChips = invMcps.map((m) => {
+          const on = (insp?.equippedMcps || []).includes(m.serverId);
+          return '<button type="button" class="chip ' + (on ? "on" : "") + '" data-ag-lo="mcp" data-ag-id="' + esc(a.agentId) + '" data-val="' + esc(m.serverId) + '"><span class="dot"></span>' + esc(m.serverId) + '</button>';
+        }).join("");
+        const skillChips = invSkills.map((s) => {
+          const on = (insp?.equippedSkills || []).includes(s.path) || (insp?.equippedSkills || []).includes(s.name);
+          return '<button type="button" class="chip ' + (on ? "on" : "") + '" data-ag-lo="skill" data-ag-id="' + esc(a.agentId) + '" data-val="' + esc(s.path) + '" data-alt="' + esc(s.name) + '"><span class="dot"></span>' + esc(s.name) + '</button>';
+        }).join("");
+        const pluginChips = invPlugins.map((p) => {
+          const on = (insp?.enabledPlugins || []).includes(p.pluginId);
+          return '<button type="button" class="chip ' + (on ? "on" : "") + '" data-ag-lo="plugin" data-ag-id="' + esc(a.agentId) + '" data-val="' + esc(p.pluginId) + '"><span class="dot"></span>' + esc(p.displayName) + '</button>';
+        }).join("");
+
+        const trail = insp?.recentActions || [];
+        drawerHtml = '<div class="agent-drawer">' +
+          '<div class="row">' + ctrlBtns + '</div>' +
+          '<div class="muted">模型：<span class="mono">' + esc(insp?.slotId || a.slotId || "-") + '</span>' +
+          (insp?.reasoningEffort ? ' · 推理 ' + esc(insp.reasoningEffort) : '') +
+          (insp?.nativeSessionId ? ' · 原生线程 <span class="mono">' + esc(insp.nativeSessionId.slice(0, 14)) + '</span>' : '') + '</div>' +
+          (agTickets.length > 0
+            ? '<div><div class="muted" style="font-weight:600;margin-bottom:3px">当前工单</div>' +
+              agTickets.map((t) => '<div class="muted">• ' + esc(t.title) + '（' + esc(TICKET_CN[t.state] || t.state) + '）</div>').join("") + '</div>'
+            : '') +
+          '<div><div class="muted" style="font-weight:600;margin-bottom:4px">独立装备（点击即时生效，仅作用于本成员）</div>' +
+          (mcpChips || skillChips || pluginChips
+            ? '<div class="row">' + pluginChips + mcpChips + skillChips + '</div>'
+            : '<div class="muted">宿主暂未发现额外插件 / MCP / Skills</div>') + '</div>' +
+          '<div><div class="muted" style="font-weight:600;margin-bottom:3px">近期行为轨迹 (' + trail.length + ')</div>' +
+          (trail.length > 0
+            ? '<div class="trail-list">' + trail.map((tr) => '<div class="trail-item"><span>• ' + esc(tr.summary) + '</span><span>' + esc(fmtRelTime(tr.updatedAt)) + '</span></div>').join("") + '</div>'
+            : '<div class="muted">尚无工具调用记录</div>') + '</div></div>';
+      }
+
+      rightCol += '<div class="brief-item agent-card ' + (isSel ? "selected" : "") + '" data-select-agent="' + esc(a.agentId) + '">' +
+        '<div class="row between"><div class="row"><span class="avatar">' + esc(actor.slice(0, 1)) + '</span><strong>' + esc(actor) + '</strong>' +
+        (equipCount > 0 ? '<span class="badge">装备 ' + equipCount + '</span>' : '') + '</div>' +
         '<span class="badge ' + stCls + '">' + esc(stText) + '</span></div>' + actLine +
-        (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">只读分析 / 验收</div>') + '</div>';
+        (a.writeScope?.length ? '<div style="margin-top:4px">' + a.writeScope.map((s) => '<span class="scope-tag">' + esc(s) + '</span>').join("") + '</div>' : '<div class="muted" style="margin-top:4px">只读分析 / 验收</div>') +
+        drawerHtml + '</div>';
     }
     rightCol += '</div>';
 
@@ -410,9 +536,51 @@ export const MCP_APP_ROOM_JS = `
   });
   roomPanelEl?.addEventListener("click", async (ev) => {
     const btn = ev.target?.closest?.("button");
-    if (!btn) return;
     const runId = state.snapshot?.run?.runId;
-    if (btn.hasAttribute("data-room-use-real")) {
+    if (!btn) {
+      const agCard = ev.target?.closest?.("[data-select-agent]");
+      if (agCard) {
+        const aid = agCard.getAttribute("data-select-agent");
+        state.selectedAgentId = state.selectedAgentId === aid ? null : aid;
+        if (!state.selectedAgentId && state.chatFilter === "agent") state.chatFilter = "all";
+        renderRoom(true);
+      }
+      return;
+    }
+    if (btn.hasAttribute("data-chat-filter")) {
+      state.chatFilter = btn.getAttribute("data-chat-filter") || "all";
+      renderRoom(true);
+    } else if (btn.hasAttribute("data-chat-target")) {
+      state.chatTarget = btn.getAttribute("data-chat-target") || "";
+      renderRoom(true);
+      document.getElementById("in-team-steer")?.focus();
+    } else if (btn.hasAttribute("data-ag-dm")) {
+      ev.stopPropagation();
+      state.chatTarget = btn.getAttribute("data-ag-dm") || "";
+      renderRoom(true);
+      document.getElementById("in-team-steer")?.focus();
+    } else if (btn.hasAttribute("data-ag-act")) {
+      ev.stopPropagation();
+      const agent_id = btn.getAttribute("data-ag-id");
+      const action = btn.getAttribute("data-ag-act");
+      await callTool("ai_team_agent_control", { run_id: runId, agent_id, action }, { forceRoom: true });
+    } else if (btn.hasAttribute("data-ag-lo")) {
+      ev.stopPropagation();
+      const agent_id = btn.getAttribute("data-ag-id");
+      const kind = btn.getAttribute("data-ag-lo");
+      const val = btn.getAttribute("data-val");
+      const alt = btn.getAttribute("data-alt");
+      const insp = state.snapshot?.agentInspect?.[agent_id] || {};
+      const next = {
+        mcp_servers: [...(insp.equippedMcps || [])],
+        skills: [...(insp.equippedSkills || [])],
+        enabled_plugins: [...(insp.enabledPlugins || [])],
+      };
+      const field = kind === "mcp" ? "mcp_servers" : kind === "plugin" ? "enabled_plugins" : "skills";
+      const has = next[field].includes(val) || (alt && next[field].includes(alt));
+      next[field] = has ? next[field].filter((x) => x !== val && x !== alt) : [...next[field], val];
+      await callTool("ai_team_agent_control", { run_id: runId, agent_id, action: "update_loadout", loadout: next }, { forceRoom: true });
+    } else if (btn.hasAttribute("data-room-use-real")) {
       const slotId = btn.getAttribute("data-room-use-real");
       if (slotId && state.config) {
         const nextModels = { ...(state.config.models || {}), default_slot_id: slotId };
@@ -460,10 +628,11 @@ export const MCP_APP_ROOM_JS = `
     } else if (btn.id === "btn-team-steer") {
       const content = (state.teamSteerDraft || "").trim();
       if (!content) return;
-      const res = await callTool("ai_team_interject", { run_id: runId, content }, { forceRoom: true });
+      const target_agent = state.chatTarget || undefined;
+      const res = await callTool("ai_team_interject", { run_id: runId, target_agent, content }, { forceRoom: true });
       if (res?.ok) {
         state.teamSteerDraft = "";
-        setToast("已向全队发送指导");
+        setToast(target_agent ? "已定向发送给 " + fmtActor(target_agent) : "已向全队发送指导");
         renderRoom(true);
       }
     } else if (btn.id === "btn-pause" || btn.id === "btn-resume") {

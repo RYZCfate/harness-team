@@ -249,11 +249,13 @@ export function apply(
     },
     {
       toolName: "ai_team_interject",
-      title: "向协作讨论串或全队插话指导",
-      description: "Inject human guidance into a discussion thread (or omit thread_id to broadcast and steer running agents).",
+      title: "向全队、讨论串或指定成员插话指导",
+      description:
+        "Send human guidance to the whole team, a discussion thread, or a specific `target_agent` (keeps other agents' contexts clean).",
       properties: {
         run_id: { type: "string" },
         thread_id: { type: "string" },
+        target_agent: { type: "string", description: "Optional specific agentId for directed guidance." },
         content: { type: "string" },
       },
       required: ["content"],
@@ -264,6 +266,39 @@ export function apply(
           run_id: snap.run.runId,
           markdown: summarizeRunSnapshot(snap),
           timeline_markdown: snap.timelineMarkdown,
+        };
+      },
+    },
+    {
+      toolName: "ai_team_agent_control",
+      title: "独立操控单个 AI 成员（暂停/恢复/打断/装备）",
+      description:
+        "Independently pause, resume, interrupt, wake, or update Skills/MCP loadout of a single agent.",
+      properties: {
+        run_id: { type: "string" },
+        agent_id: { type: "string" },
+        action: { type: "string", enum: ["pause", "resume", "interrupt", "wake", "update_loadout"] },
+        loadout: { type: "object" },
+      },
+      required: ["agent_id", "action"],
+      handler: async (args) => {
+        const action = String(args.action ?? "");
+        if (action === "update_loadout") {
+          const { agent_id, snapshot } = tools.updateAgentLoadout(args);
+          return {
+            ok: true,
+            agent_id,
+            action,
+            markdown: `已更新成员 \`${agent_id}\` 的独立装备。\n\n${summarizeRunSnapshot(snapshot)}`,
+          };
+        }
+        const { agent_id, snapshot } = await tools.controlAgent(args);
+        return {
+          ok: true,
+          agent_id,
+          action,
+          markdown: summarizeRunSnapshot(snapshot),
+          timeline_markdown: snapshot.timelineMarkdown,
         };
       },
     },

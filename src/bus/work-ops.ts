@@ -120,6 +120,18 @@ export async function handleProposePlan(
     },
   });
 
+  const modSummary = normalizedModules
+    .map((m) => `${m.name}(${m.moduleId}: ${m.writeScope.join(", ")})`)
+    .join("；");
+  bus.postProgressFeed({
+    senderId: input.callerId,
+    recipientId: "human",
+    kind: "delegate",
+    stance: "proposal",
+    content: `[方案提交] ${input.summary}\n模块划分：${modSummary}`,
+    basedOnRevId: revId,
+  });
+
   if (bus.profile.policy.require_plan_approval) {
     const decisionId = bus.newId("D-PLAN", 6);
     bus.store.updateRunStatus(bus.runId, "awaiting_plan", input.callerId);
@@ -386,6 +398,16 @@ export async function handleSubmitWork(
     contractEpoch,
     actor: input.callerId,
     updateCandidateSha: true,
+  });
+  bus.postProgressFeed({
+    senderId: input.callerId,
+    recipientId: "human",
+    kind: "review",
+    stance: "proposal",
+    content: `[提交合入 ${input.ticketId}] ${input.summary}${input.rationale ? `（说明：${input.rationale}）` : ""}，已推入隐藏全量验证与合入队列。`,
+    basedOnRevId: revId,
+    commitSha: newSha,
+    relatedTicketId: input.ticketId,
   });
   return {
     ok: true,

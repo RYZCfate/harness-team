@@ -305,8 +305,45 @@ export async function handleInterjectHuman(
   bus: BusBase,
   threadId: string | null | undefined,
   content: string,
+  targetAgentId?: string | null,
 ): Promise<string> {
   const { revId } = await bus.currentBaseline();
+  const targetAgent = typeof targetAgentId === "string" ? targetAgentId.trim() : "";
+
+  if (targetAgent) {
+    bus.store.getAgent(targetAgent);
+    const topic = `定向指导：@${targetAgent}`;
+    const existing = bus.store
+      .listThreads(bus.runId)
+      .find((t) => t.topic === topic && t.state === "Open");
+    const directedThreadId = existing ? existing.threadId : bus.newId("TH");
+    if (!existing) {
+      bus.store.createThread({
+        threadId: directedThreadId,
+        runId: bus.runId,
+        kind: "question",
+        topic,
+        maxRounds: bus.profile.policy.max_debate_rounds,
+        actor: "human",
+      });
+    }
+    bus.store.appendMessage({
+      threadId: directedThreadId,
+      runId: bus.runId,
+      senderId: "human",
+      recipientId: targetAgent,
+      kind: "human_interject",
+      stance: "neutral",
+      content,
+      basedOnRevId: revId,
+    });
+    const ag = bus.store.getAgent(targetAgent);
+    if (ag.state === "Idle" || ag.state === "Waiting") {
+      await bus.notifyWake(targetAgent, `human_direct:${directedThreadId}`);
+    }
+    return directedThreadId;
+  }
+
   let targetThreadId = typeof threadId === "string" ? threadId.trim() : "";
 
   if (!targetThreadId || targetThreadId === "__team__") {

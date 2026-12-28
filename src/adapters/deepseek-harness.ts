@@ -7,6 +7,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import {
+  extractUsageBreakdown,
   redactText,
   renderWakeupPrompt,
   resolveSecretEnvRefs,
@@ -134,7 +135,10 @@ export function buildDshPatchYaml(options: DshPatchOptions): string {
 }
 
 /** Normalize a single NDJSON object emitted by `dsh --profile headless --json`. */
-export function normalizeDshJsonEvent(raw: Readonly<Record<string, unknown>>): NormalizedEvent | null {
+export function normalizeDshJsonEvent(
+  raw: Readonly<Record<string, unknown>>,
+  model = "deepseek-reasoner",
+): NormalizedEvent | null {
   const evType = String(raw.type ?? "");
   if (evType === "session") {
     const sid = String(raw.sessionId ?? "");
@@ -179,15 +183,16 @@ export function normalizeDshJsonEvent(raw: Readonly<Record<string, unknown>>): N
   }
   if (evType === "status" && raw.phase === "step_end" && typeof raw.usage === "object" && raw.usage !== null) {
     const usage = raw.usage as Record<string, unknown>;
-    const totalTokens = Number(usage.totalTokens ?? 0);
+    const breakdown = extractUsageBreakdown(usage, model);
     return {
       kind: "usage",
-      summary: `step usage: ${totalTokens} tokens`,
-      tokens: totalTokens,
-      costUsd: 0,
+      summary: `step usage: ${breakdown.totalTokens} tokens`,
+      tokens: breakdown.totalTokens,
+      costUsd: breakdown.costUsd,
       data: {
-        input_tokens: Number(usage.inputTokens ?? 0),
-        output_tokens: Number(usage.outputTokens ?? 0),
+        input_tokens: breakdown.inputTokens,
+        cached_input_tokens: breakdown.cachedInputTokens,
+        output_tokens: breakdown.outputTokens,
       },
     };
   }
@@ -304,7 +309,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
             continue;
           }
           if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-            const ev = normalizeDshJsonEvent(parsed as Record<string, unknown>);
+            const ev = normalizeDshJsonEvent(parsed as Record<string, unknown>, this.slot.model);
             if (ev) {
               if (ev.kind === "done" || ev.kind === "error") {
                 sawTerminal = true;

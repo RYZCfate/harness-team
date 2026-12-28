@@ -31,8 +31,12 @@ export class CollaborationBus extends BusBase {
   proposeContractChange(input: Parameters<typeof handleProposeContractChange>[1]) {
     return handleProposeContractChange(this, input);
   }
-  interjectHuman(threadId: string | null | undefined, content: string) {
-    return handleInterjectHuman(this, threadId, content);
+  interjectHuman(
+    threadId: string | null | undefined,
+    content: string,
+    targetAgentId?: string | null,
+  ) {
+    return handleInterjectHuman(this, threadId, content, targetAgentId);
   }
   proposePlan(input: Parameters<typeof handleProposePlan>[1]) {
     return handleProposePlan(this, input);

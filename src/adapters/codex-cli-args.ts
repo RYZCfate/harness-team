@@ -1,6 +1,7 @@
 /** Pure argument builder and JSONL normalizer for `CodexCliAdapter` (domain-only imports). */
 
 import {
+  extractUsageBreakdown,
   redactText,
   type ExternalMcpServerConfig,
   type NormalizedEvent,
@@ -97,6 +98,7 @@ export function buildCodexExecArgs(options: CodexExecArgsOptions): string[] {
 export function normalizeCodexJsonEvent(
   raw: Record<string, unknown>,
   fallbackSessionId: string,
+  model = "gpt-5.4",
 ): { event: NormalizedEvent; sessionId?: string } {
   const evType = String(raw.type ?? "thought");
   const threadId = typeof raw.thread_id === "string" && raw.thread_id ? raw.thread_id : undefined;
@@ -105,6 +107,8 @@ export function normalizeCodexJsonEvent(
   let kind: NormalizedEventKind = "thought";
   let summary = "";
   let tokens = 0;
+  let costUsd = 0;
+  let usageData: Record<string, unknown> = {};
   let errorCode: string | null = null;
   let toolName: string | null = null;
 
@@ -114,7 +118,14 @@ export function normalizeCodexJsonEvent(
   } else if (evType === "turn.completed") {
     kind = "usage";
     const usage = typeof raw.usage === "object" && raw.usage !== null ? (raw.usage as Record<string, unknown>) : {};
-    tokens = Number(usage.input_tokens ?? 0) + Number(usage.output_tokens ?? 0);
+    const breakdown = extractUsageBreakdown(usage, model);
+    tokens = breakdown.totalTokens;
+    costUsd = breakdown.costUsd;
+    usageData = {
+      input_tokens: breakdown.inputTokens,
+      cached_input_tokens: breakdown.cachedInputTokens,
+      output_tokens: breakdown.outputTokens,
+    };
     summary = "Codex turn completed";
   } else if (evType === "turn.failed" || evType === "error") {
     kind = "error";
@@ -153,12 +164,13 @@ export function normalizeCodexJsonEvent(
         native_session_id: sessionId,
         sessionId,
         ...(toolName ? { tool: toolName } : {}),
+        ...usageData,
         toolName,
         errorCode,
         rawType: evType,
       },
       tokens,
-      costUsd: 0,
+      costUsd,
     },
   };
 }

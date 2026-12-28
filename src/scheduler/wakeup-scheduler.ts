@@ -71,6 +71,7 @@ export class WakeupScheduler {
   private readonly pendingWakes: string[] = [];
   private readonly inFlight = new Set<string>();
   private readonly activeTokens = new Set<string>();
+  private readonly tokenByAgent = new Map<string, string>();
   private readonly rewakeAfterTurn = new Set<string>();
   private mergeDirty = false;
   private readonly stallAlertedTickets = new Set<string>();
@@ -125,6 +126,18 @@ export class WakeupScheduler {
     this.pendingWakes.length = 0;
     this.rewakeAfterTurn.clear();
     await Promise.all([...this.activeTokens].map((tok) => this.adapter.cancel(tok)));
+  }
+
+  /** Cancel a single agent's active turn (invoking native Codex `turn/interrupt` or DSH cancel) and drop queued wakes. */
+  async cancelAgentTurn(agentId: string): Promise<boolean> {
+    for (let i = this.pendingWakes.length - 1; i >= 0; i -= 1) {
+      if (this.pendingWakes[i] === agentId) this.pendingWakes.splice(i, 1);
+    }
+    this.rewakeAfterTurn.delete(agentId);
+    const tok = this.tokenByAgent.get(agentId);
+    if (!tok) return false;
+    await this.adapter.cancel(tok);
+    return true;
   }
 
   private enforceBudgetGuard(): boolean {
@@ -252,13 +265,15 @@ export class WakeupScheduler {
     if (initialAgent.state !== "Idle") return false;
 
     this.inFlight.add(agentId);
-    const turnToken = this.tokens.issue({
+    // Stable session-scoped token per agent keeps MCP headers identical across wakeups (prevents KV-cache busting).
+    const turnToken = this.tokens.issueOrReuseForAgent({
       runId: this.runId,
       agentId: initialAgent.agentId,
       role: initialAgent.role,
-      ttlSeconds: this.profile.policy.turn_timeout_seconds + 60,
+      ttlSeconds: Math.max(1800, this.profile.policy.turn_timeout_seconds + 300),
     });
     this.activeTokens.add(turnToken);
+    this.tokenByAgent.set(agentId, turnToken);
 
     try {
       await this.semaphore.acquire();
@@ -375,7 +390,9 @@ export class WakeupScheduler {
       }
     } finally {
       this.activeTokens.delete(turnToken);
-      this.tokens.revoke(turnToken);
+      if (this.tokenByAgent.get(agentId) === turnToken) {
+        this.tokenByAgent.delete(agentId);
+      }
       this.inFlight.delete(agentId);
       if (this.rewakeAfterTurn.has(agentId)) {
         this.rewakeAfterTurn.delete(agentId);
@@ -398,6 +415,19 @@ export class WakeupScheduler {
       });
       if (!outcome) break;
       outcomes.push(outcome);
+      if (outcome.status === "merged" && typeof outcome.revId === "number") {
+        const ticket = this.store.getTicket(outcome.ticketId);
+        this.bus.postProgressFeed({
+          senderId: "system",
+          recipientId: "human",
+          kind: "system",
+          stance: "agree",
+          content: `[已合入 v${outcome.revId}] ${ticket.assigneeAgentId} 的任务 ${ticket.ticketId}（${ticket.title}）已通过隐藏验证并合入集成分支。`,
+          basedOnRevId: outcome.revId,
+          commitSha: outcome.mergedSha,
+          relatedTicketId: ticket.ticketId,
+        });
+      }
       this.emitChange();
       if (outcome.status === "rejected" || outcome.status === "stale") {
         const ticket = this.store.getTicket(outcome.ticketId);

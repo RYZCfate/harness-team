@@ -58,7 +58,7 @@ fs.writeFileSync(path.join(OUT_DIR, "client.js"), wrappedClient, "utf8");
 // 3. Emit plugin manifest, Cordis patch, and icon
 const pluginPkg = {
   name: "dsh-plugin-ai-team",
-  version: "2.1.0",
+  version: "2.2.0",
   description:
     "AI Team 多智能体工程编排与实时协作室插件 (DeepSeek Harness 单进程 TypeScript / Node 24)",
   license: "MIT",

@@ -69,6 +69,22 @@ export interface DeliverySummaryView {
   diff: string;
 }
 
+export interface AgentInspectView {
+  slotId: string;
+  reasoningEffort: string | null;
+  nativeSessionId: string | null;
+  equippedSkills: string[];
+  equippedMcps: string[];
+  enabledPlugins: string[];
+  customInstructions: string;
+  recentActions: { summary: string; updatedAt: string }[];
+}
+
+export interface HostInventoryView {
+  skills: { id: string; name: string; path: string }[];
+  mcpServers: { serverId: string }[];
+}
+
 export interface SnapshotView {
   run: {
     runId: string;
@@ -87,6 +103,14 @@ export interface SnapshotView {
   revisions: RevisionView[];
   verification?: { configured: boolean; command: string | null; detectedFrom: string | null };
   agentActivity?: Record<string, { summary: string; updatedAt: string }>;
+  agentInspect?: Record<string, AgentInspectView>;
+  usageStats?: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+    cacheHitRate: number;
+    budgetLimitUsd: number;
+  };
 }
 
 const TOOL_ACTION_LABEL: Record<string, string> = {
@@ -132,6 +156,7 @@ export function useLiveRoom(apiBaseUrl: string) {
   const [expandedDiffRev, setExpandedDiffRev] = useState<number | null>(null);
   const [diffByRev, setDiffByRev] = useState<Record<number, string>>({});
   const [summaryDiff, setSummaryDiff] = useState<DeliverySummaryView | null>(null);
+  const [inventory, setInventory] = useState<HostInventoryView>({ skills: [], mcpServers: [] });
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [starting, setStarting] = useState<boolean>(false);
 
@@ -147,6 +172,17 @@ export function useLiveRoom(apiBaseUrl: string) {
       }
     };
     void loadLatest();
+    void fetch(`${apiBaseUrl}/api/host-inventory`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { skills?: HostInventoryView["skills"]; mcpServers?: HostInventoryView["mcpServers"] } | null) => {
+        if (active && b) {
+          setInventory({
+            skills: Array.isArray(b.skills) ? b.skills : [],
+            mcpServers: Array.isArray(b.mcpServers) ? b.mcpServers : [],
+          });
+        }
+      })
+      .catch(() => {});
 
     let es: EventSource | null = null;
     if (typeof EventSource !== "undefined") {
@@ -334,6 +370,7 @@ export function useLiveRoom(apiBaseUrl: string) {
     expandedDiffRev,
     diffByRev,
     summaryDiff,
+    inventory,
     statusMsg,
     starting,
     runUrl,

@@ -104,16 +104,42 @@ export const CODEX_PLUGIN_TOOLS: readonly CodexMcpToolDef[] = [
   {
     name: "ai_team_interject",
     description:
-      "Inject human guidance into a discussion thread (or omit thread_id to broadcast and steer all running agents).",
+      "Send human guidance to the whole team, a specific discussion thread, or a single agent (`target_agent` steers only that agent without polluting sibling agents' contexts).",
     inputSchema: {
       type: "object",
       required: ["content"],
       properties: {
         run_id: { type: "string" },
-        thread_id: { type: "string", description: "Optional thread ID; omit to broadcast to the whole team." },
+        thread_id: { type: "string", description: "Optional thread ID." },
+        target_agent: {
+          type: "string",
+          description: "Optional specific agentId (e.g. dev-auth-1) for private directed guidance + turn/steer.",
+        },
         content: { type: "string" },
       },
     },
+  },
+  {
+    name: "ai_team_agent_control",
+    description:
+      "Independently control a single agent (pause, resume, interrupt active turn via native turn/interrupt, wake, or hot-update its independent Skills/MCP/Plugins loadout).",
+    inputSchema: {
+      type: "object",
+      required: ["agent_id", "action"],
+      properties: {
+        run_id: { type: "string" },
+        agent_id: { type: "string", description: "Target agent ID (e.g. dev-auth-1, qa-1, reviewer-1)." },
+        action: {
+          type: "string",
+          enum: ["pause", "resume", "interrupt", "wake", "update_loadout"],
+        },
+        loadout: {
+          type: "object",
+          description: "For action='update_loadout': independent mcp_servers, skills, enabled_plugins, custom_instructions for this agent.",
+        },
+      },
+    },
+    _meta: ROOM_UI_META,
   },
   {
     name: "ai_team_diff",

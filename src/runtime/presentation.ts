@@ -80,6 +80,87 @@ export const ISOLATION_MODE_LABELS: Readonly<Record<string, string>> = {
   strict_sparse: "严格目录隔离（仅挂载所属模块目录）",
 };
 
+export interface GroupChatBubble {
+  readonly msgId: number;
+  readonly threadId: string;
+  readonly topic: string;
+  readonly senderId: string;
+  readonly recipientId: string | null;
+  readonly kind: string;
+  readonly stance: string | null;
+  readonly content: string;
+  readonly actionTag: string;
+  readonly tone: "normal" | "ok" | "warn" | "info" | "human";
+  readonly createdAt?: string;
+}
+
+export function classifyMessageBadge(msg: {
+  readonly senderId: string;
+  readonly kind?: string | null;
+  readonly stance?: string | null;
+  readonly content: string;
+}): { readonly label: string; readonly tone: "normal" | "ok" | "warn" | "info" | "human" } {
+  const c = msg.content || "";
+  if (msg.senderId === "human" || msg.kind === "human_interject") {
+    return { label: "我的指令", tone: "human" };
+  }
+  if (c.startsWith("[已合入")) return { label: "已验收合入", tone: "ok" };
+  if (c.startsWith("[QA 验收通过")) return { label: "QA 通过", tone: "ok" };
+  if (c.startsWith("[QA 验收未通过")) return { label: "QA 发现问题", tone: "warn" };
+  if (c.startsWith("[审查通过")) return { label: "审查通过", tone: "ok" };
+  if (c.startsWith("[方案提交")) return { label: "架构方案", tone: "info" };
+  if (c.startsWith("[提交合入")) return { label: "提交合入", tone: "info" };
+  if (msg.kind === "bug") return { label: "提报 Bug", tone: "warn" };
+  if (msg.kind === "review" && msg.stance === "disagree") return { label: "审查打回", tone: "warn" };
+  if (msg.kind === "review") return { label: "交付提审", tone: "info" };
+  if (msg.kind === "delegate") return { label: "任务派发", tone: "info" };
+  if (msg.kind === "contract") return { label: "接口变更", tone: "warn" };
+  if (msg.kind === "ask") return { label: "发起提问", tone: "info" };
+  if (msg.stance === "disagree") return { label: "提出异议", tone: "warn" };
+  if (msg.stance === "agree") return { label: "表示赞同", tone: "ok" };
+  if (msg.stance === "proposal") return { label: "方案建议", tone: "info" };
+  return { label: "讨论回复", tone: "normal" };
+}
+
+/** Flatten all threads into a single chronological work-progress group chat stream. */
+export function buildWorkGroupStream(
+  threads: readonly {
+    readonly threadId: string;
+    readonly topic: string;
+    readonly messages: readonly {
+      readonly msgId: number;
+      readonly senderId: string;
+      readonly recipientId?: string | null;
+      readonly kind: string;
+      readonly stance?: string | null;
+      readonly content: string;
+      readonly createdAt?: string;
+    }[];
+  }[],
+): GroupChatBubble[] {
+  const out: GroupChatBubble[] = [];
+  for (const th of threads) {
+    for (const m of th.messages) {
+      const badge = classifyMessageBadge(m);
+      out.push({
+        msgId: m.msgId,
+        threadId: th.threadId,
+        topic: th.topic,
+        senderId: m.senderId,
+        recipientId: m.recipientId ?? null,
+        kind: m.kind,
+        stance: m.stance ?? null,
+        content: cleanDiscussionContent(m.content),
+        actionTag: badge.label,
+        tone: badge.tone,
+        createdAt: m.createdAt,
+      });
+    }
+  }
+  out.sort((a, b) => a.msgId - b.msgId);
+  return out;
+}
+
 export function formatDecisionTitle(title: string): string {
   if (title === "Approve Architecture & Dynamic Module Plan") return "确认架构与模块拆分方案";
   return title;
@@ -192,6 +273,15 @@ export function summarizeRunSnapshot(snap: RunSnapshot): string {
     `- **目标**：${run.goal}`,
     `- **当前进展**：**${statusLabel}** · 集成分支 \`${run.integrationBranch}\`（已验收合入 **${verifiedRevs.length}** 个版本${latestVerified ? `，最新 \`v${latestVerified.revId}\`` : ""}）`,
   ];
+
+  if (run.totalTokens > 0 || run.totalCostUsd > 0) {
+    const u = snap.usageStats;
+    const hitPct = u && u.inputTokens > 0 ? ` · KV 缓存命中 ${Math.round(u.cacheHitRate * 100)}%` : "";
+    const budget = u ? ` / 上限 $${u.budgetLimitUsd.toFixed(2)}` : "";
+    lines.push(
+      `- **用量与预算**：${run.totalTokens.toLocaleString()} tokens${hitPct} · 估算费用 $${run.totalCostUsd.toFixed(3)}${budget}`,
+    );
+  }
 
   if (snap.verification) {
     if (snap.verification.configured && snap.verification.command) {

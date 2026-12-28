@@ -191,9 +191,11 @@ export class LiveRoomServer {
           if (action === "interject") {
             const body = await readJsonBody(req);
             const rawTid = String(body.threadId ?? body.thread_id ?? "").trim();
+            const rawTarget = String(body.targetAgentId ?? body.target_agent ?? "").trim();
             const snapshot = await this.orchestrator.interjectHuman({
               runId,
               threadId: rawTid || null,
+              targetAgentId: rawTarget || null,
               content: String(body.content ?? ""),
               autoDrain: Boolean(body.autoDrain),
             });
@@ -215,6 +217,47 @@ export class LiveRoomServer {
             return;
           }
           sendCorsJson(req, res, 200, { ok: true, snapshot: await this.orchestrator.stopRun(runId) });
+          return;
+        }
+        const agentActionMatch = /^\/api\/runs\/([^/]+)\/agents\/([^/]+)\/(pause|resume|interrupt|wake|loadout)$/.exec(
+          pathname,
+        );
+        if (agentActionMatch) {
+          const runId = decodeURIComponent(agentActionMatch[1]!);
+          const agentId = decodeURIComponent(agentActionMatch[2]!);
+          const act = agentActionMatch[3]!;
+          if (act === "loadout") {
+            const body = await readJsonBody(req);
+            const loadout =
+              typeof body.loadout === "object" && body.loadout !== null
+                ? (body.loadout as Record<string, unknown>)
+                : body;
+            const snapshot = this.orchestrator.updateAgentLoadout(agentId, loadout, runId);
+            sendCorsJson(req, res, 200, { ok: true, agentId, snapshot });
+            return;
+          }
+          if (act === "pause") {
+            sendCorsJson(req, res, 200, {
+              ok: true,
+              agentId,
+              snapshot: await this.orchestrator.pauseAgent(agentId, runId),
+            });
+            return;
+          }
+          if (act === "interrupt") {
+            sendCorsJson(req, res, 200, {
+              ok: true,
+              agentId,
+              snapshot: await this.orchestrator.interruptAgent(agentId, runId),
+            });
+            return;
+          }
+          const snapshot = await this.orchestrator.resumeAgent(agentId, runId, false);
+          const session = this.orchestrator.getSession(runId);
+          if (snapshot.run.status === "running" && !session.closed) {
+            void this.orchestrator.drainWithQaGate(session).catch(() => {});
+          }
+          sendCorsJson(req, res, 200, { ok: true, agentId, snapshot });
           return;
         }
         const decisionMatch = /^\/api\/runs\/([^/]+)\/decisions\/([^/]+)$/.exec(pathname);

@@ -7,7 +7,9 @@ import type { AdapterRouter, HarnessAdapter } from "../adapters/index.js";
 import type { CollaborationBus } from "../bus/index.js";
 import {
   RecordNotFoundError,
+  RoleLoadoutSchema,
   TeamProfileSchema,
+  resolveLoadoutForAgent,
   shortId,
   type AgentRecord,
   type EventRecord,
@@ -18,6 +20,7 @@ import {
   type NormalizedEvent,
   type RecoveryReport,
   type RevisionRecord,
+  type RoleLoadoutConfig,
   type RunRecord,
   type TeamProfile,
   type ThreadRecord,
@@ -59,6 +62,25 @@ export interface AgentActivityEntry {
   readonly updatedAt: string;
 }
 
+export interface AgentInspectInfo {
+  readonly slotId: string;
+  readonly reasoningEffort: string | null;
+  readonly nativeSessionId: string | null;
+  readonly equippedSkills: readonly string[];
+  readonly equippedMcps: readonly string[];
+  readonly enabledPlugins: readonly string[];
+  readonly customInstructions: string;
+  readonly recentActions: readonly AgentActivityEntry[];
+}
+
+export interface RunUsageStats {
+  readonly inputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheHitRate: number;
+  readonly budgetLimitUsd: number;
+}
+
 export interface RunSnapshot {
   readonly run: RunRecord;
   readonly modules: readonly ModuleRecord[];
@@ -71,6 +93,8 @@ export interface RunSnapshot {
   readonly timelineMarkdown: string;
   readonly verification?: VerificationInfo;
   readonly agentActivity?: Readonly<Record<string, AgentActivityEntry>>;
+  readonly agentInspect?: Readonly<Record<string, AgentInspectInfo>>;
+  readonly usageStats?: RunUsageStats;
 }
 
 export interface LiveUpdateEvent {
@@ -103,6 +127,8 @@ export interface RunSession {
   mcpBridge?: McpHttpBridge;
   verificationInfo: VerificationInfo;
   readonly agentActivity: Map<string, AgentActivityEntry>;
+  readonly agentLogs: Map<string, AgentActivityEntry[]>;
+  readonly usageTotals: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   closed: boolean;
 }
 
@@ -127,12 +153,20 @@ const LIVE_TOOL_LABELS: Readonly<Record<string, string>> = {
 };
 
 function describeLiveActivity(event: NormalizedEvent): string | null {
+  if (event.kind === "file_edit") {
+    const clean = event.summary.replace(/^Modified\s+/i, "修改文件 ").trim();
+    return clean ? clean.slice(0, 90) : "修改代码文件";
+  }
+  if (event.kind === "command") {
+    const firstLine = event.summary.split(/\r?\n/)[0]?.trim() ?? "";
+    return firstLine ? `执行命令：${firstLine.slice(0, 72)}` : "正在执行终端命令";
+  }
   if (event.kind === "tool_call") {
     const rawTool = String(event.data.tool ?? event.summary.replace(/^tool_call:\s*/i, "")).trim();
     const shortTool = rawTool.replace(/^mcp__.+?__/, "");
     return LIVE_TOOL_LABELS[shortTool] ?? (shortTool ? `调用工具 ${shortTool}` : null);
   }
-  if (event.kind === "error") return "遇到执行异常，正在处理";
+  if (event.kind === "error") return `遇到异常：${event.summary.slice(0, 72)}`;
   if (event.kind === "done") return "已完成本轮动作";
   return null;
 }
@@ -201,6 +235,27 @@ export class TeamOrchestrator {
     return snapshot;
   }
 
+  private recordAgentActivity(runId: string, agentId: string, event: NormalizedEvent): void {
+    const session = this.sessions.get(runId);
+    if (!session) return;
+    if (event.kind === "usage") {
+      const inTok = Number(event.data.input_tokens ?? 0);
+      const cachedTok = Number(event.data.cached_input_tokens ?? 0);
+      const outTok = Number(event.data.output_tokens ?? 0);
+      if (Number.isFinite(inTok) && inTok > 0) session.usageTotals.inputTokens += inTok;
+      if (Number.isFinite(cachedTok) && cachedTok > 0) session.usageTotals.cachedInputTokens += cachedTok;
+      if (Number.isFinite(outTok) && outTok > 0) session.usageTotals.outputTokens += outTok;
+    }
+    const text = describeLiveActivity(event);
+    if (!text) return;
+    const entry: AgentActivityEntry = { summary: text, updatedAt: new Date().toISOString() };
+    session.agentActivity.set(agentId, entry);
+    const trail = session.agentLogs.get(agentId) ?? [];
+    trail.unshift(entry);
+    if (trail.length > 15) trail.length = 15;
+    session.agentLogs.set(agentId, trail);
+  }
+
   async startRun(options: StartRunOptions): Promise<RunSnapshot> {
     const repoRoot = path.resolve(options.repoRoot);
     const runner = new GitRunner();
@@ -258,13 +313,7 @@ export class TeamOrchestrator {
           this.emitSnapshot(runId);
         },
         onLiveEvent: (agentId, event) => {
-          const text = describeLiveActivity(event);
-          if (text) {
-            this.sessions.get(runId)?.agentActivity.set(agentId, {
-              summary: text,
-              updatedAt: new Date().toISOString(),
-            });
-          }
+          this.recordAgentActivity(runId, agentId, event);
           this.emitUpdate({ type: "agent_event", runId, agentId, event });
         },
       });
@@ -315,14 +364,36 @@ export class TeamOrchestrator {
       !busVerifyStr.includes("process.exit(0)")
         ? { configured: true, command: busVerifyStr, detectedFrom: "architect_plan" }
         : session.verificationInfo;
+    const agents = store.listAgents(session.runId);
     const agentActivity: Record<string, AgentActivityEntry> = {};
     for (const [aid, act] of session.agentActivity.entries()) {
       agentActivity[aid] = act;
     }
+    const agentInspect: Record<string, AgentInspectInfo> = {};
+    for (const ag of agents) {
+      const { loadout } = resolveLoadoutForAgent(session.profile, ag.agentId, ag.role, ag.moduleId);
+      const effortKey = ag.role === "developer" ? "dev" : ag.role;
+      agentInspect[ag.agentId] = {
+        slotId: ag.slotId,
+        reasoningEffort:
+          session.profile.models.role_reasoning_effort[ag.role] ??
+          session.profile.models.role_reasoning_effort[effortKey] ??
+          null,
+        nativeSessionId: ag.nativeSessionId,
+        equippedSkills: [...loadout.skills],
+        equippedMcps: [...loadout.mcp_servers],
+        enabledPlugins: [...loadout.enabled_plugins],
+        customInstructions: loadout.custom_instructions,
+        recentActions: [...(session.agentLogs.get(ag.agentId) ?? [])],
+      };
+    }
+    const { inputTokens, cachedInputTokens, outputTokens } = session.usageTotals;
+    const cacheHitRate =
+      inputTokens > 0 ? Math.min(1, Number((cachedInputTokens / inputTokens).toFixed(4))) : 0;
     return {
       run: store.getRun(session.runId),
       modules: store.listModules(session.runId),
-      agents: store.listAgents(session.runId),
+      agents,
       tickets: store.listTickets(session.runId),
       threads,
       openDecisions: store.listOpenDecisions(session.runId),
@@ -331,6 +402,14 @@ export class TeamOrchestrator {
       timelineMarkdown: renderWhiteboxTimelineMarkdown(store, session.runId),
       verification,
       agentActivity,
+      agentInspect,
+      usageStats: {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        cacheHitRate,
+        budgetLimitUsd: session.profile.policy.budget_limit_usd,
+      },
     };
   }
 
@@ -369,17 +448,89 @@ export class TeamOrchestrator {
   async interjectHuman(input: {
     runId?: string;
     threadId?: string | null;
+    targetAgentId?: string | null;
     content: string;
     autoDrain?: boolean;
   }): Promise<RunSnapshot> {
     const session = this.getSession(input.runId);
-    await session.bus.interjectHuman(input.threadId, input.content);
-    for (const ag of session.store.listAgents(session.runId)) {
+    const target = typeof input.targetAgentId === "string" ? input.targetAgentId.trim() : "";
+    await session.bus.interjectHuman(input.threadId, input.content, target || null);
+    if (target) {
+      const ag = session.store.getAgent(target);
       if (ag.state === "Working") {
-        await session.router.steerTurn(session.runId, ag.agentId, input.content).catch(() => false);
+        await session.router.steerTurn(session.runId, target, input.content).catch(() => false);
+      }
+    } else {
+      for (const ag of session.store.listAgents(session.runId)) {
+        if (ag.state === "Working") {
+          await session.router.steerTurn(session.runId, ag.agentId, input.content).catch(() => false);
+        }
       }
     }
     if (input.autoDrain) await this.drainWithQaGate(session);
+    return this.emitSnapshot(session.runId);
+  }
+
+  /** Pause a single agent independently without interrupting sibling agents. */
+  async pauseAgent(agentId: string, runId?: string): Promise<RunSnapshot> {
+    const session = this.getSession(runId);
+    session.store.getAgent(agentId);
+    await session.scheduler.cancelAgentTurn(agentId);
+    session.bus.transitionAgent(agentId, "Paused", { actor: "human" });
+    return this.emitSnapshot(session.runId);
+  }
+
+  /** Resume a paused/blocked/errored agent and enqueue it to continue work. */
+  async resumeAgent(agentId: string, runId?: string, autoDrain = false): Promise<RunSnapshot> {
+    const session = this.getSession(runId);
+    const ag = session.store.getAgent(agentId);
+    if (ag.state === "Paused" || ag.state === "Error" || ag.state === "Blocked_Human") {
+      session.bus.transitionAgent(agentId, "Idle", { actor: "human" });
+    }
+    session.scheduler.enqueueWake(agentId, "human_resumed");
+    if (autoDrain) await this.drainWithQaGate(session);
+    return this.emitSnapshot(session.runId);
+  }
+
+  /** Interrupt a single agent's current turn (native Codex `turn/interrupt` / DSH cancel) and leave it Idle. */
+  async interruptAgent(agentId: string, runId?: string): Promise<RunSnapshot> {
+    const session = this.getSession(runId);
+    const ag = session.store.getAgent(agentId);
+    await session.scheduler.cancelAgentTurn(agentId);
+    if (ag.state === "Working") {
+      session.bus.transitionAgent(agentId, "Idle", { actor: "human" });
+    }
+    return this.emitSnapshot(session.runId);
+  }
+
+  /** Manually wake a single Idle/Error/Paused agent. */
+  async wakeAgent(agentId: string, runId?: string, autoDrain = false): Promise<RunSnapshot> {
+    return this.resumeAgent(agentId, runId, autoDrain);
+  }
+
+  /** Independently update a specific agent's Skills / MCP / Plugins / instructions live and persist to config. */
+  updateAgentLoadout(
+    agentId: string,
+    loadoutInput: Partial<RoleLoadoutConfig>,
+    runId?: string,
+  ): RunSnapshot {
+    const session = this.getSession(runId);
+    const ag = session.store.getAgent(agentId);
+    const current = resolveLoadoutForAgent(session.profile, ag.agentId, ag.role, ag.moduleId).loadout;
+    const next = RoleLoadoutSchema.parse({ ...current, ...loadoutInput });
+    session.profile.role_loadouts[ag.agentId] = next;
+    this.configStore.applyPatch(
+      { role_loadouts: { ...this.configStore.loadProfile(session.repoRoot).role_loadouts, [ag.agentId]: next } },
+      { scope: "project", repoRoot: session.repoRoot },
+    );
+    session.store.recordEvent(session.runId, "AgentLoadoutUpdated", "human", {
+      agentId: ag.agentId,
+      payload: {
+        mcp_servers: next.mcp_servers,
+        skills: next.skills,
+        enabled_plugins: next.enabled_plugins,
+      },
+    });
     return this.emitSnapshot(session.runId);
   }
 
@@ -489,13 +640,7 @@ export class TeamOrchestrator {
           this.emitSnapshot(activeRun.runId);
         },
         onLiveEvent: (agentId, event) => {
-          const text = describeLiveActivity(event);
-          if (text) {
-            this.sessions.get(activeRun.runId)?.agentActivity.set(agentId, {
-              summary: text,
-              updatedAt: new Date().toISOString(),
-            });
-          }
+          this.recordAgentActivity(activeRun.runId, agentId, event);
           this.emitUpdate({ type: "agent_event", runId: activeRun.runId, agentId, event });
         },
       });
@@ -526,6 +671,8 @@ export class TeamOrchestrator {
     const session = this.getSession(runId);
     if (session.closed) return;
     session.closed = true;
+    await session.scheduler.cancelAllActiveTurns().catch(() => {});
+    session.tokens.revokeAllForRun(session.runId);
     await session.router.dispose();
     if (session.mcpBridge) await session.mcpBridge.stop();
     session.db.close();

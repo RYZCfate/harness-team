@@ -114,7 +114,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.1.0" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.2.0" },
       }) as unknown as Record<string, unknown>;
     }
 
@@ -417,6 +417,28 @@ export class CodexPluginMcpServer {
         case "ai_team_control": {
           const { action, snapshot } = await this.tools.controlRun(args);
           return { text: summarizeRunSnapshot(snapshot), structured: { ok: true, action, snapshot } };
+        }
+
+        case "ai_team_agent_control": {
+          const action = String(args.action ?? "").trim();
+          if (action === "update_loadout") {
+            const { agent_id, snapshot } = this.tools.updateAgentLoadout(args);
+            return {
+              text: `已更新成员 \`${agent_id}\` 的独立装备（Skills / MCP / 插件），下轮立即生效。`,
+              structured: { ok: true, agent_id, action, snapshot },
+            };
+          }
+          const { agent_id, snapshot } = await this.tools.controlAgent(args);
+          const actionLabels: Record<string, string> = {
+            pause: "已暂停",
+            resume: "已恢复",
+            interrupt: "已打断本轮执行",
+            wake: "已唤醒",
+          };
+          return {
+            text: `成员 \`${agent_id}\` ${actionLabels[action] ?? action}。\n\n${summarizeRunSnapshot(snapshot)}`,
+            structured: { ok: true, agent_id, action, snapshot },
+          };
         }
 
         case "ai_team_deliver": {

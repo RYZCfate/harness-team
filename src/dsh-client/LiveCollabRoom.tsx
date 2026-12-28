@@ -22,8 +22,10 @@ export interface LiveCollabRoomProps {
 export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoomProps) {
   const room = useLiveRoom(apiBaseUrl);
   const [guidanceByDecision, setGuidanceByDecision] = useState<Record<string, string>>({});
-  const [interjectByThread, setInterjectByThread] = useState<Record<string, string>>({});
   const [teamSteer, setTeamSteer] = useState<string>("");
+  const [chatTarget, setChatTarget] = useState<string>("");
+  const [chatFilter, setChatFilter] = useState<"all" | "discuss" | "agent">("all");
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [quickRepo, setQuickRepo] = useState<string>("");
   const [quickGoal, setQuickGoal] = useState<string>("");
 
@@ -55,6 +57,7 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
         run={snapshot.run}
         revisions={snapshot.revisions}
         verification={snapshot.verification}
+        usageStats={snapshot.usageStats}
         onControl={(action, label) =>
           void room.postAction(room.runUrl(`/${action}`), {
             pendingMsg: `正在${label}...`,
@@ -96,13 +99,67 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
         }
       />
 
-      <div style={{ display: "grid", gridTemplateColumns: "240px 1fr", gap: "16px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "280px 1fr", gap: "16px" }}>
         <AgentSidebar
           agents={snapshot.agents}
+          tickets={snapshot.tickets ?? []}
           agentActivity={snapshot.agentActivity}
+          agentInspect={snapshot.agentInspect}
+          inventory={room.inventory}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={(aid) => {
+            setSelectedAgentId((prev) => (prev === aid ? null : aid));
+            if (selectedAgentId === aid && chatFilter === "agent") setChatFilter("all");
+          }}
+          onAgentAction={(agentId, action, label) =>
+            void room.postAction(
+              room.runUrl(`/agents/${encodeURIComponent(agentId)}/${action}`),
+              {
+                pendingMsg: `正在对 ${agentId} 执行${label}...`,
+                okMsg: `已${label} ${agentId}`,
+                failPrefix: `${label}失败`,
+              },
+            )
+          }
+          onAgentLoadoutChange={(agentId, loadout) =>
+            void room.postAction(
+              room.runUrl(`/agents/${encodeURIComponent(agentId)}/loadout`),
+              {
+                body: { loadout },
+                okMsg: `已更新 ${agentId} 的独立装备`,
+                failPrefix: "更新装备失败",
+              },
+            )
+          }
+          onDirectMessage={(agentId) => setChatTarget(agentId)}
           liveFeed={room.liveFeed}
         />
         <div style={{ ...colStyle("14px"), minWidth: 0 }}>
+          <DiscussionThreadList
+            threads={snapshot.threads}
+            agents={snapshot.agents}
+            selectedAgentId={selectedAgentId}
+            chatFilter={chatFilter}
+            onChatFilterChange={setChatFilter}
+            canSteer={!isTerminal}
+            chatTarget={chatTarget}
+            onChatTargetChange={setChatTarget}
+            teamSteer={teamSteer}
+            onTeamSteerChange={setTeamSteer}
+            onTeamSteerSend={() => {
+              const content = teamSteer.trim();
+              if (!content) return;
+              void room
+                .postAction(room.runUrl("/interject"), {
+                  body: chatTarget ? { targetAgentId: chatTarget, content } : { content },
+                  okMsg: chatTarget ? `已定向发送给 @${chatTarget}` : "已向全队发送您的实时指导。",
+                  failPrefix: "发送失败",
+                })
+                .then((ok) => {
+                  if (ok) setTeamSteer("");
+                });
+            }}
+          />
           <ModuleTicketCard modules={snapshot.modules ?? []} tickets={snapshot.tickets ?? []} />
           <RevisionDiffList
             run={snapshot.run}
@@ -112,40 +169,6 @@ export function LiveCollabRoom({ apiBaseUrl = DEFAULT_API_BASE }: LiveCollabRoom
             summaryDiff={room.summaryDiff}
             onToggleDiff={(revId) => void room.toggleDiff(revId)}
             onToggleSummaryDiff={() => void room.toggleSummaryDiff()}
-          />
-          <DiscussionThreadList
-            threads={snapshot.threads}
-            canSteer={!isTerminal}
-            teamSteer={teamSteer}
-            onTeamSteerChange={setTeamSteer}
-            onTeamSteerSend={() => {
-              const content = teamSteer.trim();
-              if (!content) return;
-              void room
-                .postAction(room.runUrl("/interject"), {
-                  body: { content },
-                  okMsg: "已向全队发送您的实时指导。",
-                  failPrefix: "发送失败",
-                })
-                .then((ok) => {
-                  if (ok) setTeamSteer("");
-                });
-            }}
-            interjectByThread={interjectByThread}
-            onInterjectChange={(tid, val) => setInterjectByThread((prev) => ({ ...prev, [tid]: val }))}
-            onInterjectSend={(threadId) => {
-              const content = (interjectByThread[threadId] ?? "").trim();
-              if (!content) return;
-              void room
-                .postAction(room.runUrl("/interject"), {
-                  body: { threadId, content },
-                  okMsg: "已发送您的指导意见。",
-                  failPrefix: "发送失败",
-                })
-                .then((ok) => {
-                  if (ok) setInterjectByThread((prev) => ({ ...prev, [threadId]: "" }));
-                });
-            }}
           />
         </div>
       </div>

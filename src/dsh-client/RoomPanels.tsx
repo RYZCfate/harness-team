@@ -7,33 +7,27 @@ import {
   ROLE_LABELS,
   RUN_STATUS_LABELS,
   TICKET_STATE_LABELS,
-  cleanDiscussionContent,
+  buildWorkGroupStream,
   computeStageIndex,
   countVerifiedRevisions,
   formatDecisionOption,
   formatDecisionTitle,
   isBaselineRevision,
-  isKeyDiscussionMessage,
 } from "../runtime/presentation.js";
 import { boxStyle, btnStyle, cardStyle, colStyle, inputStyle, textareaStyle } from "./styles.js";
 import {
   formatAgentDisplay,
+  type AgentInspectView,
   type AgentView,
   type DecisionView,
   type DeliverySummaryView,
+  type HostInventoryView,
   type ModuleView,
   type RevisionView,
   type SnapshotView,
   type ThreadView,
   type TicketView,
 } from "./useLiveRoom.js";
-
-const STANCE_LABEL: Record<string, string> = {
-  proposal: "提议",
-  agree: "赞成",
-  disagree: "异议",
-  neutral: "说明",
-};
 
 const STAGE_NAMES = ["1. 方案设计", "2. 并行开发", "3. 隐藏验收与 QA", "4. 审查与交付"];
 
@@ -150,14 +144,18 @@ export function RunHeaderBar(props: {
   run: SnapshotView["run"];
   revisions: RevisionView[];
   verification?: SnapshotView["verification"];
+  usageStats?: SnapshotView["usageStats"];
   onControl: (action: "pause" | "resume" | "stop", label: string) => void;
   onDeliver: () => void;
   onReset: () => void;
 }) {
   const [confirming, setConfirming] = useState<"stop" | "deliver" | null>(null);
-  const { run, revisions, verification } = props;
+  const { run, revisions, verification, usageStats } = props;
   const isTerminal = run.status === "delivered" || run.status === "stopped" || run.status === "failed";
   const verifiedCount = countVerifiedRevisions(revisions);
+  const hitPct =
+    usageStats && usageStats.inputTokens > 0 ? Math.round(usageStats.cacheHitRate * 100) : null;
+  const budgetNote = usageStats ? ` / $${usageStats.budgetLimitUsd.toFixed(0)}` : "";
   return (
     <div style={{ ...boxStyle, borderRadius: "12px", padding: "14px 16px", ...colStyle("10px") }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
@@ -167,7 +165,8 @@ export function RunHeaderBar(props: {
           </strong>
           <div style={{ fontSize: "12px", opacity: 0.78, marginTop: "4px" }}>
             {RUN_STATUS_LABELS[run.status] ?? run.status} · 已验收合入 {verifiedCount} 版 · 已消耗 {run.totalTokens.toLocaleString()} tokens
-            {run.totalCostUsd > 0 ? ` ($${run.totalCostUsd.toFixed(3)})` : ""}
+            {hitPct !== null ? ` · KV 缓存 ${hitPct}%` : ""}
+            {run.totalCostUsd > 0 ? ` ($${run.totalCostUsd.toFixed(3)}${budgetNote})` : ""}
           </div>
           {verification ? (
             <div style={{ fontSize: "11.5px", marginTop: "4px", color: verification.configured ? "#15803d" : "#b45309" }}>
@@ -300,27 +299,68 @@ export function ModuleTicketCard({ modules, tickets }: { modules: ModuleView[]; 
   );
 }
 
-export function AgentSidebar({
-  agents,
-  agentActivity,
-  liveFeed,
-}: {
+export function AgentSidebar(props: {
   agents: AgentView[];
+  tickets: TicketView[];
   agentActivity?: SnapshotView["agentActivity"];
+  agentInspect?: Record<string, AgentInspectView>;
+  inventory?: HostInventoryView;
+  selectedAgentId: string | null;
+  onSelectAgent: (agentId: string) => void;
+  onAgentAction: (
+    agentId: string,
+    action: "pause" | "resume" | "interrupt" | "wake",
+    label: string,
+  ) => void;
+  onAgentLoadoutChange: (
+    agentId: string,
+    loadout: { mcp_servers: string[]; skills: string[]; enabled_plugins: string[] },
+  ) => void;
+  onDirectMessage: (agentId: string) => void;
   liveFeed: string[];
 }) {
+  const { agents, tickets, agentActivity, agentInspect, inventory, selectedAgentId } = props;
+  const invMcps = inventory?.mcpServers ?? [];
+  const invSkills = inventory?.skills ?? [];
+
   return (
     <div style={colStyle("10px")}>
-      <strong style={{ fontSize: "14px" }}>团队成员与实时动态</strong>
+      <strong style={{ fontSize: "14px" }}>团队成员 · 点击独立操控 ({agents.length})</strong>
       {agents.map((ag) => {
         const act = agentActivity?.[ag.agentId];
+        const insp = agentInspect?.[ag.agentId];
+        const isSel = selectedAgentId === ag.agentId;
+        const agTickets = tickets.filter((t) => t.assigneeAgentId === ag.agentId);
+        const toggleItem = (field: "mcp_servers" | "skills", val: string, alt?: string) => {
+          const cur = {
+            mcp_servers: [...(insp?.equippedMcps ?? [])],
+            skills: [...(insp?.equippedSkills ?? [])],
+            enabled_plugins: [...(insp?.enabledPlugins ?? [])],
+          };
+          const exists = cur[field].includes(val) || (alt ? cur[field].includes(alt) : false);
+          cur[field] = exists ? cur[field].filter((x) => x !== val && x !== alt) : [...cur[field], val];
+          props.onAgentLoadoutChange(ag.agentId, cur);
+        };
+
         return (
-          <div key={ag.agentId} style={{ ...boxStyle, fontSize: "12px" }}>
-            <div style={{ fontWeight: 600 }}>
-              {ROLE_LABELS[ag.role] ?? ag.role}
-              {ag.moduleId ? ` · ${ag.moduleId}` : ""}{" "}
-              <span style={{ opacity: 0.65, fontWeight: 400 }}>
-                ({AGENT_STATE_LABELS[ag.state] ?? ag.state})
+          <div
+            key={ag.agentId}
+            onClick={() => props.onSelectAgent(ag.agentId)}
+            style={{
+              ...boxStyle,
+              fontSize: "12px",
+              cursor: "pointer",
+              borderColor: isSel ? "rgba(13,148,136,0.75)" : undefined,
+              background: isSel ? "rgba(13,148,136,0.06)" : undefined,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+              <strong style={{ fontWeight: 600 }}>
+                {ROLE_LABELS[ag.role] ?? ag.role}
+                {ag.moduleId ? ` · ${ag.moduleId}` : ""}
+              </strong>
+              <span style={{ opacity: 0.72, fontSize: "11px" }}>
+                {AGENT_STATE_LABELS[ag.state] ?? ag.state}
               </span>
             </div>
             {act?.summary ? (
@@ -333,12 +373,108 @@ export function AgentSidebar({
                 负责目录：{ag.writeScope.join("、")}
               </div>
             ) : null}
+
+            {isSel ? (
+              <div
+                onClick={(e: { stopPropagation(): void }) => e.stopPropagation()}
+                style={{
+                  marginTop: "8px",
+                  paddingTop: "8px",
+                  borderTop: "1px dashed rgba(128,128,128,0.3)",
+                  ...colStyle("7px"),
+                }}
+              >
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  {ag.state === "Paused" || ag.state === "Error" || ag.state === "Blocked_Human" ? (
+                    <button type="button" onClick={() => props.onAgentAction(ag.agentId, "resume", "恢复")} style={btnStyle("primary", { padding: "3px 8px", fontSize: "11px" })}>
+                      恢复
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => props.onAgentAction(ag.agentId, "pause", "暂停")} style={btnStyle("warn", { padding: "3px 8px", fontSize: "11px" })}>
+                      暂停
+                    </button>
+                  )}
+                  {ag.state === "Working" ? (
+                    <button type="button" onClick={() => props.onAgentAction(ag.agentId, "interrupt", "打断本轮")} style={btnStyle("danger", { padding: "3px 8px", fontSize: "11px" })}>
+                      打断本轮
+                    </button>
+                  ) : null}
+                  {ag.state === "Idle" ? (
+                    <button type="button" onClick={() => props.onAgentAction(ag.agentId, "wake", "唤醒")} style={btnStyle("ghost", { padding: "3px 8px", fontSize: "11px" })}>
+                      唤醒
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => props.onDirectMessage(ag.agentId)} style={btnStyle("info", { padding: "3px 8px", fontSize: "11px" })}>
+                    @单独发话
+                  </button>
+                </div>
+
+                <div style={{ fontSize: "11px", opacity: 0.72, wordBreak: "break-all" }}>
+                  模型：{insp?.slotId ?? "-"}
+                  {insp?.nativeSessionId ? ` · 原生会话 ${insp.nativeSessionId.slice(0, 12)}` : ""}
+                </div>
+
+                {agTickets.length > 0 ? (
+                  <div style={{ fontSize: "11px" }}>
+                    <div style={{ fontWeight: 600, opacity: 0.75 }}>当前工单</div>
+                    {agTickets.map((t) => (
+                      <div key={t.ticketId} style={{ opacity: 0.85 }}>
+                        • {t.title}（{TICKET_STATE_LABELS[t.state] ?? t.state}）
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                {invMcps.length > 0 || invSkills.length > 0 ? (
+                  <div style={colStyle("4px")}>
+                    <div style={{ fontSize: "11px", fontWeight: 600, opacity: 0.75 }}>独立装备（点击即时生效）</div>
+                    <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                      {invMcps.map((m) => {
+                        const on = (insp?.equippedMcps ?? []).includes(m.serverId);
+                        return (
+                          <button
+                            key={m.serverId}
+                            type="button"
+                            onClick={() => toggleItem("mcp_servers", m.serverId)}
+                            style={btnStyle(on ? "info" : "ghost", { padding: "2px 7px", fontSize: "11px", borderRadius: "999px" })}
+                          >
+                            {on ? "✓ " : ""}MCP:{m.serverId}
+                          </button>
+                        );
+                      })}
+                      {invSkills.map((s) => {
+                        const on = (insp?.equippedSkills ?? []).includes(s.path) || (insp?.equippedSkills ?? []).includes(s.name);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => toggleItem("skills", s.path, s.name)}
+                            style={btnStyle(on ? "info" : "ghost", { padding: "2px 7px", fontSize: "11px", borderRadius: "999px" })}
+                          >
+                            {on ? "✓ " : ""}{s.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {(insp?.recentActions?.length ?? 0) > 0 ? (
+                  <div style={{ fontSize: "11px", maxHeight: "120px", overflowY: "auto" }}>
+                    <div style={{ fontWeight: 600, opacity: 0.75, marginBottom: "2px" }}>近期轨迹</div>
+                    {insp!.recentActions.map((a, i) => (
+                      <div key={i} style={{ opacity: 0.78, marginBottom: "2px" }}>• {a.summary}</div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         );
       })}
-      {liveFeed.length > 0 ? (
-        <div style={{ ...boxStyle, fontSize: "11px", maxHeight: "180px", overflowY: "auto" }}>
-          {liveFeed.map((line, i) => (
+      {props.liveFeed.length > 0 ? (
+        <div style={{ ...boxStyle, fontSize: "11px", maxHeight: "150px", overflowY: "auto" }}>
+          {props.liveFeed.map((line, i) => (
             <div key={i} style={{ marginBottom: "3px" }}>{line}</div>
           ))}
         </div>
@@ -443,109 +579,159 @@ export function RevisionDiffList(props: {
 
 export function DiscussionThreadList(props: {
   threads: ThreadView[];
+  agents: AgentView[];
+  selectedAgentId: string | null;
+  chatFilter: "all" | "discuss" | "agent";
+  onChatFilterChange: (f: "all" | "discuss" | "agent") => void;
   canSteer?: boolean;
+  chatTarget: string;
+  onChatTargetChange: (target: string) => void;
   teamSteer?: string;
   onTeamSteerChange?: (val: string) => void;
   onTeamSteerSend?: () => void;
-  interjectByThread: Record<string, string>;
-  onInterjectChange: (threadId: string, val: string) => void;
-  onInterjectSend: (threadId: string) => void;
 }) {
+  const allBubbles = buildWorkGroupStream(props.threads);
+  const filtered = allBubbles.filter((b) => {
+    if (props.chatFilter === "discuss") {
+      return (
+        b.kind === "bug" ||
+        b.kind === "ask" ||
+        b.kind === "reply" ||
+        b.kind === "contract" ||
+        b.kind === "human_interject" ||
+        b.stance === "disagree"
+      );
+    }
+    if (props.chatFilter === "agent" && props.selectedAgentId) {
+      return b.senderId === props.selectedAgentId || b.recipientId === props.selectedAgentId;
+    }
+    return true;
+  });
+
+  const toneStyle = (tone: string) => {
+    if (tone === "ok") return { borderLeft: "3px solid #16a34a", background: "rgba(22,163,74,0.08)" };
+    if (tone === "warn") return { borderLeft: "3px solid #d97706", background: "rgba(217,119,6,0.09)" };
+    if (tone === "human") return { borderLeft: "3px solid #2563eb", background: "rgba(37,99,235,0.10)" };
+    if (tone === "info") return { borderLeft: "3px solid #0d9488", background: "rgba(13,148,136,0.08)" };
+    return { background: "rgba(128,128,128,0.06)" };
+  };
+
   return (
-    <>
-      <strong style={{ fontSize: "14px" }}>团队讨论与实时插话 ({props.threads.length})</strong>
-      {props.canSteer && props.onTeamSteerChange && props.onTeamSteerSend ? (
-        <div style={{ display: "flex", gap: "8px" }}>
-          <input
-            type="text"
-            placeholder="向正在工作的团队随时发送临时要求或纠正方向（按 Enter 发送）..."
-            value={props.teamSteer ?? ""}
-            onChange={(e: { target: { value: string } }) => props.onTeamSteerChange?.(e.target.value)}
-            onKeyDown={(e: { key: string; preventDefault(): void }) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                props.onTeamSteerSend?.();
-              }
-            }}
-            style={{ ...inputStyle, flex: 1, height: "auto", padding: "6px 10px" }}
-          />
-          <button type="button" onClick={props.onTeamSteerSend} style={btnStyle("primary", { padding: "6px 14px", fontWeight: 500 })}>
-            发送给全队
+    <div style={{ ...boxStyle, padding: "12px 14px", ...colStyle("10px") }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+        <strong style={{ fontSize: "14px" }}>💬 团队工作进度对话群 ({allBubbles.length})</strong>
+        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={() => props.onChatFilterChange("all")}
+            style={btnStyle(props.chatFilter === "all" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+          >
+            全部动态
           </button>
+          <button
+            type="button"
+            onClick={() => props.onChatFilterChange("discuss")}
+            style={btnStyle(props.chatFilter === "discuss" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+          >
+            讨论与 Bug
+          </button>
+          {props.selectedAgentId ? (
+            <button
+              type="button"
+              onClick={() => props.onChatFilterChange("agent")}
+              style={btnStyle(props.chatFilter === "agent" ? "primary" : "ghost", { padding: "3px 9px", fontSize: "11px" })}
+            >
+              仅看 {formatAgentDisplay(props.selectedAgentId)}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div style={{ fontSize: "12.5px", opacity: 0.7 }}>
+          暂无符合筛选的工作群消息；成员提交方案、交付提审、审查点评、提报 Bug 与来回讨论都会按时间顺序完整呈现在这里。
+        </div>
+      ) : (
+        <div style={{ ...colStyle("8px"), maxHeight: "420px", overflowY: "auto", paddingRight: "4px" }}>
+          {filtered.slice(-60).map((b) => {
+            const toLabel = b.recipientId
+              ? b.recipientId === "human"
+                ? "工作群"
+                : formatAgentDisplay(b.recipientId)
+              : "全队";
+            return (
+              <div
+                key={b.msgId}
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "8px",
+                  fontSize: "13px",
+                  ...toneStyle(b.tone),
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px", opacity: 0.8, marginBottom: "3px" }}>
+                  <strong>{formatAgentDisplay(b.senderId)}</strong>
+                  <span>→ {toLabel}</span>
+                  <span style={{ padding: "1px 6px", borderRadius: "999px", background: "rgba(128,128,128,0.16)", fontWeight: 600 }}>
+                    {b.actionTag}
+                  </span>
+                  {b.topic && b.topic !== "团队工作进度群" ? (
+                    <span style={{ marginLeft: "auto", opacity: 0.7 }}>{b.topic.slice(0, 36)}</span>
+                  ) : null}
+                </div>
+                <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{b.content}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {props.canSteer && props.onTeamSteerChange && props.onTeamSteerSend ? (
+        <div style={colStyle("6px")}>
+          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center", fontSize: "11px" }}>
+            <span style={{ opacity: 0.7 }}>发给：</span>
+            <button
+              type="button"
+              onClick={() => props.onChatTargetChange("")}
+              style={btnStyle(!props.chatTarget ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+            >
+              @全队
+            </button>
+            {props.agents.map((ag) => (
+              <button
+                key={ag.agentId}
+                type="button"
+                onClick={() => props.onChatTargetChange(ag.agentId)}
+                style={btnStyle(props.chatTarget === ag.agentId ? "info" : "ghost", { padding: "2px 8px", fontSize: "11px", borderRadius: "999px" })}
+              >
+                @{formatAgentDisplay(ag.agentId)}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <input
+              type="text"
+              placeholder={
+                props.chatTarget
+                  ? `单独给 @${formatAgentDisplay(props.chatTarget)} 发指令（不打扰其他成员，按 Enter 发送）...`
+                  : "在工作群向全队发送要求或纠正方向（按 Enter 发送）..."
+              }
+              value={props.teamSteer ?? ""}
+              onChange={(e: { target: { value: string } }) => props.onTeamSteerChange?.(e.target.value)}
+              onKeyDown={(e: { key: string; preventDefault(): void }) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  props.onTeamSteerSend?.();
+                }
+              }}
+              style={{ ...inputStyle, flex: 1, height: "auto", padding: "6px 10px" }}
+            />
+            <button type="button" onClick={props.onTeamSteerSend} style={btnStyle("primary", { padding: "6px 14px", fontWeight: 500 })}>
+              {props.chatTarget ? `发给 @${formatAgentDisplay(props.chatTarget)}` : "发给全队"}
+            </button>
+          </div>
         </div>
       ) : null}
-      {props.threads.length === 0 ? <div style={{ fontSize: "13px", opacity: 0.7 }}>成员正在独立推进中，暂无内部讨论；你可以在上方随时向全队发话。</div> : null}
-      {props.threads.map((th) => {
-        const keyMsgs = th.messages.filter((m) => isKeyDiscussionMessage(m));
-        const routineMsgs = th.messages.filter((m) => !isKeyDiscussionMessage(m));
-        return (
-          <div key={th.threadId} style={{ ...boxStyle, padding: "12px 14px", ...colStyle("8px") }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
-              <strong>{th.topic}</strong>
-              {th.debateRound > 0 ? <span style={{ opacity: 0.65 }}>第 {th.debateRound}/{th.maxRounds} 轮</span> : null}
-            </div>
-            <div style={colStyle("6px")}>
-              {keyMsgs.map((m) => {
-                const isWarn = m.stance === "disagree" || m.kind === "bug";
-                return (
-                  <div
-                    key={m.msgId}
-                    style={{
-                      padding: "8px 10px",
-                      borderRadius: "8px",
-                      borderLeft: m.senderId === "human" ? "3px solid #2563eb" : isWarn ? "3px solid #d97706" : "3px solid #0d9488",
-                      background: m.senderId === "human" ? "rgba(37,99,235,0.10)" : isWarn ? "rgba(217,119,6,0.09)" : "rgba(13,148,136,0.08)",
-                      fontSize: "13px",
-                    }}
-                  >
-                    <div style={{ fontSize: "11px", opacity: 0.75, marginBottom: "2px" }}>
-                      <strong>{formatAgentDisplay(m.senderId)}</strong>
-                      {m.stance && STANCE_LABEL[m.stance] ? ` · ${STANCE_LABEL[m.stance]}` : ""}
-                    </div>
-                    <div style={{ whiteSpace: "pre-wrap" }}>{cleanDiscussionContent(m.content)}</div>
-                  </div>
-                );
-              })}
-              {keyMsgs.length === 0 && routineMsgs.length > 0 ? (
-                <div style={{ fontSize: "12px", opacity: 0.75 }}>
-                  最近同步（{formatAgentDisplay(routineMsgs[routineMsgs.length - 1]!.senderId)}）：
-                  {cleanDiscussionContent(routineMsgs[routineMsgs.length - 1]!.content).slice(0, 120)}
-                </div>
-              ) : null}
-              {routineMsgs.length > 0 ? (
-                <details style={{ fontSize: "12px" }}>
-                  <summary style={{ cursor: "pointer", opacity: 0.7 }}>展开其余 {routineMsgs.length} 条常规同步记录</summary>
-                  <div style={{ ...colStyle("4px"), marginTop: "6px" }}>
-                    {routineMsgs.map((m) => (
-                      <div key={m.msgId} style={{ padding: "5px 8px", borderRadius: "6px", background: "rgba(128,128,128,0.06)" }}>
-                        <strong>{formatAgentDisplay(m.senderId)}</strong>：{cleanDiscussionContent(m.content)}
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
-            </div>
-            <div style={{ display: "flex", gap: "8px" }}>
-              <input
-                type="text"
-                placeholder="直接插话指导（按 Enter 发送）..."
-                value={props.interjectByThread[th.threadId] ?? ""}
-                onChange={(e: { target: { value: string } }) => props.onInterjectChange(th.threadId, e.target.value)}
-                onKeyDown={(e: { key: string; preventDefault(): void }) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    props.onInterjectSend(th.threadId);
-                  }
-                }}
-                style={{ ...inputStyle, flex: 1, height: "auto", padding: "6px 10px" }}
-              />
-              <button type="button" onClick={() => props.onInterjectSend(th.threadId)} style={btnStyle("primary", { padding: "6px 14px", fontWeight: 400 })}>
-                发送
-              </button>
-            </div>
-          </div>
-        );
-      })}
-    </>
+    </div>
   );
 }

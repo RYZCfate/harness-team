@@ -61,6 +61,43 @@ export class TurnTokenRegistry {
     this.tokens.delete(cleaned);
   }
 
+  /**
+   * Issue a stable session-scoped token for `(runId, agentId, role)` or reuse & refresh an existing
+   * valid one so MCP `Authorization` headers stay byte-identical across turns (maximizing KV Cache).
+   */
+  issueOrReuseForAgent(input: {
+    runId: string;
+    agentId: string;
+    role: AgentRole;
+    ttlSeconds?: number;
+  }): string {
+    const ttlMs = input.ttlSeconds !== undefined ? input.ttlSeconds * 1000 : this.defaultTtlMs;
+    const now = this.clockMs();
+    for (const [tok, ident] of this.tokens.entries()) {
+      if (
+        ident.runId === input.runId &&
+        ident.agentId === input.agentId &&
+        ident.role === input.role &&
+        now < ident.expiresAtMs
+      ) {
+        this.tokens.set(tok, { ...ident, expiresAtMs: now + ttlMs });
+        return tok;
+      }
+    }
+    return this.issue(input);
+  }
+
+  revokeAllForRun(runId: string): number {
+    let removed = 0;
+    for (const [tok, ident] of this.tokens.entries()) {
+      if (ident.runId === runId) {
+        this.tokens.delete(tok);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   revokeAllForAgent(agentId: string): number {
     let removed = 0;
     for (const [tok, ident] of this.tokens.entries()) {

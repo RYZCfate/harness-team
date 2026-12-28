@@ -393,4 +393,53 @@ export class BusBase {
       directive: "SUSPEND_NOW_WRITE_HANDOFF",
     };
   }
+
+  /**
+   * Append a structured handoff/progress update into the team work-group stream.
+   * Uses `recipientId` (default `"human"`) so informational feed items NEVER pollute unrelated agents' unread inboxes.
+   */
+  postProgressFeed(input: {
+    senderId: string;
+    recipientId?: string;
+    kind: MessageKind;
+    stance?: MessageStance;
+    content: string;
+    basedOnRevId: number;
+    commitSha?: string | null;
+    relatedTicketId?: string | null;
+  }): string {
+    const existing = this.store
+      .listThreads(this.runId)
+      .find((t) => t.topic === "团队工作进度群");
+    let threadId: string;
+    if (existing) {
+      threadId = existing.threadId;
+    } else {
+      threadId = this.newId("TH");
+      this.store.createThread({
+        threadId,
+        runId: this.runId,
+        kind: "question",
+        topic: "团队工作进度群",
+        relatedTicketId: input.relatedTicketId ?? null,
+        maxRounds: this.profile.policy.max_debate_rounds,
+        actor: input.senderId,
+      });
+    }
+    const msg = this.store.appendMessage({
+      threadId,
+      runId: this.runId,
+      senderId: input.senderId,
+      recipientId: input.recipientId ?? "human",
+      kind: input.kind,
+      stance: input.stance ?? "neutral",
+      content: input.content,
+      basedOnRevId: input.basedOnRevId,
+      commitSha: input.commitSha ?? null,
+    });
+    if ((input.recipientId ?? "human") === "human") {
+      this.store.markMessagesRead(this.runId, [msg.msgId], "bus");
+    }
+    return threadId;
+  }
 }

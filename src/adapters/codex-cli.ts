@@ -117,7 +117,11 @@ export class CodexCliAdapter implements HarnessAdapter {
           if (!trimmed) continue;
           try {
             const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-            const { event, sessionId } = normalizeCodexJsonEvent(parsed, currentSessionId);
+            const { event, sessionId } = normalizeCodexJsonEvent(
+              parsed,
+              currentSessionId,
+              this.slot.model,
+            );
             if (sessionId) {
               currentSessionId = sessionId;
               this.sessionIds.set(key, sessionId);

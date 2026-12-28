@@ -88,6 +88,16 @@ export async function handleSubmitReview(
       contractEpoch,
       actor: input.callerId,
     });
+    bus.postProgressFeed({
+      senderId: input.callerId,
+      recipientId: owner.agentId,
+      kind: "review",
+      stance: "agree",
+      content: `[审查通过 ${ticket.ticketId}] ${input.comments || "代码审查已通过"}，已推入隐藏验证与合入队列。`,
+      basedOnRevId: revId,
+      commitSha: ticket.candidateSha,
+      relatedTicketId: ticket.ticketId,
+    });
     return {
       ok: true,
       code: "REVIEW_APPROVED",
@@ -242,6 +252,16 @@ export async function handleSignoffQa(
         verified_sha: integrationSha,
       },
     });
+    bus.postProgressFeed({
+      senderId: input.callerId,
+      recipientId: "human",
+      kind: "review",
+      stance: "agree",
+      content: `[QA 验收通过 v${revId}] ${input.summary}`,
+      basedOnRevId: revId,
+      commitSha: integrationSha,
+      relatedTicketId: ticket.ticketId,
+    });
     return {
       ok: true,
       code: "QA_SIGNED_OFF",
@@ -264,6 +284,16 @@ export async function handleSignoffQa(
       summary: input.summary,
       findings: input.findings ?? "",
     },
+  });
+  bus.postProgressFeed({
+    senderId: input.callerId,
+    recipientId: "human",
+    kind: "bug",
+    stance: "disagree",
+    content: `[QA 验收未通过 v${revId}] ${input.summary}${input.findings ? `\n问题详情：${input.findings}` : ""}`,
+    basedOnRevId: revId,
+    commitSha: integrationSha,
+    relatedTicketId: ticket.ticketId,
   });
   return {
     ok: true,

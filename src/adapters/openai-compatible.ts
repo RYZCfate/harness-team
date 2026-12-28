@@ -5,10 +5,12 @@ import path from "node:path";
 
 import {
   COLLABORATION_MCP_TOOL_NAMES,
+  extractUsageBreakdown,
   isLoopbackUrl,
   normalizePosixRelpath,
   redactText,
-  renderWakeupPrompt,
+  renderDynamicTurnPrompt,
+  renderStaticSystemPrompt,
   resolveSecretEnvRef,
   type AdapterCapabilities,
   type NormalizedEvent,
@@ -20,6 +22,22 @@ import type { HarnessAdapter, McpToolCaller } from "./base.js";
 import { evaluateFileChangeApproval } from "./codex-approval-guard.js";
 
 const MCP_TOOL_NAMES = new Set<string>(COLLABORATION_MCP_TOOL_NAMES);
+const MAX_READ_FILE_CHARS = 16_000;
+const OBSERVATION_MASK_KEEP_TAIL = 6;
+const OBSERVATION_MASK_THRESHOLD = 600;
+
+function maskOldToolObservations(messages: Record<string, unknown>[]): void {
+  const cutoff = messages.length - OBSERVATION_MASK_KEEP_TAIL;
+  for (let i = 2; i < cutoff; i += 1) {
+    const m = messages[i];
+    if (m && m.role === "tool" && typeof m.content === "string" && m.content.length > OBSERVATION_MASK_THRESHOLD) {
+      messages[i] = {
+        ...m,
+        content: `[earlier tool output omitted (${m.content.length} chars) to keep prompt compact & cache-friendly]`,
+      };
+    }
+  }
+}
 
 function buildToolSpecs(): Record<string, unknown>[] {
   const specs: Record<string, unknown>[] = [
@@ -27,10 +45,15 @@ function buildToolSpecs(): Record<string, unknown>[] {
       type: "function",
       function: {
         name: "read_workspace_file",
-        description: "Read a UTF-8 file relative to the assigned worktree.",
+        description:
+          "Read a UTF-8 file relative to the assigned worktree (optional 1-based start_line/end_line slice; truncated at 16KB).",
         parameters: {
           type: "object",
-          properties: { path: { type: "string" } },
+          properties: {
+            path: { type: "string" },
+            start_line: { type: "integer" },
+            end_line: { type: "integer" },
+          },
           required: ["path"],
         },
       },
@@ -118,9 +141,21 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
     }
 
     if (name === "read_workspace_file") {
-      const content = fs.readFileSync(target, "utf8");
+      const raw = fs.readFileSync(target, "utf8");
+      const startLine = Number(args.start_line);
+      const endLine = Number(args.end_line);
+      let slice = raw;
+      if (Number.isInteger(startLine) && startLine >= 1) {
+        const lines = raw.split(/\r?\n/);
+        const endIdx =
+          Number.isInteger(endLine) && endLine >= startLine ? endLine : Math.min(lines.length, startLine + 250);
+        slice = lines.slice(startLine - 1, endIdx).join("\n");
+      }
+      if (slice.length > MAX_READ_FILE_CHARS) {
+        slice = `${slice.slice(0, MAX_READ_FILE_CHARS)}\n...[truncated at ${MAX_READ_FILE_CHARS} chars; pass start_line/end_line to read specific lines]`;
+      }
       return {
-        resultText: content,
+        resultText: slice,
         event: { kind: "tool_call", summary: `read ${rel}`, data: { tool: name, path: rel }, tokens: 0, costUsd: 0 },
       };
     }
@@ -156,13 +191,13 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
       return;
     }
 
+    // Strict Static-First layout: byte-stable system prefix maximizes OpenAI / DeepSeek KV Prefix Cache!
+    const staticSystem =
+      "You are an isolated engineering team agent. Use workspace file tools and MCP collaboration tools strictly within your write_scope.\n\n" +
+      renderStaticSystemPrompt(ctx);
     const messages: Record<string, unknown>[] = [
-      {
-        role: "system",
-        content:
-          "You are an isolated engineering team agent. Use workspace file tools and MCP collaboration tools strictly within your write_scope.",
-      },
-      { role: "user", content: renderWakeupPrompt(ctx, false) },
+      { role: "system", content: staticSystem },
+      { role: "user", content: renderDynamicTurnPrompt(ctx, false) },
     ];
     const tools = buildToolSpecs();
     const endpoint = `${this.slot.base_url.replace(/\/+$/, "")}/chat/completions`;
@@ -176,6 +211,10 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
         if (cancelFlag.value) {
           yield { kind: "error", summary: "Turn cancelled", data: {}, tokens: 0, costUsd: 0 };
           return;
+        }
+
+        if (step >= 3) {
+          maskOldToolObservations(messages);
         }
 
         const resp = await this.fetchImpl(endpoint, {
@@ -203,8 +242,18 @@ export class OpenAICompatibleAdapter implements HarnessAdapter {
         const data = (await resp.json()) as Record<string, unknown>;
         const usage = data.usage as Record<string, unknown> | undefined;
         if (usage && typeof usage === "object") {
-          const total = Number(usage.total_tokens ?? 0);
-          yield { kind: "usage", summary: "API usage", data: {}, tokens: total, costUsd: 0 };
+          const breakdown = extractUsageBreakdown(usage, this.slot.model);
+          yield {
+            kind: "usage",
+            summary: "API usage",
+            data: {
+              input_tokens: breakdown.inputTokens,
+              cached_input_tokens: breakdown.cachedInputTokens,
+              output_tokens: breakdown.outputTokens,
+            },
+            tokens: breakdown.totalTokens,
+            costUsd: breakdown.costUsd,
+          };
         }
 
         const choices = Array.isArray(data.choices) ? (data.choices as Record<string, unknown>[]) : [];

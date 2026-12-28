@@ -128,48 +128,53 @@ export interface WakeupContextPack {
 }
 
 /**
- * Render the 5-section wakeup prompt deterministically.
- * When `incremental` is true (subsequent turn reusing `--session-id`), emits compact delta
- * sections while keeping role guardrails concise to maximize KV-cache reuse.
+ * Render the byte-stable, immutable static prefix (Role Charter, Scope Rules, Equipped Skills).
+ * Placing this strictly first (or in the `system` message) maximizes OpenAI / DeepSeek / Anthropic
+ * KV Prefix Cache hit rates across turns and wakeups.
  */
-export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false): string {
+export function renderStaticSystemPrompt(pack: WakeupContextPack): string {
+  const lines: string[] = [
+    "=== 1. ROLE CHARTER & CONSTRAINTS ===",
+    `project_goal: ${pack.goal || "(see active tickets)"}`,
+    `agent_id: ${pack.agentId} | role: ${pack.role} | module: ${pack.moduleId ?? "global"}`,
+    `write_scope: ${pack.writeScope.join(", ") || "(read-only)"}`,
+    `read_contracts: ${pack.readContracts.join(", ") || "(none)"}`,
+    `frozen_paths: ${pack.frozenPaths.join(", ") || "(none)"}`,
+  ];
+  if (pack.roleTitle || pack.roleInstructions) {
+    lines.push(`custom_role: ${pack.roleTitle || pack.role} — ${pack.roleInstructions}`.trim());
+  }
+  if (pack.equippedMcpServers.length > 0) {
+    lines.push(`equipped_mcp_servers: ${pack.equippedMcpServers.join(", ")}`);
+  }
+  if (pack.requiredToolPrefixes.length > 0) {
+    const req = pack.requiredToolPrefixes.join(", ");
+    lines.push(
+      `MANDATORY_TOOL_GATE: Before completing work you MUST actually invoke external tool(s) matching [${req}]. Self-reporting without real tool calls will be rejected.`,
+    );
+  }
+  if (pack.equippedSkills.length > 0) {
+    lines.push("", "=== EQUIPPED ROLE SKILLS ===");
+    for (const [skillName, skillBody] of pack.equippedSkills) {
+      lines.push(`--- Skill: ${skillName} ---`, skillBody);
+    }
+  }
+  lines.push(
+    "RULES: Never modify files outside write_scope; never invoke native subagents; on directive SUSPEND_NOW_WRITE_HANDOFF call write_handoff then exit immediately.",
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Render ONLY the dynamic per-turn delta (baseline, unread messages deduplicated against thread
+ * histories, active tickets, and failure tail). Keeps KV-cache prefix untouched and avoids
+ * resending duplicate unread messages or stale handoff notes on resumed turns.
+ */
+export function renderDynamicTurnPrompt(pack: WakeupContextPack, incremental = false): string {
   const lines: string[] = [];
 
-  if (!incremental) {
-    lines.push(
-      "=== 1. ROLE CHARTER & CONSTRAINTS ===",
-      `project_goal: ${pack.goal || "(see active tickets)"}`,
-      `agent_id: ${pack.agentId} | role: ${pack.role} | module: ${pack.moduleId ?? "global"}`,
-      `write_scope: ${pack.writeScope.join(", ") || "(read-only)"}`,
-      `read_contracts: ${pack.readContracts.join(", ") || "(none)"}`,
-      `frozen_paths: ${pack.frozenPaths.join(", ") || "(none)"}`,
-    );
-    if (pack.roleTitle || pack.roleInstructions) {
-      lines.push(`custom_role: ${pack.roleTitle || pack.role} — ${pack.roleInstructions}`.trim());
-    }
-    if (pack.equippedMcpServers.length > 0) {
-      lines.push(`equipped_mcp_servers: ${pack.equippedMcpServers.join(", ")}`);
-    }
-    if (pack.requiredToolPrefixes.length > 0) {
-      const req = pack.requiredToolPrefixes.join(", ");
-      lines.push(
-        `MANDATORY_TOOL_GATE: Before completing work you MUST actually invoke external tool(s) matching [${req}]. Self-reporting without real tool calls will be rejected.`,
-      );
-    }
-    if (pack.equippedSkills.length > 0) {
-      lines.push("", "=== EQUIPPED ROLE SKILLS ===");
-      for (const [skillName, skillBody] of pack.equippedSkills) {
-        lines.push(`--- Skill: ${skillName} ---`, skillBody);
-      }
-    }
-    lines.push(
-      "RULES: Never modify files outside write_scope; never invoke native subagents; on directive SUSPEND_NOW_WRITE_HANDOFF call write_handoff then exit immediately.",
-      "",
-    );
-  } else {
-    lines.push(
-      `=== INCREMENTAL WAKEUP (${pack.agentId} | write_scope: ${pack.writeScope.join(", ") || "read-only"}) ===`,
-    );
+  if (incremental) {
+    lines.push(`=== INCREMENTAL WAKEUP (${pack.agentId}) ===`);
   }
 
   lines.push(
@@ -180,8 +185,13 @@ export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false)
     lines.push("WARNING: CONTRACT_EPOCH_CHANGED — review updated contracts before coding.");
   }
 
-  lines.push("", "=== 3. LAST HANDOFF NOTES ===", pack.handoffNotes.trim() || "(empty — first wakeup)");
+  const handoff = pack.handoffNotes.trim();
+  if (!incremental || handoff) {
+    lines.push("", "=== 3. LAST HANDOFF NOTES ===", handoff || "(empty — first wakeup)");
+  }
+
   lines.push("", "=== 4. INBOX & ACTIVE THREADS ===");
+  const unreadIds = new Set(pack.unreadMessages.map((m) => m.msgId));
   if (pack.unreadMessages.length === 0 && pack.threadHistories.length === 0) {
     lines.push("(no unread messages)");
   }
@@ -191,13 +201,18 @@ export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false)
     );
   }
   for (const th of pack.threadHistories) {
+    // Deduplicate: skip messages already emitted in UNREAD above to prevent 2x token bloat.
+    const priorMsgs = th.recentMessages.filter((m) => !unreadIds.has(m.msgId));
+    const shownPrior = incremental ? priorMsgs.slice(-3) : priorMsgs;
+    if (shownPrior.length === 0 && th.foldedEarlierCount === 0) continue;
     lines.push(
       `[THREAD ${th.threadId} state=${th.state} round=${th.debateRound}/${th.maxRounds}] ${th.topic}`,
     );
-    if (th.foldedEarlierCount > 0) {
-      lines.push(`  ... (${th.foldedEarlierCount} earlier messages folded) ...`);
+    const omitted = th.foldedEarlierCount + (priorMsgs.length - shownPrior.length);
+    if (omitted > 0) {
+      lines.push(`  ... (${omitted} earlier messages folded) ...`);
     }
-    for (const msg of th.recentMessages) {
+    for (const msg of shownPrior) {
       lines.push(`  - ${msg.senderId} (v${msg.basedOnRevId}, ${msg.stance ?? "-"}): ${msg.content}`);
     }
   }
@@ -210,8 +225,9 @@ export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false)
     lines.push("(no active tickets)");
   }
   for (const t of pack.activeTickets) {
+    const obj = incremental && t.objective.length > 180 ? `${t.objective.slice(0, 179)}…` : t.objective;
     lines.push(
-      `- ${t.ticketId} [${t.kind}/${t.state}] (v${t.basedOnRevId}, fails=${t.consecutiveFails}): ${t.title} — ${t.objective}`,
+      `- ${t.ticketId} [${t.kind}/${t.state}] (v${t.basedOnRevId}, fails=${t.consecutiveFails}): ${t.title} — ${obj}`,
     );
     if (t.humanGuidance) {
       lines.push(`  [HUMAN DIRECTIVE] ${t.humanGuidance}`);
@@ -222,4 +238,15 @@ export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false)
   }
 
   return lines.join("\n");
+}
+
+/**
+ * Render the 5-section wakeup prompt deterministically (`Static-First` on initial turn,
+ * compact deduplicated delta on `incremental` resumed turns).
+ */
+export function renderWakeupPrompt(pack: WakeupContextPack, incremental = false): string {
+  if (incremental) {
+    return renderDynamicTurnPrompt(pack, true);
+  }
+  return `${renderStaticSystemPrompt(pack)}\n\n${renderDynamicTurnPrompt(pack, false)}`;
 }
