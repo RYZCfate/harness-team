@@ -33,6 +33,13 @@ function parseSemverTuple(raw: string): [number, number] | null {
   return [Number(m[1]), Number(m[2])];
 }
 
+/** True when Node.js is >= 22.13.0 (LTS with unflagged built-in `node:sqlite`) or 24+. */
+export function isSupportedNodeVersion(versionStr: string): boolean {
+  const tuple = parseSemverTuple(versionStr);
+  if (!tuple) return false;
+  return tuple[0] > 22 || (tuple[0] === 22 && tuple[1] >= 13);
+}
+
 async function probeCommand(cmd: string, args: readonly string[]): Promise<string | null> {
   const spec = resolvePortableSpawn(cmd, args);
   return new Promise((resolve) => {
@@ -66,13 +73,12 @@ export async function runDoctor(options?: {
 }): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
-  // 1. Node.js >= 24 + built-in node:sqlite
+  // 1. Node.js >= 22.13.0 (LTS) + built-in node:sqlite
   const nodeVer = process.versions.node;
-  const nodeMajor = Number(nodeVer.split(".")[0] ?? 0);
   checks.push({
     name: "node_version",
-    ok: nodeMajor >= 24,
-    detail: `Node.js v${nodeVer} (requires >= 24.0.0)`,
+    ok: isSupportedNodeVersion(nodeVer),
+    detail: `Node.js v${nodeVer} (requires >= 22.13.0 LTS)`,
   });
 
   try {

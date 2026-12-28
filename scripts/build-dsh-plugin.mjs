@@ -19,7 +19,7 @@ await esbuild.build({
   outfile: path.join(OUT_DIR, "index.js"),
   bundle: true,
   platform: "node",
-  target: "node24",
+  target: "node22",
   format: "esm",
   external: ["node:*", "@deepseek-ai/cordis", "@deepseek-ai/schemastery"],
 });
@@ -58,9 +58,9 @@ fs.writeFileSync(path.join(OUT_DIR, "client.js"), wrappedClient, "utf8");
 // 3. Emit plugin manifest, Cordis patch, and icon
 const pluginPkg = {
   name: "dsh-plugin-ai-team",
-  version: "2.4.2",
+  version: "2.5.0",
   description:
-    "AI Team 多智能体工程编排与实时协作室插件 (DeepSeek Harness 单进程 TypeScript / Node 24)",
+    "AI Team 多智能体工程编排与实时协作室插件 (DeepSeek Harness 单进程 TypeScript / Node 22.13+ LTS)",
   license: "MIT",
   author: "RYZCfate",
   homepage: "https://github.com/RYZCfate/harness-team",
@@ -81,7 +81,7 @@ const pluginPkg = {
     "code-review",
   ],
   engines: {
-    node: ">=24.0.0",
+    node: ">=22.13.0",
   },
   type: "module",
   icon: "./icon.svg",

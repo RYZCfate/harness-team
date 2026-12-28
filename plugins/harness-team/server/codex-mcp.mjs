@@ -17075,7 +17075,7 @@ ${MCP_APP_SETTINGS_JS}
     if (!useHttpBridge) {
       try {
         await rpcRequest("ui/initialize", {
-          appInfo: { name: "harness-team-room", version: "2.4.2" },
+          appInfo: { name: "harness-team-room", version: "2.5.0" },
           appCapabilities: {},
           protocolVersion: "2026-01-26",
         });
@@ -18049,7 +18049,7 @@ var CodexPluginMcpServer = class {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.4.2" }
+        serverInfo: { name: "harness-team", title: "AI Team \u534F\u4F5C\u5BA4", version: "2.5.0" }
       });
     }
     const resp = await dispatchMcpJsonRpc(msg, {

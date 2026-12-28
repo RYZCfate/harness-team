@@ -117,7 +117,7 @@ export class CodexPluginMcpServer {
       return jsonRpcResult(id, {
         protocolVersion: String(params.protocolVersion ?? "2025-03-26"),
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.4.2" },
+        serverInfo: { name: "harness-team", title: "AI Team 协作室", version: "2.5.0" },
       }) as unknown as Record<string, unknown>;
     }
 

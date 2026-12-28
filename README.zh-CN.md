@@ -43,7 +43,7 @@ node dist/cli/ai-team.js demo
 
 ## 环境要求
 
-- **Node.js `>= 24.0.0`**（基于内置 `node:sqlite`，零原生编译、零 Docker/Redis 依赖）
+- **Node.js `>= 22.13.0`（LTS 长期支持版）或 `24+`**（基于内置 `node:sqlite`，零原生编译、零 Docker/Redis 依赖）
 - **pnpm**（可通过 `corepack enable` 启用）
 - **Git `>= 2.38`**
 - **OpenAI Codex App**、**DeepSeek Harness Desktop** 或任意支持 MCP / OpenAI 兼容接口的客户端
@@ -128,7 +128,7 @@ node dist/cli/ai-team.js install-dsh
 ```bash
 node dist/cli/ai-team.js demo                   # 10 秒零成本交互演练（临时 Git 仓库）
 node dist/cli/ai-team.js console --port 47892   # 启动独立可视化配置与协作工作台
-node dist/cli/ai-team.js doctor                 # 检查 Node 24、node:sqlite、Git 与宿主环境
+node dist/cli/ai-team.js doctor                 # 检查 Node 22.13+、node:sqlite、Git 与宿主环境
 node dist/cli/ai-team.js config show --repo .   # 查看全局与项目合并后的生效配置
 ```
 

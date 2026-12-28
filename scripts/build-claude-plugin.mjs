@@ -32,7 +32,7 @@ await esbuild.build({
   outfile: path.join(PLUGIN_ROOT, "server", "claude-mcp.mjs"),
   bundle: true,
   platform: "node",
-  target: "node24",
+  target: "node22",
   format: "esm",
   external: ["node:*"],
 });
@@ -47,7 +47,7 @@ const marketplace = {
   metadata: {
     description:
       "Isolated multi-agent engineering team for Claude Code: real Git Worktrees, PreToolUse ScopeGuard hooks, hidden tests, QA sign-off, live group chat, per-agent control, and PR diff/rework.",
-    version: "2.4.2",
+    version: "2.5.0",
   },
   plugins: [
     {
@@ -55,7 +55,7 @@ const marketplace = {
       source: "./plugins/claude-code",
       description:
         "Isolated multi-agent dev team for Claude Code with Git Worktrees, PreToolUse ScopeGuard, hidden test verification, QA sign-off, work-progress group chat, and PR diff & rework.",
-      version: "2.4.2",
+      version: "2.5.0",
       author: {
         name: "RYZCfate",
         url: "https://github.com/RYZCfate/harness-team",
@@ -86,7 +86,7 @@ fs.writeFileSync(
 const pluginManifest = {
   name: "harness-team",
   displayName: "Harness Team (AI Team 协作室)",
-  version: "2.4.2",
+  version: "2.5.0",
   description:
     "Isolated multi-agent engineering orchestration for Claude Code: Git Worktrees, official PreToolUse ScopeGuard hooks, hidden Shadow Verification, independent QA, live group chat, and clean main delivery.",
   author: {

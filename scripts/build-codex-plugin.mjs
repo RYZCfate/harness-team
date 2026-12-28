@@ -33,7 +33,7 @@ await esbuild.build({
   outfile: path.join(PLUGIN_ROOT, "server", "codex-mcp.mjs"),
   bundle: true,
   platform: "node",
-  target: "node24",
+  target: "node22",
   format: "esm",
   external: ["node:*"],
 });
@@ -106,7 +106,7 @@ const interfaceBlock = {
 
 const sharedManifest = {
   name: "harness-team",
-  version: "2.4.2",
+  version: "2.5.0",
   description:
     "Isolated multi-agent engineering orchestration for Codex: Git Worktree ScopeGuard rollback, hidden Shadow Verification, independent QA sign-off, serialized merge gating, and clean main delivery.",
   author: {

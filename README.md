@@ -7,7 +7,7 @@
 > Real `git worktree` boundaries · Hidden tests (zero test-cheating) · Chronological Work-Progress Group Chat · Per-agent live control & isolated Skills/MCP · KV-cache & budget telemetry · PR-style file diff & 1-click rework before touching `main`.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-18181b.svg)](./LICENSE)
-[![Runtime: Node 24+](https://img.shields.io/badge/Node.js-%3E%3D24.0.0-15803d.svg)](#requirements)
+[![Runtime: Node 22.13+ LTS](https://img.shields.io/badge/Node.js-%3E%3D22.13%20LTS-15803d.svg)](#requirements)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Single%20Process-2563eb.svg)](#architecture)
 [![Zero Infra](https://img.shields.io/badge/Infra-Zero%20Docker%20%2F%20Redis-0f766e.svg)](#architecture)
 
@@ -52,7 +52,7 @@ If you already code with AI daily, you have probably hit these walls:
 ## Quick Install
 
 ### Requirements
-- **Node.js `>= 24.0.0`** (uses built-in `node:sqlite` — zero native compilation or external DB)
+- **Node.js `>= 22.13.0` (Active LTS) or `24+`** (uses built-in `node:sqlite` — zero native compilation or external DB)
 - **Git `>= 2.38`**
 - **Claude Code**, **OpenAI Codex App**, **DeepSeek Harness Desktop**, or any **MCP / OpenAI-compatible** client
 
@@ -130,7 +130,7 @@ Useful CLI commands:
 ```bash
 node dist/cli/ai-team.js demo                   # $0 interactive demo in a temp Git repo
 node dist/cli/ai-team.js console --port 47892   # Standalone visual workbench & config UI
-node dist/cli/ai-team.js doctor                 # Check Node 24, node:sqlite, Git & host CLIs
+node dist/cli/ai-team.js doctor                 # Check Node 22.13+, node:sqlite, Git & host CLIs
 node dist/cli/ai-team.js config show --repo .   # Inspect effective layered JSON config
 ```
 
@@ -158,7 +158,7 @@ node dist/cli/ai-team.js config show --repo .   # Inspect effective layered JSON
 
 ## Architecture
 
-Single-process TypeScript on **Node.js 24** (`node:sqlite` WAL + `BEGIN IMMEDIATE` — zero Docker, Redis, or external DB):
+Single-process TypeScript on **Node.js 22.13+ LTS / 24+** (`node:sqlite` WAL + `BEGIN IMMEDIATE` — zero Docker, Redis, or external DB):
 
 ```text
 src/

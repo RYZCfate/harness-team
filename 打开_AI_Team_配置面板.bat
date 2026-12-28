@@ -7,7 +7,7 @@ where pnpm >nul 2>nul && set "PM=pnpm"
 if not exist "%~dp0node_modules" (
     echo 首次运行，正在使用 %PM% 安装依赖...
     call %PM% install
-    if errorlevel 1 ( echo [错误] 依赖安装失败，请确认已安装 Node.js 24+。 & pause & exit /b 1 )
+    if errorlevel 1 ( echo [错误] 依赖安装失败，请确认已安装 Node.js 22.13+ LTS / 24+。 & pause & exit /b 1 )
 )
 if not exist "%~dp0dist\cli\ai-team.js" (
     call %PM% run build

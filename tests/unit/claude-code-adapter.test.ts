@@ -25,6 +25,7 @@ import {
   type SecurityPolicy,
   type WakeupContextPack,
 } from "../../src/domain/index.js";
+import { isSupportedNodeVersion } from "../../src/cli/doctor.js";
 import { detectProjectVerificationCommand, discoverHostInventory } from "../../src/runtime/index.js";
 import { materializeDynamicSlots } from "../../src/runtime/slot-resolver.js";
 
@@ -487,5 +488,12 @@ describe("Claude Code official CLI adapter, PreToolUse ScopeGuard hook, catalog 
     fs.writeFileSync(path.join(repoDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
     const det = detectProjectVerificationCommand(repoDir, { env: { PATH: "" } });
     expect(det?.command[0]).toMatch(/^npm(\.cmd)?$/);
+
+    // Node 22.13+ LTS & 24+ version support check
+    expect(isSupportedNodeVersion("20.18.0")).toBe(false);
+    expect(isSupportedNodeVersion("22.12.9")).toBe(false);
+    expect(isSupportedNodeVersion("22.13.0")).toBe(true);
+    expect(isSupportedNodeVersion("22.15.1")).toBe(true);
+    expect(isSupportedNodeVersion("24.0.0")).toBe(true);
   });
 });

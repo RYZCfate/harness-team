@@ -1,7 +1,7 @@
 {
   "name": "harness-team",
   "displayName": "Harness Team (AI Team 协作室)",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Isolated multi-agent engineering orchestration for Claude Code: Git Worktrees, official PreToolUse ScopeGuard hooks, hidden Shadow Verification, independent QA, live group chat, and clean main delivery.",
   "author": {
     "name": "RYZCfate",

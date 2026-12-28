@@ -77,10 +77,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.log(
       [
-        "ai-team v2.4.2 (TypeScript / Node 24)",
+        "ai-team v2.5.0 (TypeScript / Node 22.13+ LTS)",
         "",
         "Commands:",
-        "  ai-team doctor                                 Verify Node 24, node:sqlite, Git, and config",
+        "  ai-team doctor                                 Verify Node 22.13+, node:sqlite, Git, and config",
         "  ai-team config show [--repo <path>]            Print effective layered JSON configuration",
         "  ai-team config apply --json '<json>'           Validate & apply partial config patch",
         "  ai-team install-dsh [--dsh <path>]             Register built TS v2 plugin into DeepSeek Harness",
