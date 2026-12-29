@@ -26,7 +26,7 @@ fs.mkdirSync(path.join(PLUGIN_ROOT, ".claude-plugin"), { recursive: true });
 fs.mkdirSync(path.join(PLUGIN_ROOT, "skills", "harness-team"), { recursive: true });
 fs.mkdirSync(path.join(PLUGIN_ROOT, "server"), { recursive: true });
 
-// 1. Single-file Node 24 esbuild bundle for the Claude Code MCP server
+// 1. Single-file Node 22+ esbuild bundle for the Claude Code MCP server
 await esbuild.build({
   entryPoints: [path.join(PROJECT_ROOT, "src", "claude-plugin", "bin.ts")],
   outfile: path.join(PLUGIN_ROOT, "server", "claude-mcp.mjs"),

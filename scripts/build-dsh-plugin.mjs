@@ -13,7 +13,7 @@ const OUT_DIR = path.join(PROJECT_ROOT, "dist", "dsh-plugin");
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
-// 1. Bundle Node 24 single-process Cordis host plugin (`index.js`)
+// 1. Bundle Node 22+ single-process Cordis host plugin (`index.js`)
 await esbuild.build({
   entryPoints: [path.join(PROJECT_ROOT, "src", "dsh-host", "index.ts")],
   outfile: path.join(OUT_DIR, "index.js"),

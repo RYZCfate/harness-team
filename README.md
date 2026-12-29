@@ -163,7 +163,7 @@ Single-process TypeScript on **Node.js 22.13+ LTS / 24+** (`node:sqlite` WAL + `
 ```text
 src/
   domain/       # Zero-dependency Zod schemas, path guards, pricing, secret redaction
-  storage/      # Node 24 built-in node:sqlite (WAL + transactional event log + runtime lock)
+  storage/      # Node 22.13+ built-in node:sqlite (WAL + transactional event log + runtime lock)
   git-plane/    # Sole Git write boundary: Worktrees, ScopeGuard, MergeGate CAS, 6-step CrashRecovery
   verifier/     # Hidden full-repo Shadow Verification sandbox + bug freshness gate
   bus/          # Pure state machine, deadlock/debate/budget guards, QA sign-off gate

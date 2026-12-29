@@ -27,7 +27,7 @@ fs.mkdirSync(path.join(PLUGIN_ROOT, "skills", "harness-team"), { recursive: true
 fs.mkdirSync(path.join(PLUGIN_ROOT, "server"), { recursive: true });
 fs.mkdirSync(path.join(PLUGIN_ROOT, "assets"), { recursive: true });
 
-// 1. Single-file Node 24 esbuild bundle for the Codex App Plugin MCP + MCP Apps server
+// 1. Single-file Node 22+ esbuild bundle for the Codex App Plugin MCP + MCP Apps server
 await esbuild.build({
   entryPoints: [path.join(PROJECT_ROOT, "src", "codex-plugin", "bin.ts")],
   outfile: path.join(PLUGIN_ROOT, "server", "codex-mcp.mjs"),
